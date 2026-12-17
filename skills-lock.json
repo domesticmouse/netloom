@@ -147,6 +147,13 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "triage": {
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "computedHash": "4342a07c9ebe0696713ec93a883c46e56503a587a34d824fabab5ca61e3bdfbb",
+      "skillPath": "skills/engineering/triage/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
     "writing-for-agents": {
       "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
       "computedHash": "e79a2476b2417b228922453478d9505a6b9af19f3a412e560728ce62ed3555ca",
