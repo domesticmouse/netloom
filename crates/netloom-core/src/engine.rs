@@ -1,0 +1,680 @@
+//! Core command execution engine with dual UUID-or-name addressing, atomic batch rollback,
+//! optimistic concurrency (`expected_revision`), and progressive-discovery `describe`.
+
+use std::collections::HashSet;
+
+use crate::error::CoreError;
+use crate::model::{
+    AssemblyBucket, Block, Circuit, Component, Net, Pin, PinState, ReviewTarget, Sourcing, Unit,
+};
+use crate::protocol::{
+    BatchOp, BatchResult, BlockSummary, ComponentSummary, DescribeResult, DescribeSummary,
+    ExecutionMode, NetSummary, Request, Response, ResponseData, ResponseMeta, UnitSpec,
+    UnitSummary,
+};
+
+/// Executes a `Request` against a `Circuit` in memory, returning a uniform `Response`.
+///
+/// - For `Request::Batch`: validates `expected_revision`, executes all operations atomically on a
+///   working copy, increments `circuit.revision` on success, or rolls back completely on error.
+///   In `ExecutionMode::Ipc`, marks `meta.dirty = true` on mutation; in `ExecutionMode::Headless`,
+///   `meta.dirty = false` because callers persist immediately.
+/// - For `Request::Describe`: reads the Circuit without mutating it.
+pub fn execute(circuit: &mut Circuit, request: Request, mode: ExecutionMode) -> Response {
+    match request {
+        Request::Batch {
+            expected_revision,
+            ops,
+        } => execute_batch(circuit, expected_revision, &ops, mode),
+        Request::Describe { search } => {
+            let result = build_describe(circuit, search.as_deref());
+            let meta = ResponseMeta {
+                mode,
+                revision: circuit.revision,
+                dirty: false,
+            };
+            Response::success(meta, ResponseData::Describe(result))
+        }
+    }
+}
+
+fn execute_batch(
+    circuit: &mut Circuit,
+    expected_revision: Option<u64>,
+    ops: &[BatchOp],
+    mode: ExecutionMode,
+) -> Response {
+    if let Some(expected) = expected_revision
+        && expected != circuit.revision
+    {
+        let err = CoreError::Conflict {
+            expected,
+            actual: circuit.revision,
+        };
+        return Response::failure(
+            ResponseMeta {
+                mode,
+                revision: circuit.revision,
+                dirty: false,
+            },
+            &err,
+        );
+    }
+
+    let mut working = circuit.clone();
+    for op in ops {
+        if let Err(err) = apply_op(&mut working, op) {
+            return Response::failure(
+                ResponseMeta {
+                    mode,
+                    revision: circuit.revision,
+                    dirty: false,
+                },
+                &err,
+            );
+        }
+    }
+
+    working.revision += 1;
+    *circuit = working;
+
+    let meta = ResponseMeta {
+        mode,
+        revision: circuit.revision,
+        dirty: mode == ExecutionMode::Ipc,
+    };
+    Response::success(
+        meta,
+        ResponseData::Batch(BatchResult {
+            applied_ops: ops.len(),
+            revision: circuit.revision,
+        }),
+    )
+}
+
+fn apply_op(circuit: &mut Circuit, op: &BatchOp) -> Result<(), CoreError> {
+    match op {
+        BatchOp::AddBlock {
+            name,
+            parent_block,
+            description,
+        } => apply_add_block(circuit, name, parent_block.as_deref(), description.as_deref()),
+        BatchOp::RemoveBlock { block } => apply_remove_block(circuit, block),
+        BatchOp::AddComponent {
+            refdes,
+            symbol_id,
+            value,
+            footprint,
+            assembly_bucket,
+            sourcing,
+            units,
+        } => apply_add_component(
+            circuit,
+            refdes,
+            symbol_id,
+            value,
+            footprint.as_deref(),
+            *assembly_bucket,
+            sourcing,
+            units,
+        ),
+        BatchOp::UpdateComponent {
+            component,
+            value,
+            footprint,
+            assembly_bucket,
+            sourcing,
+        } => apply_update_component(
+            circuit,
+            component,
+            value.as_deref(),
+            footprint.as_ref(),
+            *assembly_bucket,
+            sourcing.as_ref(),
+        ),
+        BatchOp::RemoveComponent { component } => apply_remove_component(circuit, component),
+        BatchOp::AssignUnitBlock { unit, block } => {
+            apply_assign_unit_block(circuit, unit, block.as_deref())
+        }
+        BatchOp::AddNet {
+            name,
+            net_class,
+            power_rail,
+        } => apply_add_net(circuit, name, net_class.as_deref(), *power_rail),
+        BatchOp::RemoveNet { net } => apply_remove_net(circuit, net),
+        BatchOp::ConnectPin { pin, net } => {
+            let net_idx = resolve_net_index(circuit, net)?;
+            let net_name = circuit.nets[net_idx].name.clone();
+            let (ci, ui, pi) = resolve_pin_indices(circuit, pin)?;
+            circuit.components[ci].units[ui].pins[pi].state = PinState::Connected { net: net_name };
+            Ok(())
+        }
+        BatchOp::DisconnectPin { pin } => {
+            let (ci, ui, pi) = resolve_pin_indices(circuit, pin)?;
+            circuit.components[ci].units[ui].pins[pi].state = PinState::Floating;
+            Ok(())
+        }
+        BatchOp::SetPinNoConnect { pin } => {
+            let (ci, ui, pi) = resolve_pin_indices(circuit, pin)?;
+            circuit.components[ci].units[ui].pins[pi].state = PinState::NoConnect;
+            Ok(())
+        }
+    }
+}
+
+fn apply_add_block(
+    circuit: &mut Circuit,
+    name: &str,
+    parent_block: Option<&str>,
+    description: Option<&str>,
+) -> Result<(), CoreError> {
+    if name.trim().is_empty() {
+        return Err(CoreError::Validation("block name cannot be empty".into()));
+    }
+    if circuit.blocks.iter().any(|b| b.name == name) {
+        return Err(CoreError::Validation(format!(
+            "duplicate block name: {name}"
+        )));
+    }
+    let resolved_parent = match parent_block {
+        Some(parent) => {
+            let idx = resolve_block_index(circuit, parent)?;
+            Some(circuit.blocks[idx].name.clone())
+        }
+        None => None,
+    };
+    circuit
+        .blocks
+        .push(Block::new(name, resolved_parent.as_deref(), description));
+    Ok(())
+}
+
+fn apply_remove_block(circuit: &mut Circuit, block: &str) -> Result<(), CoreError> {
+    let idx = resolve_block_index(circuit, block)?;
+    let block_name = circuit.blocks[idx].name.clone();
+    let block_id = circuit.blocks[idx].id.clone();
+
+    if circuit
+        .blocks
+        .iter()
+        .any(|b| b.parent_block.as_deref() == Some(block_name.as_str()))
+    {
+        return Err(CoreError::Validation(format!(
+            "cannot remove block '{block_name}' while child blocks still reference it"
+        )));
+    }
+
+    circuit.blocks.remove(idx);
+    for comp in &mut circuit.components {
+        for unit in &mut comp.units {
+            if unit.block.as_deref() == Some(block_name.as_str()) {
+                unit.block = None;
+            }
+        }
+    }
+    for pin in &mut circuit.review_pins {
+        if matches!(&pin.target, ReviewTarget::Block { id } if *id == block_id) {
+            pin.orphaned = true;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_add_component(
+    circuit: &mut Circuit,
+    refdes: &str,
+    symbol_id: &str,
+    value: &str,
+    footprint: Option<&str>,
+    assembly_bucket: AssemblyBucket,
+    sourcing: &Sourcing,
+    units: &[UnitSpec],
+) -> Result<(), CoreError> {
+    if refdes.trim().is_empty() {
+        return Err(CoreError::Validation(
+            "component refdes cannot be empty".into(),
+        ));
+    }
+    if circuit.components.iter().any(|c| c.refdes == refdes) {
+        return Err(CoreError::Validation(format!(
+            "duplicate component refdes: {refdes}"
+        )));
+    }
+    if units.is_empty() {
+        return Err(CoreError::Validation(format!(
+            "component '{refdes}' must instantiate at least one unit"
+        )));
+    }
+
+    let mut seen_unit_numbers = HashSet::new();
+    let mut seen_pin_numbers = HashSet::new();
+    let mut built_units = Vec::with_capacity(units.len());
+
+    for u in units {
+        if !seen_unit_numbers.insert(u.unit_number) {
+            return Err(CoreError::Validation(format!(
+                "duplicate unit number {} on component '{refdes}'",
+                u.unit_number
+            )));
+        }
+        let resolved_block = match &u.block {
+            Some(b) => {
+                let b_idx = resolve_block_index(circuit, b)?;
+                Some(circuit.blocks[b_idx].name.clone())
+            }
+            None => None,
+        };
+        let mut pins = Vec::with_capacity(u.pins.len());
+        for p in &u.pins {
+            if !seen_pin_numbers.insert(p.number.as_str()) {
+                return Err(CoreError::Validation(format!(
+                    "duplicate pin number '{}' on component '{refdes}'",
+                    p.number
+                )));
+            }
+            pins.push(Pin::new(
+                p.number.clone(),
+                p.name.clone(),
+                p.electrical_type,
+            ));
+        }
+        built_units.push(Unit::new(
+            u.unit_number,
+            u.name.as_deref(),
+            resolved_block.as_deref(),
+            pins,
+        ));
+    }
+
+    circuit.components.push(Component::new(
+        refdes,
+        symbol_id,
+        value,
+        footprint,
+        assembly_bucket,
+        sourcing.clone(),
+        built_units,
+    ));
+    Ok(())
+}
+
+fn apply_update_component(
+    circuit: &mut Circuit,
+    component: &str,
+    value: Option<&str>,
+    footprint: Option<&Option<String>>,
+    assembly_bucket: Option<AssemblyBucket>,
+    sourcing: Option<&Sourcing>,
+) -> Result<(), CoreError> {
+    let idx = resolve_component_index(circuit, component)?;
+    let comp = &mut circuit.components[idx];
+    if let Some(v) = value {
+        v.clone_into(&mut comp.value);
+    }
+    if let Some(fp) = footprint {
+        comp.footprint.clone_from(fp);
+    }
+    if let Some(bucket) = assembly_bucket {
+        comp.assembly_bucket = bucket;
+    }
+    if let Some(src) = sourcing {
+        comp.sourcing = src.clone();
+    }
+    Ok(())
+}
+
+fn apply_remove_component(circuit: &mut Circuit, component: &str) -> Result<(), CoreError> {
+    let idx = resolve_component_index(circuit, component)?;
+    let removed = circuit.components.remove(idx);
+    let unit_ids: HashSet<&str> = removed.units.iter().map(|u| u.id.as_str()).collect();
+
+    for pin in &mut circuit.review_pins {
+        let is_orphaned = match &pin.target {
+            ReviewTarget::Component { id } => *id == removed.id,
+            ReviewTarget::Unit { id } => unit_ids.contains(id.as_str()),
+            ReviewTarget::Pin { component_id, .. } => *component_id == removed.id,
+            _ => false,
+        };
+        if is_orphaned {
+            pin.orphaned = true;
+        }
+    }
+    Ok(())
+}
+
+fn apply_assign_unit_block(
+    circuit: &mut Circuit,
+    unit: &str,
+    block: Option<&str>,
+) -> Result<(), CoreError> {
+    let (comp_idx, unit_idx) = resolve_unit_indices(circuit, unit)?;
+    let resolved_block = match block {
+        Some(target) => {
+            let b_idx = resolve_block_index(circuit, target)?;
+            Some(circuit.blocks[b_idx].name.clone())
+        }
+        None => None,
+    };
+    circuit.components[comp_idx].units[unit_idx].block = resolved_block;
+    Ok(())
+}
+
+fn apply_add_net(
+    circuit: &mut Circuit,
+    name: &str,
+    net_class: Option<&str>,
+    power_rail: Option<crate::model::PowerRail>,
+) -> Result<(), CoreError> {
+    if name.trim().is_empty() {
+        return Err(CoreError::Validation("net name cannot be empty".into()));
+    }
+    if circuit.nets.iter().any(|n| n.name == name) {
+        return Err(CoreError::Validation(format!("duplicate net name: {name}")));
+    }
+    let net = match power_rail {
+        Some(pr) => Net::power_rail(name, net_class, pr.externally_driven),
+        None => Net::new(name, net_class),
+    };
+    circuit.nets.push(net);
+    Ok(())
+}
+
+fn apply_remove_net(circuit: &mut Circuit, net: &str) -> Result<(), CoreError> {
+    let idx = resolve_net_index(circuit, net)?;
+    let removed = circuit.nets.remove(idx);
+    for comp in &mut circuit.components {
+        for unit in &mut comp.units {
+            for pin in &mut unit.pins {
+                if matches!(&pin.state, PinState::Connected { net } if *net == removed.name) {
+                    pin.state = PinState::Floating;
+                }
+            }
+        }
+    }
+    for rp in &mut circuit.review_pins {
+        if matches!(&rp.target, ReviewTarget::Net { id } if *id == removed.id) {
+            rp.orphaned = true;
+        }
+    }
+    Ok(())
+}
+
+fn resolve_block_index(circuit: &Circuit, target: &str) -> Result<usize, CoreError> {
+    circuit
+        .blocks
+        .iter()
+        .position(|b| b.id == target || b.name == target)
+        .ok_or_else(|| CoreError::NotFound {
+            kind: "block",
+            target: target.to_owned(),
+        })
+}
+
+fn resolve_component_index(circuit: &Circuit, target: &str) -> Result<usize, CoreError> {
+    circuit
+        .components
+        .iter()
+        .position(|c| c.id == target || c.refdes == target)
+        .ok_or_else(|| CoreError::NotFound {
+            kind: "component",
+            target: target.to_owned(),
+        })
+}
+
+fn resolve_net_index(circuit: &Circuit, target: &str) -> Result<usize, CoreError> {
+    circuit
+        .nets
+        .iter()
+        .position(|n| n.id == target || n.name == target)
+        .ok_or_else(|| CoreError::NotFound {
+            kind: "net",
+            target: target.to_owned(),
+        })
+}
+
+fn resolve_unit_indices(circuit: &Circuit, target: &str) -> Result<(usize, usize), CoreError> {
+    for (ci, comp) in circuit.components.iter().enumerate() {
+        if let Some(ui) = comp.units.iter().position(|u| u.id == target) {
+            return Ok((ci, ui));
+        }
+    }
+
+    if let Some((comp_ref, unit_str)) = target.rsplit_once('.')
+        && let Ok(unit_num) = unit_str.parse::<u32>()
+    {
+        let ci = resolve_component_index(circuit, comp_ref)?;
+        if let Some(ui) = circuit.components[ci]
+            .units
+            .iter()
+            .position(|u| u.unit_number == unit_num)
+        {
+            return Ok((ci, ui));
+        }
+    }
+
+    Err(CoreError::NotFound {
+        kind: "unit",
+        target: target.to_owned(),
+    })
+}
+
+fn resolve_pin_indices(circuit: &Circuit, target: &str) -> Result<(usize, usize, usize), CoreError> {
+    let Some((comp_ref, pin_num)) = target.rsplit_once('.') else {
+        return Err(CoreError::Validation(format!(
+            "invalid pin address '{target}'; expected '<component>.<pin_number>'"
+        )));
+    };
+    let ci = resolve_component_index(circuit, comp_ref)?;
+    for (ui, unit) in circuit.components[ci].units.iter().enumerate() {
+        if let Some(pi) = unit.pins.iter().position(|p| p.number == pin_num) {
+            return Ok((ci, ui, pi));
+        }
+    }
+    Err(CoreError::NotFound {
+        kind: "pin",
+        target: target.to_owned(),
+    })
+}
+
+fn build_describe(circuit: &Circuit, search: Option<&str>) -> DescribeResult {
+    let needle = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+    let matches_needle = |haystack: &str| match &needle {
+        None => true,
+        Some(n) => haystack.to_lowercase().contains(n),
+    };
+
+    let summary = build_summary(circuit);
+    let blocks = summarize_blocks(circuit, &matches_needle);
+    let components = summarize_components(circuit, &matches_needle);
+    let nets = summarize_nets(circuit, &matches_needle);
+    let review_pins = circuit
+        .review_pins
+        .iter()
+        .filter(|rp| {
+            matches_needle(&rp.id)
+                || rp.owner.as_deref().is_some_and(&matches_needle)
+                || rp
+                    .messages
+                    .iter()
+                    .any(|m| matches_needle(&m.author) || matches_needle(&m.body))
+        })
+        .cloned()
+        .collect();
+
+    DescribeResult {
+        circuit_name: circuit.name.clone(),
+        revision: circuit.revision,
+        search: search.map(str::to_owned),
+        summary,
+        blocks,
+        components,
+        nets,
+        review_pins,
+    }
+}
+
+fn build_summary(circuit: &Circuit) -> DescribeSummary {
+    let units: usize = circuit.components.iter().map(|c| c.units.len()).sum();
+    let pins: usize = circuit
+        .components
+        .iter()
+        .flat_map(|c| &c.units)
+        .map(|u| u.pins.len())
+        .sum();
+    let power_rails = circuit.nets.iter().filter(|n| n.power_rail.is_some()).count();
+
+    DescribeSummary {
+        blocks: circuit.blocks.len(),
+        components: circuit.components.len(),
+        units,
+        pins,
+        nets: circuit.nets.len(),
+        power_rails,
+        erc_waivers: circuit.erc_waivers.len(),
+        review_pins: circuit.review_pins.len(),
+    }
+}
+
+fn summarize_blocks(circuit: &Circuit, matches: &impl Fn(&str) -> bool) -> Vec<BlockSummary> {
+    circuit
+        .blocks
+        .iter()
+        .map(|b| {
+            let mut assigned = Vec::new();
+            for comp in &circuit.components {
+                for unit in &comp.units {
+                    if unit.block.as_deref() == Some(b.name.as_str()) {
+                        assigned.push(format!("{}.{}", comp.refdes, unit.unit_number));
+                    }
+                }
+            }
+            BlockSummary {
+                id: b.id.clone(),
+                name: b.name.clone(),
+                parent_block: b.parent_block.clone(),
+                description: b.description.clone(),
+                units: assigned,
+            }
+        })
+        .filter(|b| {
+            matches(&b.id)
+                || matches(&b.name)
+                || b.parent_block.as_deref().is_some_and(matches)
+                || b.description.as_deref().is_some_and(matches)
+                || b.units.iter().any(|u| matches(u))
+        })
+        .collect()
+}
+
+fn summarize_components(
+    circuit: &Circuit,
+    matches: &impl Fn(&str) -> bool,
+) -> Vec<ComponentSummary> {
+    circuit
+        .components
+        .iter()
+        .map(|c| {
+            let units = c
+                .units
+                .iter()
+                .map(|u| {
+                    let mut connected = 0;
+                    let mut floating = 0;
+                    let mut no_connect = 0;
+                    for p in &u.pins {
+                        match p.state {
+                            PinState::Connected { .. } => connected += 1,
+                            PinState::Floating => floating += 1,
+                            PinState::NoConnect => no_connect += 1,
+                        }
+                    }
+                    UnitSummary {
+                        id: u.id.clone(),
+                        unit_number: u.unit_number,
+                        name: u.name.clone(),
+                        block: u.block.clone(),
+                        pin_count: u.pins.len(),
+                        connected_pins: connected,
+                        floating_pins: floating,
+                        no_connect_pins: no_connect,
+                    }
+                })
+                .collect();
+            ComponentSummary {
+                id: c.id.clone(),
+                refdes: c.refdes.clone(),
+                value: c.value.clone(),
+                symbol_id: c.symbol_id.clone(),
+                footprint: c.footprint.clone(),
+                assembly_bucket: c.assembly_bucket,
+                sourcing: c.sourcing.clone(),
+                units,
+            }
+        })
+        .filter(|c| {
+            matches(&c.id)
+                || matches(&c.refdes)
+                || matches(&c.value)
+                || matches(&c.symbol_id)
+                || matches(c.assembly_bucket.as_str())
+                || c.footprint.as_deref().is_some_and(matches)
+                || sourcing_matches(&c.sourcing, matches)
+                || c.units
+                    .iter()
+                    .any(|u| u.block.as_deref().is_some_and(matches))
+        })
+        .collect()
+}
+
+fn summarize_nets(circuit: &Circuit, matches: &impl Fn(&str) -> bool) -> Vec<NetSummary> {
+    circuit
+        .nets
+        .iter()
+        .map(|n| {
+            let mut connected_pins = Vec::new();
+            for comp in &circuit.components {
+                for unit in &comp.units {
+                    for pin in &unit.pins {
+                        if matches!(&pin.state, PinState::Connected { net } if *net == n.name) {
+                            connected_pins.push(format!("{}.{}", comp.refdes, pin.number));
+                        }
+                    }
+                }
+            }
+            NetSummary {
+                id: n.id.clone(),
+                name: n.name.clone(),
+                net_class: n.net_class.clone(),
+                power_rail: n.power_rail,
+                pins: connected_pins,
+            }
+        })
+        .filter(|n| {
+            matches(&n.id)
+                || matches(&n.name)
+                || n.net_class.as_deref().is_some_and(matches)
+                || n.pins.iter().any(|p| matches(p))
+        })
+        .collect()
+}
+
+fn sourcing_matches(s: &Sourcing, f: &impl Fn(&str) -> bool) -> bool {
+    [
+        s.lcsc.as_deref(),
+        s.mpn.as_deref(),
+        s.manufacturer.as_deref(),
+        s.vendor.as_deref(),
+        s.vendor_sku.as_deref(),
+        s.product_url.as_deref(),
+        s.datasheet_url.as_deref(),
+        s.datasheet_path.as_deref(),
+        s.notes.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(f)
+}

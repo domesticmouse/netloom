@@ -1,0 +1,8 @@
+//! Pure offline domain model, three-file persistence, and typed command engine for Netloom.
+
+pub mod engine;
+pub mod error;
+pub mod id;
+pub mod model;
+pub mod persistence;
+pub mod protocol;
