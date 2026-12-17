@@ -10,3 +10,11 @@ Netloom grew out of the architecture research and throwaway prototype evaluation
 - **Domain Glossary**: [`GLOSSARY.md`](GLOSSARY.md)
 - **Architectural Decision Records**: [`docs/adr/`](docs/adr/)
 - **Background Research**: [`docs/research/`](docs/research/)
+
+## License
+
+Licensed under the Apache License, Version 2.0. See [`LICENSE`](LICENSE) for details.
+
+## Disclaimer
+
+This is not an officially supported Google product.
