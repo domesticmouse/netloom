@@ -1065,7 +1065,9 @@ mod tests {
             Some("https://wmsc.lcsc.com/C2878713.pdf"),
             target,
         );
-        assert!(matches!(multi_nf, PartsError::NotFound(ref msg) if msg.contains("404 at a") && msg.contains("410 at b")));
+        assert!(
+            matches!(multi_nf, PartsError::NotFound(ref msg) if msg.contains("404 at a") && msg.contains("410 at b"))
+        );
 
         // Any RateLimited -> RateLimited
         let rl = combine_datasheet_errors(
@@ -1107,6 +1109,8 @@ mod tests {
             None,
             target,
         );
-        assert!(matches!(net_no_url, PartsError::Network(ref msg) if msg.contains("datasheets/C2878713.pdf")));
+        assert!(
+            matches!(net_no_url, PartsError::Network(ref msg) if msg.contains("datasheets/C2878713.pdf"))
+        );
     }
 }
