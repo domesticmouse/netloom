@@ -14,7 +14,7 @@ use crate::projection::CircuitProjection;
 use crate::protocol::{
     BatchOp, BatchResult, BlockSummary, ComponentSummary, DescribeResult, DescribeSummary,
     ExecutionMode, NetSummary, Request, Response, ResponseData, ResponseMeta, ReviewPinAction,
-    ReviewTargetSpec, UnitSpec, UnitSummary,
+    ReviewTargetSpec, SaveResult, UnitSpec, UnitSummary,
 };
 use crate::symbol::{SymbolLibrary, SymbolRefreshOptions, refresh_lockfile};
 
@@ -175,6 +175,18 @@ pub fn execute_with_symbols(
                 ),
             }
         }
+        Request::Save => Response::success(
+            ResponseMeta {
+                mode,
+                revision: circuit.revision,
+                dirty: false,
+            },
+            ResponseData::Save(SaveResult {
+                saved: false,
+                already_saved: true,
+                saved_files: Vec::new(),
+            }),
+        ),
     }
 }
 

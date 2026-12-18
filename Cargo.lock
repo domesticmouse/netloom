@@ -4341,9 +4341,15 @@ name = "netloom-gui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
+ "async-net",
  "clap",
+ "futures-channel",
+ "futures-lite",
  "gpui-kit",
  "netloom-core",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

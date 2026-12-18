@@ -21,6 +21,14 @@ pub struct Cli {
     #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]
     pub output_format: OutputFormat,
 
+    /// Force headless disk execution instead of routing through a running `netloom-gui` IPC socket.
+    #[arg(long, global = true)]
+    pub headless: bool,
+
+    /// Optional explicit `AF_UNIX` IPC socket path (overrides `NETLOOM_IPC_SOCKET`).
+    #[arg(long = "ipc-socket", global = true, value_name = "PATH")]
+    pub ipc_socket: Option<PathBuf>,
+
     /// Subcommand to execute.
     #[command(subcommand)]
     pub command: Command,
@@ -89,6 +97,8 @@ pub enum Command {
     Query(QueryArgs),
     /// Manage persisted non-electrical Review Pins anchored to Circuit entities.
     ReviewPin(ReviewPinArgs),
+    /// Persist any unsaved in-memory GUI edits to disk (no-op in headless mode).
+    Save,
     /// Manage the flattened `<board>.symbols.kicad_sym` Symbol Definition lockfile.
     Symbol(SymbolArgs),
 }
@@ -107,6 +117,10 @@ pub struct BatchArgs {
     /// Expected Circuit revision for optimistic concurrency (overrides payload `expected_revision`).
     #[arg(long)]
     pub expected_revision: Option<u64>,
+
+    /// Persist immediately to disk after applying the batch in Live GUI IPC mode.
+    #[arg(long)]
+    pub save: bool,
 }
 
 /// Arguments for `netloom describe`.

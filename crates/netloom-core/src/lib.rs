@@ -4,6 +4,7 @@ pub mod engine;
 pub mod erc;
 pub mod error;
 pub mod id;
+pub mod ipc;
 pub mod model;
 pub mod persistence;
 pub mod projection;

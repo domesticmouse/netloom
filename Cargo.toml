@@ -26,7 +26,11 @@ must_use_candidate = "allow"
 
 [workspace.dependencies]
 anyhow = "1"
+async-channel = "2"
+async-net = "2"
 clap = { version = "4", features = ["derive"] }
+futures-channel = "0.3"
+futures-lite = "2"
 gpui-kit = "1"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 schemars = "1.2"
