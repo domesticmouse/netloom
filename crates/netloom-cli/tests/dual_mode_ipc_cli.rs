@@ -342,6 +342,52 @@ fn cli_dual_mode_routes_live_ipc_and_falls_back_to_headless() {
     assert!(ok);
     assert_eq!(check_live.meta.mode, ExecutionMode::Ipc);
 
+    // Non-BoardMismatch domain error (e.g. CONFLICT on stale revision) returns over IPC without headless fallback.
+    let mut conflict_child = netloom_bin()
+        .env(IPC_SOCKET_ENV, &sock_path)
+        .args([
+            "--board",
+            board_path.to_str().unwrap(),
+            "--output-preset",
+            "agent",
+            "--output-format",
+            "json",
+            "batch",
+            "--stdin",
+            "--expected-revision",
+            "999",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn conflict batch");
+    conflict_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(r#"{ "ops": [ { "op": "add_net", "name": "STALE_NET" } ] }"#.as_bytes())
+        .expect("write conflict batch");
+    let conflict_out = conflict_child.wait_with_output().expect("wait conflict");
+    assert!(!conflict_out.status.success());
+    let conflict_resp: Response =
+        serde_json::from_slice(&conflict_out.stdout).expect("parse conflict resp");
+    assert!(!conflict_resp.ok);
+    assert_eq!(conflict_resp.meta.mode, ExecutionMode::Ipc);
+    assert_eq!(
+        conflict_resp.error.as_ref().map(|e| e.code),
+        Some(ErrorCode::Conflict)
+    );
+
+    // Non-fallback socket connect error (e.g. >104-byte socket path -> InvalidInput) returns ErrorCode::Ipc.
+    let overlong_sock = PathBuf::from(format!("/tmp/{}/ipc.sock", "z".repeat(120)));
+    let (ok, transport_err) = run_cli_json(&board_path, &overlong_sock, &["describe"]);
+    assert!(!ok);
+    assert_eq!(transport_err.meta.mode, ExecutionMode::Ipc);
+    assert_eq!(
+        transport_err.error.as_ref().map(|e| e.code),
+        Some(ErrorCode::Ipc)
+    );
+
     // `netloom save` over IPC persists and clears dirty flag.
     let (ok, save_live) = run_cli_json(&board_path, &sock_path, &["save"]);
     assert!(ok);

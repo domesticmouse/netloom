@@ -30,6 +30,7 @@ pub fn dispatch_dual_mode(
     request: Request,
     options: &DispatchOptions,
 ) -> Response {
+    #[cfg(unix)]
     if !options.force_headless {
         let sock_path = options
             .ipc_socket
@@ -59,6 +60,7 @@ pub fn dispatch_dual_mode(
     dispatch_headless(board_path, request)
 }
 
+#[cfg(unix)]
 enum IpcAttempt {
     Responded(Box<Response>),
     FallbackHeadless,
@@ -145,11 +147,6 @@ fn try_dispatch_ipc(sock_path: &Path, board_path: &Path, request: &Request) -> I
     }
 
     IpcAttempt::Responded(Box::new(response))
-}
-
-#[cfg(not(unix))]
-fn try_dispatch_ipc(_sock_path: &Path, _board_path: &Path, _request: &Request) -> IpcAttempt {
-    IpcAttempt::FallbackHeadless
 }
 
 /// Dispatches a `Request` in headless mode against the three-file board at `board_path`.

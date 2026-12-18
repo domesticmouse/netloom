@@ -23,32 +23,54 @@ pub const IPC_SOCKET_ENV: &str = "NETLOOM_IPC_SOCKET";
 ///    On other Unix: `~/.cache/netloom/ipc.sock` if `< 104` bytes.
 /// 4. Short fallback: `/tmp/netloom-<uid_or_user>/ipc.sock`.
 pub fn resolve_ipc_socket_path() -> PathBuf {
-    if let Ok(explicit) = env::var(IPC_SOCKET_ENV) {
-        let trimmed = explicit.trim();
+    let explicit = env::var(IPC_SOCKET_ENV).ok();
+    let xdg = env::var("XDG_RUNTIME_DIR").ok();
+    let home = env::var("HOME").ok();
+    let user = env::var("USER").ok();
+    resolve_ipc_socket_path_from(
+        explicit.as_deref(),
+        xdg.as_deref(),
+        home.as_deref(),
+        user.as_deref(),
+        cfg!(target_os = "macos"),
+    )
+}
+
+fn resolve_ipc_socket_path_from(
+    explicit: Option<&str>,
+    xdg: Option<&str>,
+    home: Option<&str>,
+    user: Option<&str>,
+    is_macos: bool,
+) -> PathBuf {
+    if let Some(raw) = explicit {
+        let trimmed = raw.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
         }
     }
 
-    if let Ok(xdg) = env::var("XDG_RUNTIME_DIR")
-        && !xdg.trim().is_empty()
-    {
-        let candidate = PathBuf::from(xdg).join("netloom").join("ipc.sock");
-        if fits_unix_sun_path(&candidate) {
-            return candidate;
+    if let Some(dir) = xdg {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            let candidate = PathBuf::from(trimmed).join("netloom").join("ipc.sock");
+            if fits_unix_sun_path(&candidate) {
+                return candidate;
+            }
         }
     }
 
-    if let Ok(home) = env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        let candidate = default_home_socket_path(Path::new(&home));
-        if fits_unix_sun_path(&candidate) {
-            return candidate;
+    if let Some(dir) = home {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            let candidate = default_home_socket_path(Path::new(trimmed), is_macos);
+            if fits_unix_sun_path(&candidate) {
+                return candidate;
+            }
         }
     }
 
-    short_tmp_socket_path()
+    short_tmp_socket_path(home, user)
 }
 
 /// Returns the sibling single-instance advisory lockfile path for `sock_path`
@@ -113,37 +135,35 @@ pub fn canonicalize_board_circuit_path(path: &Path) -> PathBuf {
     abs
 }
 
-#[cfg(target_os = "macos")]
-fn default_home_socket_path(home: &Path) -> PathBuf {
-    home.join("Library")
-        .join("Application Support")
-        .join("netloom")
-        .join("ipc.sock")
+fn default_home_socket_path(home: &Path, is_macos: bool) -> PathBuf {
+    if is_macos {
+        home.join("Library")
+            .join("Application Support")
+            .join("netloom")
+            .join("ipc.sock")
+    } else {
+        home.join(".cache").join("netloom").join("ipc.sock")
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn default_home_socket_path(home: &Path) -> PathBuf {
-    home.join(".cache").join("netloom").join("ipc.sock")
-}
-
-fn short_tmp_socket_path() -> PathBuf {
-    let suffix = current_user_tag();
+fn short_tmp_socket_path(home: Option<&str>, user: Option<&str>) -> PathBuf {
+    let suffix = sanitize_user_tag(home, user);
     PathBuf::from(format!("/tmp/netloom-{suffix}/ipc.sock"))
 }
 
-fn current_user_tag() -> String {
+fn sanitize_user_tag(home: Option<&str>, user: Option<&str>) -> String {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        if let Ok(home) = env::var("HOME")
-            && let Ok(meta) = fs::metadata(&home)
+        if let Some(dir) = home
+            && let Ok(meta) = fs::metadata(dir)
         {
             return meta.uid().to_string();
         }
     }
 
-    if let Ok(user) = env::var("USER") {
-        let sanitized: String = user
+    if let Some(raw) = user {
+        let sanitized: String = raw
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
             .take(16)
@@ -159,6 +179,7 @@ fn current_user_tag() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::TempDir;
 
     #[test]
     fn ipc_lock_path_replaces_sock_extension() {
@@ -176,13 +197,95 @@ mod tests {
     }
 
     #[test]
-    fn validate_socket_path_enforces_macos_limit() {
-        let short = Path::new("/tmp/netloom-501/ipc.sock");
-        assert!(fits_unix_sun_path(short));
-        assert!(validate_socket_path_len(short).is_ok());
+    fn validate_socket_path_enforces_exact_macos_boundary() {
+        let exact_ok = PathBuf::from(format!("/{}", "a".repeat(MAX_UNIX_SOCKET_PATH_BYTES - 2)));
+        assert_eq!(exact_ok.as_os_str().as_encoded_bytes().len(), 103);
+        assert!(fits_unix_sun_path(&exact_ok));
+        assert!(validate_socket_path_len(&exact_ok).is_ok());
 
-        let too_long = PathBuf::from(format!("/tmp/{}/ipc.sock", "a".repeat(100)));
-        assert!(!fits_unix_sun_path(&too_long));
-        assert!(validate_socket_path_len(&too_long).is_err());
+        let exact_too_long =
+            PathBuf::from(format!("/{}", "a".repeat(MAX_UNIX_SOCKET_PATH_BYTES - 1)));
+        assert_eq!(exact_too_long.as_os_str().as_encoded_bytes().len(), 104);
+        assert!(!fits_unix_sun_path(&exact_too_long));
+        assert!(validate_socket_path_len(&exact_too_long).is_err());
+    }
+
+    #[test]
+    fn resolve_ipc_socket_path_precedence_and_fallbacks() {
+        // Explicit override wins when non-empty.
+        assert_eq!(
+            resolve_ipc_socket_path_from(
+                Some(" /tmp/explicit.sock "),
+                Some("/run/user/1"),
+                Some("/Users/alice"),
+                Some("alice"),
+                true
+            ),
+            PathBuf::from("/tmp/explicit.sock")
+        );
+
+        // Blank explicit falls through to XDG_RUNTIME_DIR.
+        assert_eq!(
+            resolve_ipc_socket_path_from(
+                Some("   "),
+                Some("/run/user/1"),
+                Some("/Users/alice"),
+                Some("alice"),
+                true
+            ),
+            PathBuf::from("/run/user/1/netloom/ipc.sock")
+        );
+
+        // Blank XDG falls through to macOS Library/Application Support or Linux .cache.
+        assert_eq!(
+            resolve_ipc_socket_path_from(
+                None,
+                Some("  "),
+                Some("/Users/alice"),
+                Some("alice"),
+                true
+            ),
+            PathBuf::from("/Users/alice/Library/Application Support/netloom/ipc.sock")
+        );
+        assert_eq!(
+            resolve_ipc_socket_path_from(None, None, Some("/home/alice"), Some("alice"), false),
+            PathBuf::from("/home/alice/.cache/netloom/ipc.sock")
+        );
+
+        // Blank or overlong HOME falls back to /tmp/netloom-<tag>/ipc.sock.
+        let long_home = format!("/home/{}", "x".repeat(100));
+        assert_eq!(
+            resolve_ipc_socket_path_from(None, None, Some(&long_home), Some("a_b-1@!"), false),
+            PathBuf::from("/tmp/netloom-a_b-1/ipc.sock")
+        );
+        assert_eq!(
+            resolve_ipc_socket_path_from(None, None, Some("  "), Some("@@@"), false),
+            PathBuf::from("/tmp/netloom-user/ipc.sock")
+        );
+        assert_eq!(
+            resolve_ipc_socket_path_from(None, None, None, None, true),
+            PathBuf::from("/tmp/netloom-user/ipc.sock")
+        );
+
+        // Public entry point returns a non-empty path ending in `ipc.sock` (or explicit env).
+        let live = resolve_ipc_socket_path();
+        assert!(!live.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn canonicalize_board_circuit_path_normalizes_existing_and_pending_files() {
+        let dir = TempDir::new().expect("temp dir");
+        let pending_stem = dir.path().join("my_board");
+        let canon_pending = canonicalize_board_circuit_path(&pending_stem);
+        assert!(canon_pending.is_absolute());
+        assert_eq!(
+            canon_pending.file_name().and_then(|n| n.to_str()),
+            Some("my_board.circuit.yaml")
+        );
+
+        fs::write(&canon_pending, "name: my_board\n").expect("write circuit file");
+        let canon_existing =
+            canonicalize_board_circuit_path(&dir.path().join("my_board.layout.yaml"));
+        assert_eq!(canon_existing, canon_pending);
     }
 }
