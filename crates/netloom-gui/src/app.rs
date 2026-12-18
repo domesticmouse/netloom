@@ -1,9 +1,9 @@
 //! Native macOS `netloom-gui` root view implementing the ADR-0005 full-bleed vector
-//! schematic canvas with pan, trackpad pinch-to-zoom, single/grouped Unit drag-move,
-//! `R` rotate, `Cmd+Z`/`Cmd+Shift+Z` undo/redo, and `Cmd+S` atomic `.layout.yaml` save.
+//! schematic canvas with cached orthogonal A* wire routing, live corner minimap,
+//! click-to-select / Net illumination, pan, trackpad pinch-to-zoom, single/grouped Unit
+//! drag-move, `R` rotate, `Cmd+Z`/`Cmd+Shift+Z` undo/redo, and `Cmd+S` atomic `.layout.yaml` save.
 
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -29,7 +29,11 @@ use crate::camera::Camera;
 use crate::canvas::{CanvasPaintState, paint_schematic_canvas};
 use crate::geometry::{WorldPoint, WorldRect};
 use crate::layout_state::LayoutState;
+use crate::minimap::{
+    MINIMAP_HEIGHT_PX, MINIMAP_WIDTH_PX, MinimapPaintState, MinimapTransform, paint_minimap,
+};
 use crate::scene::SceneCache;
+use crate::selection::{HitTarget, SelectionState};
 
 mod gui_actions {
     #![allow(missing_docs)]
@@ -108,7 +112,10 @@ impl LoadedBoard {
 enum DragMode {
     Pan {
         last_pos: Point<Pixels>,
+        moved: bool,
+        clear_on_click: bool,
     },
+    MinimapPan,
     MoveUnits {
         start_world: WorldPoint,
         before_layout: SheetLayout,
@@ -131,8 +138,11 @@ pub struct SchematicView {
     camera: Camera,
     initial_fit_done: bool,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
-    selected_units: HashSet<String>,
+    minimap_bounds: Rc<Cell<Bounds<Pixels>>>,
+    selection: SelectionState,
     hovered_unit: Option<String>,
+    hovered_pin: Option<(String, String)>,
+    hovered_net: Option<String>,
     drag_mode: Option<DragMode>,
     status_message: Option<String>,
     focus_handle: FocusHandle,
@@ -156,8 +166,11 @@ impl SchematicView {
             camera: Camera::default(),
             initial_fit_done: false,
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
-            selected_units: HashSet::new(),
+            minimap_bounds: Rc::new(Cell::new(Bounds::default())),
+            selection: SelectionState::default(),
             hovered_unit: None,
+            hovered_pin: None,
+            hovered_net: None,
             drag_mode: None,
             status_message: None,
             focus_handle: cx.focus_handle(),
@@ -165,12 +178,39 @@ impl SchematicView {
     }
 
     fn rebuild_scene(&mut self) {
-        self.scene = Rc::new(SceneCache::build(
+        self.scene = Rc::new(SceneCache::rebuild_incremental(
+            &self.scene,
             &self.circuit,
             &self.symbols,
             self.layout_state.layout(),
             self.layout_state.version(),
         ));
+    }
+
+    fn pin_hit_tolerance_mm(&self) -> f64 {
+        (8.0 / self.camera.zoom).clamp(1.2, 3.2)
+    }
+
+    fn wire_hit_tolerance_mm(&self) -> f64 {
+        (7.0 / self.camera.zoom).clamp(1.0, 3.0)
+    }
+
+    fn pan_camera_from_minimap(&mut self, position: Point<Pixels>) {
+        let mm_bounds = self.minimap_bounds.get();
+        let mm_w = f64::from(f32::from(mm_bounds.size.width));
+        let mm_h = f64::from(f32::from(mm_bounds.size.height));
+        if mm_w <= 2.0 || mm_h <= 2.0 {
+            return;
+        }
+        let canvas_bounds = self.canvas_bounds.get();
+        let canvas_w = f64::from(f32::from(canvas_bounds.size.width)).max(1.0);
+        let canvas_h = f64::from(f32::from(canvas_bounds.size.height)).max(1.0);
+
+        let mx = f64::from(f32::from(position.x - mm_bounds.origin.x)).clamp(0.0, mm_w);
+        let my = f64::from(f32::from(position.y - mm_bounds.origin.y)).clamp(0.0, mm_h);
+
+        let xform = MinimapTransform::new(self.scene.world_bounds, mm_w, mm_h);
+        xform.center_camera_at(mx, my, &mut self.camera, canvas_w, canvas_h);
     }
 
     fn event_local_xy(&self, position: Point<Pixels>) -> (f64, f64) {
@@ -219,10 +259,10 @@ impl SchematicView {
     }
 
     fn handle_rotate_selected(&mut self, cx: &mut Context<Self>) {
-        if self.selected_units.is_empty() {
+        if self.selection.selected_units.is_empty() {
             return;
         }
-        let ids: Vec<String> = self.selected_units.iter().cloned().collect();
+        let ids: Vec<String> = self.selection.selected_units.iter().cloned().collect();
         if self.layout_state.rotate_units(&ids) {
             self.rebuild_scene();
             self.status_message = Some(format!(
@@ -262,6 +302,8 @@ impl SchematicView {
         if event.button == MouseButton::Middle {
             self.drag_mode = Some(DragMode::Pan {
                 last_pos: event.position,
+                moved: false,
+                clear_on_click: false,
             });
             cx.notify();
             return;
@@ -274,52 +316,77 @@ impl SchematicView {
         let world_pt = self.event_to_world(event.position);
         let shift = event.modifiers.shift;
         let cmd = event.modifiers.platform;
+        let additive = shift || cmd;
 
-        if let Some(hit_id) = self.scene.hit_test_unit(world_pt).map(str::to_owned) {
-            if shift || cmd {
-                // Toggle unit membership in grouped multi-selection.
-                if self.selected_units.contains(&hit_id) {
-                    self.selected_units.remove(&hit_id);
-                } else {
-                    self.selected_units.insert(hit_id);
+        match self.scene.hit_test(
+            world_pt,
+            self.pin_hit_tolerance_mm(),
+            self.wire_hit_tolerance_mm(),
+        ) {
+            Some(HitTarget::Pin(pin)) if !additive => {
+                self.selection.select_pin(pin);
+            }
+            Some(HitTarget::Net { net_name }) if !additive => {
+                self.selection.illuminate_net(net_name);
+            }
+            Some(HitTarget::Unit {
+                unit_id,
+                component_id,
+            }) => {
+                if additive {
+                    self.selection.select_unit(&unit_id, &component_id, true);
+                    cx.notify();
+                    return;
                 }
-                cx.notify();
-                return;
+
+                if self.selection.selected_units.contains(&unit_id) {
+                    self.selection.selected_pin = None;
+                    self.selection.selected_component = Some(component_id);
+                } else {
+                    self.selection.select_unit(&unit_id, &component_id, false);
+                }
+
+                let initial_positions: Vec<(String, f64, f64)> = self
+                    .selection
+                    .selected_units
+                    .iter()
+                    .filter_map(|id| {
+                        self.layout_state
+                            .placement(id)
+                            .map(|p| (id.clone(), p.x, p.y))
+                    })
+                    .collect();
+
+                self.drag_mode = Some(DragMode::MoveUnits {
+                    start_world: world_pt,
+                    before_layout: self.layout_state.snapshot(),
+                    initial_positions,
+                });
             }
-
-            if !self.selected_units.contains(&hit_id) {
-                self.selected_units.clear();
-                self.selected_units.insert(hit_id);
+            Some(HitTarget::Pin(pin)) => {
+                // Shift/Cmd-clicking a pin toggles its owning unit for grouped move/rotate.
+                self.selection
+                    .select_unit(&pin.unit_id, &pin.component_id, true);
             }
-
-            let initial_positions: Vec<(String, f64, f64)> = self
-                .selected_units
-                .iter()
-                .filter_map(|id| {
-                    self.layout_state
-                        .placement(id)
-                        .map(|p| (id.clone(), p.x, p.y))
-                })
-                .collect();
-
-            self.drag_mode = Some(DragMode::MoveUnits {
-                start_world: world_pt,
-                before_layout: self.layout_state.snapshot(),
-                initial_positions,
-            });
-        } else if shift {
-            // Shift+Drag on empty canvas starts a marquee box selection for grouped moves.
-            self.drag_mode = Some(DragMode::Marquee {
-                start_world: world_pt,
-                current_world: world_pt,
-                additive: cmd,
-            });
-        } else {
-            // Left-drag on empty canvas pans smoothly and clears selection on click.
-            self.selected_units.clear();
-            self.drag_mode = Some(DragMode::Pan {
-                last_pos: event.position,
-            });
+            Some(HitTarget::Net { net_name }) => {
+                self.selection.illuminate_net(net_name);
+            }
+            None if shift => {
+                // Shift+Drag on empty canvas starts a marquee box selection for grouped moves.
+                self.drag_mode = Some(DragMode::Marquee {
+                    start_world: world_pt,
+                    current_world: world_pt,
+                    additive: cmd,
+                });
+            }
+            None => {
+                // Left-drag on empty canvas pans smoothly; a stationary click clears selection.
+                self.drag_mode = Some(DragMode::Pan {
+                    last_pos: event.position,
+                    moved: false,
+                    clear_on_click: true,
+                });
+            }
         }
 
         cx.notify();
@@ -333,13 +400,24 @@ impl SchematicView {
     ) {
         if let Some(drag) = self.drag_mode.clone() {
             match drag {
-                DragMode::Pan { last_pos } => {
+                DragMode::Pan {
+                    last_pos,
+                    moved,
+                    clear_on_click,
+                } => {
                     let dx = f64::from(f32::from(event.position.x - last_pos.x));
                     let dy = f64::from(f32::from(event.position.y - last_pos.y));
+                    let did_move = moved || dx.hypot(dy) > 2.0;
                     self.camera.pan_by_pixels(dx, dy);
                     self.drag_mode = Some(DragMode::Pan {
                         last_pos: event.position,
+                        moved: did_move,
+                        clear_on_click,
                     });
+                    cx.notify();
+                }
+                DragMode::MinimapPan => {
+                    self.pan_camera_from_minimap(event.position);
                     cx.notify();
                 }
                 DragMode::MoveUnits {
@@ -377,9 +455,23 @@ impl SchematicView {
         }
 
         let world_pt = self.event_to_world(event.position);
-        let hovered = self.scene.hit_test_unit(world_pt).map(str::to_owned);
-        if hovered != self.hovered_unit {
-            self.hovered_unit = hovered;
+        let (hovered_pin, hovered_net, hovered_unit) = match self.scene.hit_test(
+            world_pt,
+            self.pin_hit_tolerance_mm(),
+            self.wire_hit_tolerance_mm(),
+        ) {
+            Some(HitTarget::Pin(pin)) => (Some((pin.unit_id, pin.pin_number)), None, None),
+            Some(HitTarget::Net { net_name }) => (None, Some(net_name), None),
+            Some(HitTarget::Unit { unit_id, .. }) => (None, None, Some(unit_id)),
+            None => (None, None, None),
+        };
+        if hovered_pin != self.hovered_pin
+            || hovered_net != self.hovered_net
+            || hovered_unit != self.hovered_unit
+        {
+            self.hovered_pin = hovered_pin;
+            self.hovered_net = hovered_net;
+            self.hovered_unit = hovered_unit;
             cx.notify();
         }
     }
@@ -390,7 +482,16 @@ impl SchematicView {
         };
 
         match drag {
-            DragMode::Pan { .. } => {}
+            DragMode::Pan {
+                moved,
+                clear_on_click,
+                ..
+            } => {
+                if !moved && clear_on_click {
+                    self.selection.clear();
+                }
+            }
+            DragMode::MinimapPan => {}
             DragMode::MoveUnits { before_layout, .. } => {
                 self.layout_state.commit_drag_snapshot(before_layout);
             }
@@ -400,13 +501,8 @@ impl SchematicView {
                 additive,
             } => {
                 let rect = WorldRect::from_corners(start_world, current_world);
-                let hits = self.scene.units_in_rect(rect);
-                if !additive {
-                    self.selected_units.clear();
-                }
-                for id in hits {
-                    self.selected_units.insert(id);
-                }
+                let hits = self.scene.units_with_components_in_rect(rect);
+                self.selection.select_units_marquee(&hits, additive);
             }
         }
         cx.notify();
@@ -471,7 +567,7 @@ impl SchematicView {
                     cx.notify();
                 }
                 "escape" => {
-                    self.selected_units.clear();
+                    self.selection.clear();
                     self.drag_mode = None;
                     self.status_message = None;
                     cx.notify();
@@ -491,9 +587,10 @@ impl SchematicView {
 
         let board_label = format!("{}{}", self.circuit.name, if dirty { " ●" } else { "" });
         let stats_label = format!(
-            "{} components · {} units · {}% zoom",
+            "{} components · {} units · {} routed nets · {}% zoom",
             self.circuit.components.len(),
             self.scene.units.len(),
+            self.scene.routes.nets.len(),
             zoom_pct
         );
 
@@ -580,29 +677,59 @@ impl SchematicView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
 
-        let selection_summary = match self.selected_units.len() {
-            0 => "No unit selected".to_owned(),
-            1 => {
-                let id = self.selected_units.iter().next().expect("len == 1");
-                self.scene
-                    .unit_index
-                    .get(id)
-                    .map(|&idx| &self.scene.units[idx])
-                    .map_or_else(
-                        || "1 unit selected".to_owned(),
-                        |u| {
-                            format!(
-                                "{} · {} · {}° ({:.2}, {:.2} mm)",
-                                u.display_refdes,
-                                u.value,
-                                u.placement.rotation_deg,
-                                u.placement.x,
-                                u.placement.y
-                            )
-                        },
-                    )
+        let selection_summary = if let Some(ref pin) = self.selection.selected_pin {
+            let pin_label = if pin.pin_name.is_empty() {
+                format!("{}.{}", pin.display_refdes, pin.pin_number)
+            } else {
+                format!(
+                    "{}.{} ({})",
+                    pin.display_refdes, pin.pin_number, pin.pin_name
+                )
+            };
+            match &pin.net_name {
+                Some(net) => format!("Pin {pin_label} · Net {net}"),
+                None => format!("Pin {pin_label} · Unconnected"),
             }
-            n => format!("{n} units selected (grouped drag / R rotate)"),
+        } else if let Some(ref net_name) = self.selection.illuminated_net {
+            if let Some(routed) = self.scene.routes.nets.get(net_name) {
+                format!(
+                    "Net {net_name} · {} pins · {} segments",
+                    routed.endpoints.len(),
+                    routed.segments.len()
+                )
+            } else {
+                format!("Net {net_name} (Power Rail)")
+            }
+        } else {
+            match self.selection.selected_units.len() {
+                0 => "Click Component, Unit, Pin, or Net".to_owned(),
+                1 => {
+                    let id = self
+                        .selection
+                        .selected_units
+                        .iter()
+                        .next()
+                        .expect("len == 1");
+                    self.scene
+                        .unit_index
+                        .get(id)
+                        .map(|&idx| &self.scene.units[idx])
+                        .map_or_else(
+                            || "1 unit selected".to_owned(),
+                            |u| {
+                                format!(
+                                    "{} · {} · {}° ({:.2}, {:.2} mm)",
+                                    u.display_refdes,
+                                    u.value,
+                                    u.placement.rotation_deg,
+                                    u.placement.x,
+                                    u.placement.y
+                                )
+                            },
+                        )
+                }
+                n => format!("{n} units selected (grouped drag / R rotate)"),
+            }
         };
 
         div()
@@ -633,16 +760,99 @@ impl SchematicView {
                     .text_color(fg)
                     .child(selection_summary),
             )
+            .child(div().text_xs().text_color(muted).child(
+                "Click: Select / Illuminate Net · Drag: Move · R: Rotate · Esc: Clear · F: Fit",
+            ))
+    }
+
+    fn render_minimap(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let border = cx.theme().border;
+        let bg = cx.theme().popover;
+        let canvas_bounds = self.canvas_bounds.get();
+        let (canvas_width, canvas_height) = if f32::from(canvas_bounds.size.width) > 1.0
+            && f32::from(canvas_bounds.size.height) > 1.0
+        {
+            (
+                f64::from(f32::from(canvas_bounds.size.width)),
+                f64::from(f32::from(canvas_bounds.size.height)),
+            )
+        } else {
+            let vp = window.viewport_size();
+            (
+                f64::from(f32::from(vp.width)),
+                f64::from(f32::from(vp.height)),
+            )
+        };
+
+        let minimap_state = MinimapPaintState {
+            camera: self.camera,
+            canvas_width,
+            canvas_height,
+            selection: self.selection.clone(),
+            dark_mode: cx.theme().mode.is_dark(),
+        };
+        let scene_for_minimap = Rc::clone(&self.scene);
+        let minimap_bounds_cell = Rc::clone(&self.minimap_bounds);
+
+        div()
+            .id("corner-minimap")
+            .occlude()
+            .absolute()
+            .bottom(px(12.0))
+            .right(px(12.0))
+            .w(px(MINIMAP_WIDTH_PX))
+            .h(px(MINIMAP_HEIGHT_PX))
+            .rounded(px(8.0))
+            .overflow_hidden()
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .shadow_lg()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.drag_mode = Some(DragMode::MinimapPan);
+                    this.pan_camera_from_minimap(event.position);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if matches!(this.drag_mode, Some(DragMode::MinimapPan)) {
+                    this.pan_camera_from_minimap(event.position);
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if matches!(this.drag_mode, Some(DragMode::MinimapPan)) {
+                        this.drag_mode = None;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_pinch(|_, _, cx| cx.stop_propagation())
             .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child("Drag: Move · Shift+Click/Drag: Group · R: Rotate · Pinch: Zoom · Cmd+S: Save · F: Fit"),
+                canvas(
+                    move |bounds, _window, _cx| {
+                        minimap_bounds_cell.set(bounds);
+                    },
+                    move |bounds, (), window, _cx| {
+                        paint_minimap(bounds, &scene_for_minimap, &minimap_state, window);
+                    },
+                )
+                .size_full(),
             )
     }
 }
 
 impl Render for SchematicView {
+    #[allow(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.initial_fit_done {
             self.initial_fit_done = true;
@@ -660,8 +870,10 @@ impl Render for SchematicView {
 
         let paint_state = CanvasPaintState {
             camera: self.camera,
-            selected_units: self.selected_units.clone(),
+            selection: self.selection.clone(),
             hovered_unit: self.hovered_unit.clone(),
+            hovered_pin: self.hovered_pin.clone(),
+            hovered_net: self.hovered_net.clone(),
             marquee_rect,
             dark_mode: cx.theme().mode.is_dark(),
         };
@@ -671,6 +883,7 @@ impl Render for SchematicView {
 
         let top_hud = self.render_top_hud(cx);
         let bottom_hud = self.render_bottom_hud(cx);
+        let minimap = self.render_minimap(window, cx);
 
         div()
             .id("schematic-root")
@@ -695,8 +908,9 @@ impl Render for SchematicView {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ClearSelection, _, cx| {
-                this.selected_units.clear();
+                this.selection.clear();
                 this.drag_mode = None;
+                this.status_message = None;
                 cx.notify();
             }))
             .on_action(|_: &ToggleTheme, window, cx| {
@@ -746,6 +960,7 @@ impl Render for SchematicView {
             )
             .child(top_hud)
             .child(bottom_hud)
+            .child(minimap)
     }
 }
 
