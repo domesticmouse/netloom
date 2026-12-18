@@ -415,6 +415,24 @@ pub struct ErcWaiver {
     pub author: Option<String>,
 }
 
+impl ErcWaiver {
+    /// Creates a new ERC Waiver with a generated `wvr_` ID.
+    pub fn new(
+        rule: impl Into<String>,
+        target: impl Into<String>,
+        rationale: impl Into<String>,
+        author: Option<&str>,
+    ) -> Self {
+        Self {
+            id: new_id("wvr"),
+            rule: rule.into(),
+            target: target.into(),
+            rationale: rationale.into(),
+            author: author.map(str::to_owned),
+        }
+    }
+}
+
 /// Semantic anchor for a Review Pin within a Circuit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -478,4 +496,27 @@ pub struct ReviewPin {
     /// Ordered discussion messages.
     #[serde(default)]
     pub messages: Vec<ReviewMessage>,
+}
+
+impl ReviewPin {
+    /// Creates a new unresolved, non-orphaned Review Pin with a generated `rpn_` ID
+    /// and an initial discussion message.
+    pub fn new(
+        target: ReviewTarget,
+        author: impl Into<String>,
+        body: impl Into<String>,
+        owner: Option<&str>,
+    ) -> Self {
+        Self {
+            id: new_id("rpn"),
+            target,
+            owner: owner.map(str::to_owned),
+            resolved: false,
+            orphaned: false,
+            messages: vec![ReviewMessage {
+                author: author.into(),
+                body: body.into(),
+            }],
+        }
+    }
 }

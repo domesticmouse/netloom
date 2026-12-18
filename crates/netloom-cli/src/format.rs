@@ -3,6 +3,8 @@
 use std::fmt::Write as _;
 
 use anyhow::Result;
+use netloom_core::erc::{ErcReport, ErcSeverity};
+use netloom_core::model::{ReviewPin, ReviewTarget};
 use netloom_core::protocol::{
     DescribeResult, PartsDatasheetResult, PartsSearchResult, QueryResult, QueryValue, Response,
     ResponseData,
@@ -43,90 +45,119 @@ fn format_jsonl(response: &Response) -> Result<String> {
     }
 
     if let Some(data) = &response.data {
-        match data {
-            ResponseData::Batch(batch) => {
-                lines.push(serde_json::to_string(&json!({
-                    "kind": "batch",
-                    "data": batch,
-                }))?);
-            }
-            ResponseData::Describe(desc) => {
-                lines.push(serde_json::to_string(&json!({
-                    "kind": "summary",
-                    "circuit_name": desc.circuit_name,
-                    "revision": desc.revision,
-                    "search": desc.search,
-                    "summary": desc.summary,
-                }))?);
-                for b in &desc.blocks {
-                    lines.push(serde_json::to_string(
-                        &json!({ "kind": "block", "data": b }),
-                    )?);
-                }
-                for c in &desc.components {
-                    lines.push(serde_json::to_string(
-                        &json!({ "kind": "component", "data": c }),
-                    )?);
-                }
-                for n in &desc.nets {
-                    lines.push(serde_json::to_string(&json!({ "kind": "net", "data": n }))?);
-                }
-                for rp in &desc.review_pins {
-                    lines.push(serde_json::to_string(
-                        &json!({ "kind": "review_pin", "data": rp }),
-                    )?);
-                }
-            }
-            ResponseData::Query(query) => {
-                lines.push(serde_json::to_string(&json!({
-                    "kind": "query",
-                    "columns": query.columns,
-                    "row_count": query.row_count,
-                }))?);
-                let col_keys = deduplicate_column_names(&query.columns);
-                for row in &query.rows {
-                    let mut obj = serde_json::Map::with_capacity(col_keys.len());
-                    for (key, val) in col_keys.iter().zip(row.iter()) {
-                        obj.insert(key.clone(), serde_json::to_value(val)?);
-                    }
-                    lines.push(serde_json::to_string(&json!({
-                        "kind": "row",
-                        "data": obj,
-                    }))?);
-                }
-            }
-            ResponseData::SymbolRefresh(report) => {
-                lines.push(serde_json::to_string(&json!({
-                    "kind": "symbol_refresh",
-                    "data": report,
-                }))?);
-            }
-            ResponseData::PartsSearch(search) => {
-                lines.push(serde_json::to_string(&json!({
-                    "kind": "parts_search",
-                    "query": search.query,
-                    "provider": search.provider,
-                    "basic_only": search.basic_only,
-                    "limit": search.limit,
-                    "match_count": search.matches.len(),
-                }))?);
-                for part in &search.matches {
-                    lines.push(serde_json::to_string(&json!({
-                        "kind": "part",
-                        "data": part,
-                    }))?);
-                }
-            }
-            ResponseData::PartsDatasheet(ds) => {
-                lines.push(serde_json::to_string(&json!({
-                    "kind": "parts_datasheet",
-                    "data": ds,
-                }))?);
-            }
-        }
+        append_jsonl_data(&mut lines, data)?;
     }
 
     Ok(lines.join("\n"))
+}
+
+fn append_jsonl_data(lines: &mut Vec<String>, data: &ResponseData) -> Result<()> {
+    match data {
+        ResponseData::Batch(batch) => {
+            lines.push(serde_json::to_string(&json!({
+                "kind": "batch",
+                "data": batch,
+            }))?);
+        }
+        ResponseData::Describe(desc) => append_jsonl_describe(lines, desc)?,
+        ResponseData::Query(query) => {
+            lines.push(serde_json::to_string(&json!({
+                "kind": "query",
+                "columns": query.columns,
+                "row_count": query.row_count,
+            }))?);
+            let col_keys = deduplicate_column_names(&query.columns);
+            for row in &query.rows {
+                let mut obj = serde_json::Map::with_capacity(col_keys.len());
+                for (key, val) in col_keys.iter().zip(row.iter()) {
+                    obj.insert(key.clone(), serde_json::to_value(val)?);
+                }
+                lines.push(serde_json::to_string(&json!({
+                    "kind": "row",
+                    "data": obj,
+                }))?);
+            }
+        }
+        ResponseData::Check(report) => {
+            lines.push(serde_json::to_string(&json!({
+                "kind": "check",
+                "passed": report.passed,
+                "error_count": report.error_count,
+                "warning_count": report.warning_count,
+                "waived_count": report.waived_count,
+            }))?);
+            for diag in &report.diagnostics {
+                lines.push(serde_json::to_string(&json!({
+                    "kind": "diagnostic",
+                    "data": diag,
+                }))?);
+            }
+        }
+        ResponseData::ReviewPin(pin) => {
+            lines.push(serde_json::to_string(&json!({
+                "kind": "review_pin",
+                "data": pin,
+            }))?);
+        }
+        ResponseData::SymbolRefresh(report) => {
+            lines.push(serde_json::to_string(&json!({
+                "kind": "symbol_refresh",
+                "data": report,
+            }))?);
+        }
+        ResponseData::PartsSearch(search) => {
+            lines.push(serde_json::to_string(&json!({
+                "kind": "parts_search",
+                "query": search.query,
+                "provider": search.provider,
+                "basic_only": search.basic_only,
+                "limit": search.limit,
+                "match_count": search.matches.len(),
+            }))?);
+            for part in &search.matches {
+                lines.push(serde_json::to_string(&json!({
+                    "kind": "part",
+                    "data": part,
+                }))?);
+            }
+        }
+        ResponseData::PartsDatasheet(ds) => {
+            lines.push(serde_json::to_string(&json!({
+                "kind": "parts_datasheet",
+                "data": ds,
+            }))?);
+        }
+    }
+    Ok(())
+}
+
+fn append_jsonl_describe(lines: &mut Vec<String>, desc: &DescribeResult) -> Result<()> {
+    lines.push(serde_json::to_string(&json!({
+        "kind": "summary",
+        "circuit_name": desc.circuit_name,
+        "revision": desc.revision,
+        "search": desc.search,
+        "summary": desc.summary,
+    }))?);
+    for b in &desc.blocks {
+        lines.push(serde_json::to_string(
+            &json!({ "kind": "block", "data": b }),
+        )?);
+    }
+    for c in &desc.components {
+        lines.push(serde_json::to_string(
+            &json!({ "kind": "component", "data": c }),
+        )?);
+    }
+    for n in &desc.nets {
+        lines.push(serde_json::to_string(&json!({ "kind": "net", "data": n }))?);
+    }
+    for rp in &desc.review_pins {
+        lines.push(serde_json::to_string(
+            &json!({ "kind": "review_pin", "data": rp }),
+        )?);
+    }
+    Ok(())
 }
 
 fn format_text(response: &Response, preset: ResolvedPreset) -> String {
@@ -164,6 +195,14 @@ fn format_text(response: &Response, preset: ResolvedPreset) -> String {
         Some(ResponseData::Query(query)) => match preset {
             ResolvedPreset::Human => format_query_human(query),
             ResolvedPreset::Agent => format_query_agent(query),
+        },
+        Some(ResponseData::Check(report)) => match preset {
+            ResolvedPreset::Human => format_check_human(report),
+            ResolvedPreset::Agent => format_check_agent(report),
+        },
+        Some(ResponseData::ReviewPin(pin)) => match preset {
+            ResolvedPreset::Human => format_review_pin_human(pin),
+            ResolvedPreset::Agent => format_review_pin_agent(pin),
         },
         Some(ResponseData::SymbolRefresh(report)) => match preset {
             ResolvedPreset::Human => format!(
@@ -294,7 +333,26 @@ fn format_describe_human(desc: &DescribeResult) -> String {
         }
     }
 
+    if !desc.review_pins.is_empty() {
+        write_describe_review_pins_human(&mut out, &desc.review_pins);
+    }
+
     out.trim_end().to_owned()
+}
+
+fn write_describe_review_pins_human(out: &mut String, review_pins: &[ReviewPin]) {
+    let _ = writeln!(out, "\nReview Pins ({}):", review_pins.len());
+    for rp in review_pins {
+        let status = if rp.resolved { "resolved" } else { "open" };
+        let orphan = if rp.orphaned { ", orphaned" } else { "" };
+        let _ = writeln!(
+            out,
+            "  - {} [{}] ({status}{orphan}, {} message(s))",
+            rp.id,
+            format_review_target(&rp.target),
+            rp.messages.len()
+        );
+    }
 }
 
 fn format_describe_agent(desc: &DescribeResult) -> String {
@@ -367,6 +425,18 @@ fn format_describe_agent(desc: &DescribeResult) -> String {
             let _ = write!(out, " rail={mode}");
         }
         let _ = writeln!(out, " pins=[{}]", n.pins.join(","));
+    }
+
+    for rp in &desc.review_pins {
+        let _ = writeln!(
+            out,
+            "review_pin {} target={} resolved={} orphaned={} messages={}",
+            rp.id,
+            format_review_target(&rp.target),
+            rp.resolved,
+            rp.orphaned,
+            rp.messages.len()
+        );
     }
 
     out.trim_end().to_owned()
@@ -589,4 +659,122 @@ fn format_parts_datasheet_agent(ds: &PartsDatasheetResult) -> String {
         "ok lcsc={} datasheet_path={} datasheet_url={} cached={}",
         ds.lcsc, ds.datasheet_path, url, ds.cached
     )
+}
+
+fn format_check_human(report: &ErcReport) -> String {
+    let mut out = String::new();
+    let status = if report.passed { "PASSED" } else { "FAILED" };
+    let _ = writeln!(
+        out,
+        "ERC: {status} ({} error(s), {} warning(s), {} waived)",
+        report.error_count, report.warning_count, report.waived_count
+    );
+    for diag in &report.diagnostics {
+        if diag.waived {
+            let wvr_id = diag.waiver_id.as_deref().unwrap_or("-");
+            let rationale = diag.waiver_rationale.as_deref().unwrap_or("-");
+            let _ = writeln!(
+                out,
+                "  [WAIVED] {} @ {} ({wvr_id}): {} — rationale: {rationale}",
+                diag.rule.as_str(),
+                diag.target,
+                diag.message
+            );
+        } else {
+            let tag = match diag.severity {
+                ErcSeverity::Error => "ERROR",
+                ErcSeverity::Warning => "WARN",
+            };
+            let _ = writeln!(
+                out,
+                "  [{tag}] {} @ {}: {}",
+                diag.rule.as_str(),
+                diag.target,
+                diag.message
+            );
+        }
+    }
+    out.trim_end().to_owned()
+}
+
+fn format_check_agent(report: &ErcReport) -> String {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "erc passed={} errors={} warnings={} waived={}",
+        report.passed, report.error_count, report.warning_count, report.waived_count
+    );
+    for diag in &report.diagnostics {
+        out.push('\n');
+        let _ = write!(
+            out,
+            "diag severity={} rule={} target={} waived={} msg={}",
+            diag.severity.as_str(),
+            diag.rule.as_str(),
+            diag.target,
+            diag.waived,
+            diag.message
+        );
+        if let Some(wvr_id) = &diag.waiver_id {
+            let _ = write!(out, " waiver_id={wvr_id}");
+        }
+        if let Some(rationale) = &diag.waiver_rationale {
+            let _ = write!(out, " rationale={rationale}");
+        }
+    }
+    out
+}
+
+fn format_review_pin_human(pin: &ReviewPin) -> String {
+    let mut out = String::new();
+    let status = if pin.resolved { "resolved" } else { "open" };
+    let orphan = if pin.orphaned { ", orphaned" } else { "" };
+    let _ = writeln!(
+        out,
+        "Review Pin {} ({}, {status}{orphan})",
+        pin.id,
+        format_review_target(&pin.target)
+    );
+    if let Some(owner) = &pin.owner {
+        let _ = writeln!(out, "  owner: {owner}");
+    }
+    for msg in &pin.messages {
+        let _ = writeln!(out, "  - {}: {}", msg.author, msg.body);
+    }
+    out.trim_end().to_owned()
+}
+
+fn format_review_pin_agent(pin: &ReviewPin) -> String {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "review_pin {} target={} resolved={} orphaned={} messages={}",
+        pin.id,
+        format_review_target(&pin.target),
+        pin.resolved,
+        pin.orphaned,
+        pin.messages.len()
+    );
+    if let Some(owner) = &pin.owner {
+        let _ = write!(out, " owner={owner}");
+    }
+    for msg in &pin.messages {
+        out.push('\n');
+        let _ = write!(out, "msg author={} body={}", msg.author, msg.body);
+    }
+    out
+}
+
+fn format_review_target(target: &ReviewTarget) -> String {
+    match target {
+        ReviewTarget::Circuit => "circuit".to_owned(),
+        ReviewTarget::Block { id } => format!("block:{id}"),
+        ReviewTarget::Component { id } => format!("component:{id}"),
+        ReviewTarget::Unit { id } => format!("unit:{id}"),
+        ReviewTarget::Pin {
+            component_id,
+            pin_number,
+        } => format!("pin:{component_id}.{pin_number}"),
+        ReviewTarget::Net { id } => format!("net:{id}"),
+    }
 }

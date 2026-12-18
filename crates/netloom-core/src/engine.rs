@@ -4,15 +4,17 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use crate::erc::{ErcRule, run_erc};
 use crate::error::CoreError;
 use crate::model::{
-    AssemblyBucket, Block, Circuit, Component, Net, Pin, PinState, ReviewTarget, Sourcing, Unit,
+    AssemblyBucket, Block, Circuit, Component, ErcWaiver, Net, Pin, PinState, ReviewMessage,
+    ReviewPin, ReviewTarget, Sourcing, Unit,
 };
 use crate::projection::CircuitProjection;
 use crate::protocol::{
     BatchOp, BatchResult, BlockSummary, ComponentSummary, DescribeResult, DescribeSummary,
-    ExecutionMode, NetSummary, Request, Response, ResponseData, ResponseMeta, UnitSpec,
-    UnitSummary,
+    ExecutionMode, NetSummary, Request, Response, ResponseData, ResponseMeta, ReviewPinAction,
+    ReviewTargetSpec, UnitSpec, UnitSummary,
 };
 use crate::symbol::{SymbolLibrary, SymbolRefreshOptions, refresh_lockfile};
 
@@ -67,9 +69,9 @@ pub fn execute_with_projection(
             }
         }
         other => {
-            let is_batch = matches!(other, Request::Batch { .. });
+            let is_mutating = matches!(other, Request::Batch { .. } | Request::ReviewPin { .. });
             let resp = execute_with_symbols(circuit, symbols, other, mode);
-            if is_batch
+            if is_mutating
                 && resp.ok
                 && let Err(err) = projection.sync(circuit)
             {
@@ -131,6 +133,16 @@ pub fn execute_with_symbols(
                 Err(err) => Response::failure(meta, &err),
             }
         }
+        Request::Check => {
+            let report = run_erc(circuit);
+            let meta = ResponseMeta {
+                mode,
+                revision: circuit.revision,
+                dirty: false,
+            };
+            Response::success(meta, ResponseData::Check(report))
+        }
+        Request::ReviewPin { action } => execute_review_pin(circuit, action, mode),
         Request::SymbolRefresh {
             kicad_lib_dirs,
             local_sym_files,
@@ -298,7 +310,248 @@ fn apply_op(circuit: &mut Circuit, symbols: &SymbolLibrary, op: &BatchOp) -> Res
             circuit.components[ci].units[ui].pins[pi].state = PinState::NoConnect;
             Ok(())
         }
+        BatchOp::AddErcWaiver {
+            rule,
+            target,
+            rationale,
+            author,
+        } => apply_add_erc_waiver(circuit, rule, target, rationale, author.as_deref()),
+        BatchOp::RemoveErcWaiver { waiver } => apply_remove_erc_waiver(circuit, waiver),
     }
+}
+
+fn execute_review_pin(
+    circuit: &mut Circuit,
+    action: ReviewPinAction,
+    mode: ExecutionMode,
+) -> Response {
+    let mut working = circuit.clone();
+    let result = match action {
+        ReviewPinAction::Add {
+            target,
+            author,
+            body,
+            owner,
+        } => apply_add_review_pin(&mut working, target, &author, &body, owner.as_deref()),
+        ReviewPinAction::Reply { id, author, body } => {
+            apply_reply_review_pin(&mut working, &id, &author, &body)
+        }
+        ReviewPinAction::Resolve {
+            id,
+            resolved,
+            author,
+            note,
+        } => apply_resolve_review_pin(
+            &mut working,
+            &id,
+            resolved,
+            author.as_deref(),
+            note.as_deref(),
+        ),
+    };
+
+    match result {
+        Ok(pin) => {
+            working.revision += 1;
+            *circuit = working;
+            Response::success(
+                ResponseMeta {
+                    mode,
+                    revision: circuit.revision,
+                    dirty: mode == ExecutionMode::Ipc,
+                },
+                ResponseData::ReviewPin(pin),
+            )
+        }
+        Err(err) => Response::failure(
+            ResponseMeta {
+                mode,
+                revision: circuit.revision,
+                dirty: false,
+            },
+            &err,
+        ),
+    }
+}
+
+fn apply_add_erc_waiver(
+    circuit: &mut Circuit,
+    rule: &str,
+    target: &str,
+    rationale: &str,
+    author: Option<&str>,
+) -> Result<(), CoreError> {
+    let parsed_rule = ErcRule::parse(rule).ok_or_else(|| {
+        CoreError::Validation(format!(
+            "unknown ERC rule '{rule}'; expected one of floating_pin, undriven_power_rail, pin_electrical_conflict, missing_smd_lcsc, missing_smd_footprint, unused_multi_unit"
+        ))
+    })?;
+    let trimmed_target = target.trim();
+    if trimmed_target.is_empty() {
+        return Err(CoreError::Validation(
+            "ERC waiver target cannot be empty".into(),
+        ));
+    }
+    let trimmed_rationale = rationale.trim();
+    if trimmed_rationale.is_empty() {
+        return Err(CoreError::Validation(
+            "ERC waiver rationale cannot be empty".into(),
+        ));
+    }
+    if circuit
+        .erc_waivers
+        .iter()
+        .any(|w| w.rule == parsed_rule.as_str() && w.target == trimmed_target)
+    {
+        return Err(CoreError::Validation(format!(
+            "duplicate ERC waiver for rule '{}' on target '{trimmed_target}'",
+            parsed_rule.as_str()
+        )));
+    }
+
+    circuit.erc_waivers.push(ErcWaiver::new(
+        parsed_rule.as_str(),
+        trimmed_target,
+        trimmed_rationale,
+        author.map(str::trim).filter(|s| !s.is_empty()),
+    ));
+    Ok(())
+}
+
+fn apply_remove_erc_waiver(circuit: &mut Circuit, waiver_id: &str) -> Result<(), CoreError> {
+    let Some(idx) = circuit.erc_waivers.iter().position(|w| w.id == waiver_id) else {
+        return Err(CoreError::NotFound {
+            kind: "erc_waiver",
+            target: waiver_id.to_owned(),
+        });
+    };
+    circuit.erc_waivers.remove(idx);
+    Ok(())
+}
+
+fn apply_add_review_pin(
+    circuit: &mut Circuit,
+    target_spec: ReviewTargetSpec,
+    author: &str,
+    body: &str,
+    owner: Option<&str>,
+) -> Result<ReviewPin, CoreError> {
+    let author = author.trim();
+    if author.is_empty() {
+        return Err(CoreError::Validation(
+            "review pin author cannot be empty".into(),
+        ));
+    }
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(CoreError::Validation(
+            "review pin message body cannot be empty".into(),
+        ));
+    }
+
+    let resolved_target = match target_spec {
+        ReviewTargetSpec::Circuit => ReviewTarget::Circuit,
+        ReviewTargetSpec::Block { target } => {
+            let idx = resolve_block_index(circuit, &target)?;
+            ReviewTarget::Block {
+                id: circuit.blocks[idx].id.clone(),
+            }
+        }
+        ReviewTargetSpec::Component { target } => {
+            let idx = resolve_component_index(circuit, &target)?;
+            ReviewTarget::Component {
+                id: circuit.components[idx].id.clone(),
+            }
+        }
+        ReviewTargetSpec::Unit { target } => {
+            let (ci, ui) = resolve_unit_indices(circuit, &target)?;
+            ReviewTarget::Unit {
+                id: circuit.components[ci].units[ui].id.clone(),
+            }
+        }
+        ReviewTargetSpec::Pin { target } => {
+            let (ci, ui, pi) = resolve_pin_indices(circuit, &target)?;
+            ReviewTarget::Pin {
+                component_id: circuit.components[ci].id.clone(),
+                pin_number: circuit.components[ci].units[ui].pins[pi].number.clone(),
+            }
+        }
+        ReviewTargetSpec::Net { target } => {
+            let idx = resolve_net_index(circuit, &target)?;
+            ReviewTarget::Net {
+                id: circuit.nets[idx].id.clone(),
+            }
+        }
+    };
+
+    let pin = ReviewPin::new(
+        resolved_target,
+        author,
+        body,
+        owner.map(str::trim).filter(|s| !s.is_empty()),
+    );
+    circuit.review_pins.push(pin.clone());
+    Ok(pin)
+}
+
+fn apply_reply_review_pin(
+    circuit: &mut Circuit,
+    id: &str,
+    author: &str,
+    body: &str,
+) -> Result<ReviewPin, CoreError> {
+    let author = author.trim();
+    if author.is_empty() {
+        return Err(CoreError::Validation(
+            "review pin reply author cannot be empty".into(),
+        ));
+    }
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(CoreError::Validation(
+            "review pin reply body cannot be empty".into(),
+        ));
+    }
+
+    let Some(pin) = circuit.review_pins.iter_mut().find(|p| p.id == id) else {
+        return Err(CoreError::NotFound {
+            kind: "review_pin",
+            target: id.to_owned(),
+        });
+    };
+    pin.messages.push(ReviewMessage {
+        author: author.to_owned(),
+        body: body.to_owned(),
+    });
+    Ok(pin.clone())
+}
+
+fn apply_resolve_review_pin(
+    circuit: &mut Circuit,
+    id: &str,
+    resolved: bool,
+    author: Option<&str>,
+    note: Option<&str>,
+) -> Result<ReviewPin, CoreError> {
+    let Some(pin) = circuit.review_pins.iter_mut().find(|p| p.id == id) else {
+        return Err(CoreError::NotFound {
+            kind: "review_pin",
+            target: id.to_owned(),
+        });
+    };
+    pin.resolved = resolved;
+    if let Some(note_body) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        let note_author = author
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(pin.owner.as_deref())
+            .unwrap_or("system");
+        pin.messages.push(ReviewMessage {
+            author: note_author.to_owned(),
+            body: note_body.to_owned(),
+        });
+    }
+    Ok(pin.clone())
 }
 
 fn apply_add_block(

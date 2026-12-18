@@ -10,7 +10,7 @@ use netloom_core::protocol::{ExecutionMode, Request, Response, ResponseMeta};
 pub fn dispatch_headless(board_path: &Path, request: Request) -> Response {
     let store = BoardStore::new(board_path);
     match request {
-        Request::Batch { .. } => {
+        Request::Batch { .. } | Request::ReviewPin { .. } => {
             let outcome = store.transact_board(|circuit, symbols| {
                 let resp = execute_with_symbols(circuit, symbols, request, ExecutionMode::Headless);
                 let save_circuit = resp.ok;
@@ -46,16 +46,18 @@ pub fn dispatch_headless(board_path: &Path, request: Request) -> Response {
                 ),
             }
         }
-        Request::Describe { .. } | Request::Query { .. } => match store.load_circuit() {
-            Ok(mut circuit) => execute(&mut circuit, request, ExecutionMode::Headless),
-            Err(err) => Response::failure(
-                ResponseMeta {
-                    mode: ExecutionMode::Headless,
-                    revision: 0,
-                    dirty: false,
-                },
-                &err,
-            ),
-        },
+        Request::Describe { .. } | Request::Query { .. } | Request::Check => {
+            match store.load_circuit() {
+                Ok(mut circuit) => execute(&mut circuit, request, ExecutionMode::Headless),
+                Err(err) => Response::failure(
+                    ResponseMeta {
+                        mode: ExecutionMode::Headless,
+                        revision: 0,
+                        dirty: false,
+                    },
+                    &err,
+                ),
+            }
+        }
     }
 }
