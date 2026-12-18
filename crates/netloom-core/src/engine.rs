@@ -1592,4 +1592,35 @@ mod tests {
             }))
         ));
     }
+
+    #[test]
+    fn execute_with_projection_sync_error_sets_dirty_only_in_ipc_mode() {
+        for (mode, expected_dirty) in [(ExecutionMode::Ipc, true), (ExecutionMode::Headless, false)]
+        {
+            let mut circuit = Circuit::new("dup_sync");
+            // Duplicate block names violate SQLite's UNIQUE constraint during projection.sync().
+            circuit.blocks.push(Block::new("DUP", None, None));
+            circuit.blocks.push(Block::new("DUP", None, None));
+            let mut symbols = SymbolLibrary::new();
+            let mut projection = CircuitProjection::new().unwrap();
+
+            let resp = execute_with_projection(
+                &mut circuit,
+                &mut symbols,
+                &mut projection,
+                Request::Batch {
+                    expected_revision: Some(0),
+                    ops: vec![],
+                },
+                mode,
+            );
+            assert!(!resp.ok, "projection sync failure should return !ok");
+            assert_eq!(resp.meta.mode, mode);
+            assert_eq!(resp.meta.revision, 1);
+            assert_eq!(
+                resp.meta.dirty, expected_dirty,
+                "dirty flag should match mode={mode:?}"
+            );
+        }
+    }
 }
