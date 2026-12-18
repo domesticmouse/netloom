@@ -498,3 +498,410 @@ pub fn angle_between_deg(a: (f64, f64), b: (f64, f64)) -> f64 {
     let det = a.0 * b.1 - a.1 * b.0;
     det.atan2(dot) * 180.0 / PI
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use netloom_core::model::PinElectricalType;
+    use netloom_core::symbol::{FillType, PinGraphicStyle, Stroke, SymbolUnit};
+
+    use super::*;
+
+    fn assert_near(actual: f64, expected: f64, tol: f64) {
+        assert!(
+            (actual - expected).abs() <= tol,
+            "expected {expected}, got {actual} (diff = {})",
+            (actual - expected).abs()
+        );
+    }
+
+    fn assert_point_near(actual: Point, expected: Point, tol: f64) {
+        assert_near(actual.x, expected.x, tol);
+        assert_near(actual.y, expected.y, tol);
+    }
+
+    fn assert_world_near(actual: WorldPoint, expected: WorldPoint, tol: f64) {
+        assert_near(actual.x, expected.x, tol);
+        assert_near(actual.y, expected.y, tol);
+    }
+
+    fn make_placement(
+        x: f64,
+        y: f64,
+        rotation_deg: i32,
+        mirror_x: bool,
+        mirror_y: bool,
+    ) -> UnitPlacement {
+        UnitPlacement {
+            x,
+            y,
+            rotation_deg,
+            mirror_x,
+            mirror_y,
+        }
+    }
+
+    fn make_pin(at: Point, angle: f64, length: f64) -> SymbolPin {
+        SymbolPin {
+            number: "1".to_owned(),
+            name: "P1".to_owned(),
+            electrical_type: PinElectricalType::Passive,
+            graphic_style: PinGraphicStyle::default(),
+            at,
+            angle,
+            length,
+            hide: false,
+        }
+    }
+
+    fn make_symbol(
+        shared_graphics: Vec<SymbolGraphic>,
+        unit_graphics: Vec<SymbolGraphic>,
+        pins: Vec<SymbolPin>,
+    ) -> SymbolDefinition {
+        let mut units = BTreeMap::new();
+        units.insert(
+            1,
+            SymbolUnit {
+                unit_number: 1,
+                body_style: 1,
+                graphics: unit_graphics,
+                pins,
+            },
+        );
+        SymbolDefinition {
+            symbol_id: "Test:Sym".to_owned(),
+            is_power: false,
+            in_bom: true,
+            on_board: true,
+            pin_names_offset: None,
+            pin_names_hide: false,
+            pin_numbers_hide: false,
+            properties: BTreeMap::new(),
+            shared_graphics,
+            units,
+        }
+    }
+
+    #[test]
+    fn exact_cos_sin_deg_cardinals_thresholds_and_general() {
+        // Exact cardinal angles must return bit-exact (cos, sin) without trig drift.
+        assert_eq!(exact_cos_sin_deg(0.0), (1.0, 0.0));
+        assert_eq!(exact_cos_sin_deg(90.0), (0.0, 1.0));
+        assert_eq!(exact_cos_sin_deg(180.0), (-1.0, 0.0));
+        assert_eq!(exact_cos_sin_deg(270.0), (0.0, -1.0));
+
+        // Within 1e-6 of each cardinal (including wrap-around near 360°) snaps to exact values.
+        assert_eq!(exact_cos_sin_deg(5e-7), (1.0, 0.0));
+        assert_eq!(exact_cos_sin_deg(360.0 - 5e-7), (1.0, 0.0));
+        assert_eq!(exact_cos_sin_deg(90.0 + 5e-7), (0.0, 1.0));
+        assert_eq!(exact_cos_sin_deg(180.0 + 5e-7), (-1.0, 0.0));
+        assert_eq!(exact_cos_sin_deg(270.0 + 5e-7), (0.0, -1.0));
+
+        // Exact boundary 1e-6 must NOT snap to (1.0, 0.0) (uses strict `< 1e-6`).
+        let (c_edge, s_edge) = exact_cos_sin_deg(1e-6);
+        assert_ne!(s_edge, 0.0);
+        assert_near(c_edge, 1e-6_f64.to_radians().cos(), 1e-15);
+        assert_near(s_edge, 1e-6_f64.to_radians().sin(), 1e-15);
+
+        // Non-cardinal angle falls through to standard trigonometry.
+        let (c45, s45) = exact_cos_sin_deg(45.0);
+        let expected = 45.0_f64.to_radians();
+        assert_near(c45, expected.cos(), 1e-15);
+        assert_near(s45, expected.sin(), 1e-15);
+    }
+
+    #[test]
+    fn transform_local_point_mirrors_cardinal_and_arbitrary_rotations() {
+        let local = Point { x: 3.0, y: 5.0 };
+
+        // Mirror X and mirror Y independently.
+        assert_world_near(
+            transform_local_point(local, make_placement(10.0, 20.0, 0, true, false)),
+            WorldPoint::new(7.0, 15.0),
+            1e-12,
+        );
+        assert_world_near(
+            transform_local_point(local, make_placement(10.0, 20.0, 0, false, true)),
+            WorldPoint::new(13.0, 25.0),
+            1e-12,
+        );
+
+        // All four cardinal rotations with non-zero placement and asymmetric local point.
+        assert_world_near(
+            transform_local_point(local, make_placement(10.0, 20.0, 0, false, false)),
+            WorldPoint::new(13.0, 15.0),
+            1e-12,
+        );
+        assert_world_near(
+            transform_local_point(local, make_placement(10.0, 20.0, 90, false, false)),
+            WorldPoint::new(5.0, 17.0),
+            1e-12,
+        );
+        assert_world_near(
+            transform_local_point(local, make_placement(10.0, 20.0, 180, false, false)),
+            WorldPoint::new(7.0, 25.0),
+            1e-12,
+        );
+        assert_world_near(
+            transform_local_point(local, make_placement(10.0, 20.0, 270, false, false)),
+            WorldPoint::new(15.0, 23.0),
+            1e-12,
+        );
+
+        // Non-cardinal rotation (30°): sin = 0.5, cos = sqrt(3)/2.
+        let (sin30, cos30) = 30.0_f64.to_radians().sin_cos();
+        let rx = 3.0 * cos30 - 5.0 * sin30;
+        let ry = 3.0 * sin30 + 5.0 * cos30;
+        assert_world_near(
+            transform_local_point(local, make_placement(10.0, 20.0, 30, false, false)),
+            WorldPoint::new(10.0 + rx, 20.0 - ry),
+            1e-12,
+        );
+    }
+
+    #[test]
+    fn transform_local_vector_mirrors_cardinal_and_arbitrary_rotations() {
+        assert_eq!(
+            transform_local_vector(3.0, 5.0, make_placement(0.0, 0.0, 0, true, false)),
+            (-3.0, -5.0)
+        );
+        assert_eq!(
+            transform_local_vector(3.0, 5.0, make_placement(0.0, 0.0, 0, false, true)),
+            (3.0, 5.0)
+        );
+        assert_eq!(
+            transform_local_vector(3.0, 5.0, make_placement(0.0, 0.0, 0, false, false)),
+            (3.0, -5.0)
+        );
+        assert_eq!(
+            transform_local_vector(3.0, 5.0, make_placement(0.0, 0.0, 90, false, false)),
+            (-5.0, -3.0)
+        );
+        assert_eq!(
+            transform_local_vector(3.0, 5.0, make_placement(0.0, 0.0, 180, false, false)),
+            (-3.0, 5.0)
+        );
+        assert_eq!(
+            transform_local_vector(3.0, 5.0, make_placement(0.0, 0.0, 270, false, false)),
+            (5.0, 3.0)
+        );
+
+        // Non-cardinal rotation (30°).
+        let (vx, vy) = transform_local_vector(3.0, 5.0, make_placement(0.0, 0.0, 30, false, false));
+        let (sin30, cos30) = 30.0_f64.to_radians().sin_cos();
+        assert_near(vx, 3.0 * cos30 - 5.0 * sin30, 1e-12);
+        assert_near(vy, -(3.0 * sin30 + 5.0 * cos30), 1e-12);
+    }
+
+    #[test]
+    fn transform_pin_vertical_outward_and_unit_normalization() {
+        // Vertical pin (90° local = -Y world) verifies outward_dir negates both components.
+        let pin_up = make_pin(Point { x: 2.0, y: -3.0 }, 90.0, 2.54);
+        let tp = transform_pin(&pin_up, make_placement(10.0, 20.0, 0, false, false));
+        assert_eq!(tp.inward_dir, (0.0, -1.0));
+        assert_eq!(tp.outward_dir, (-0.0, 1.0));
+        assert_near(tp.outward_dir.1, 1.0, 1e-15);
+
+        // Non-cardinal angle + rotation where hypot(ix, iy) != 1.0 verifies division by `len`
+        // (not multiplication) for both inward_dir components.
+        let pin_tilt = make_pin(Point { x: 0.0, y: 0.0 }, 1.0, 2.54);
+        let placement = make_placement(0.0, 0.0, 4, false, false);
+        let (cos, sin) = exact_cos_sin_deg(1.0);
+        let (ix, iy) = transform_local_vector(cos, sin, placement);
+        let len = ix.hypot(iy);
+        assert_ne!(ix / len, ix * len);
+        assert_ne!(iy / len, iy * len);
+
+        let tp_tilt = transform_pin(&pin_tilt, placement);
+        assert_eq!(tp_tilt.inward_dir.0, ix / len);
+        assert_eq!(tp_tilt.inward_dir.1, iy / len);
+    }
+
+    #[test]
+    fn tessellate_arc_local_off_center_ccw_and_cw() {
+        let center = Point { x: 3.0, y: -4.0 };
+        let radius = 5.0;
+        let pt_at = |deg: f64| {
+            let rad = deg.to_radians();
+            Point {
+                x: center.x + radius * rad.cos(),
+                y: center.y + radius * rad.sin(),
+            }
+        };
+
+        let p_start = pt_at(25.0);
+        let p_mid = pt_at(95.0);
+        let p_end = pt_at(170.0);
+
+        // CCW arc from 25° through 95° to 170° (midpoint at 97.5°).
+        let ccw = tessellate_arc_local(p_start, p_mid, p_end, 8);
+        assert_eq!(ccw.len(), 9);
+        assert_point_near(ccw[0], p_start, 1e-9);
+        assert_point_near(ccw[8], p_end, 1e-9);
+        assert_point_near(ccw[4], pt_at(97.5), 1e-9);
+        for &pt in &ccw {
+            assert_near((pt.x - center.x).hypot(pt.y - center.y), radius, 1e-9);
+        }
+
+        // CW arc from 170° through 95° to 25° (exercises `ccw_end - TAU` branch).
+        let cw = tessellate_arc_local(p_end, p_mid, p_start, 8);
+        assert_eq!(cw.len(), 9);
+        assert_point_near(cw[0], p_end, 1e-9);
+        assert_point_near(cw[1], pt_at(170.0 - 145.0 / 8.0), 1e-9);
+        assert_point_near(cw[8], p_start, 1e-9);
+        assert_point_near(cw[4], pt_at(97.5), 1e-9);
+        for &pt in &cw {
+            assert_near((pt.x - center.x).hypot(pt.y - center.y), radius, 1e-9);
+        }
+
+        // Short CCW arc (100° -> 110° -> 120°) verifies `a_mid` center offset and `a_mid - a_start`.
+        let short_ccw = tessellate_arc_local(pt_at(100.0), pt_at(110.0), pt_at(120.0), 8);
+        assert_eq!(short_ccw.len(), 9);
+        assert_point_near(short_ccw[4], pt_at(110.0), 1e-9);
+    }
+
+    #[test]
+    fn tessellate_arc_local_degenerate_boundaries_and_overflow() {
+        // Near-collinear with 0 < |d| < 1e-9 falls back to [start, mid, end].
+        let s = Point { x: 0.0, y: 0.0 };
+        let m = Point { x: 1.0, y: 1e-10 };
+        let e = Point { x: 2.0, y: 0.0 };
+        assert_eq!(tessellate_arc_local(s, m, e, 8), vec![s, m, e]);
+
+        // Exact boundary |d| == 1e-9 (d = 2 * (1 * 5e-10) = 1e-9) must tessellate (strict `<`).
+        let b_s = Point { x: 0.0, y: 0.0 };
+        let b_m = Point { x: 1.0, y: 0.0 };
+        let b_e = Point { x: 0.0, y: 5e-10 };
+        let boundary = tessellate_arc_local(b_s, b_m, b_e, 4);
+        assert_eq!(boundary.len(), 5);
+
+        // Overflowing coordinates yield non-finite circumradius and must fall back cleanly.
+        let h_s = Point { x: 1e200, y: 0.0 };
+        let h_m = Point { x: 0.0, y: 1e200 };
+        let h_e = Point { x: -1e200, y: 0.0 };
+        assert_eq!(tessellate_arc_local(h_s, h_m, h_e, 8), vec![h_s, h_m, h_e]);
+    }
+
+    #[test]
+    fn tessellate_circle_local_off_center_coordinates() {
+        let center = Point { x: 3.0, y: -5.0 };
+        let radius = 2.5;
+        let pts = tessellate_circle_local(center, radius, 16);
+        assert_eq!(pts.len(), 17);
+        assert_point_near(pts[0], Point { x: 5.5, y: -5.0 }, 1e-12);
+        assert_point_near(pts[4], Point { x: 3.0, y: -2.5 }, 1e-12);
+        let step_angle = TAU / 16.0;
+        assert_point_near(
+            pts[1],
+            Point {
+                x: center.x + radius * step_angle.cos(),
+                y: center.y + radius * step_angle.sin(),
+            },
+            1e-12,
+        );
+    }
+
+    #[test]
+    fn tessellate_bezier_local_cubic_analytical_points() {
+        let ctrl = [
+            Point { x: 1.0, y: 2.0 },
+            Point { x: 2.0, y: 6.0 },
+            Point { x: 5.0, y: 8.0 },
+            Point { x: 7.0, y: 3.0 },
+        ];
+        let pts = tessellate_bezier_local(&ctrl, 8);
+        assert_eq!(pts.len(), 9);
+        assert_point_near(pts[0], ctrl[0], 1e-12);
+        assert_point_near(pts[8], ctrl[3], 1e-12);
+
+        // Analytical cubic Bezier at t = 0.25 (index 2) and t = 0.5 (index 4).
+        let eval = |t: f64| {
+            let u = 1.0 - t;
+            let b0 = u * u * u;
+            let b1 = 3.0 * u * u * t;
+            let b2 = 3.0 * u * t * t;
+            let b3 = t * t * t;
+            Point {
+                x: b0 * ctrl[0].x + b1 * ctrl[1].x + b2 * ctrl[2].x + b3 * ctrl[3].x,
+                y: b0 * ctrl[0].y + b1 * ctrl[1].y + b2 * ctrl[2].y + b3 * ctrl[3].y,
+            }
+        };
+        assert_point_near(pts[2], eval(0.25), 1e-12);
+        assert_point_near(pts[4], eval(0.5), 1e-12);
+    }
+
+    #[test]
+    fn compute_unit_world_bounds_circle_fallback_and_min_extents() {
+        let placement = make_placement(10.0, 20.0, 0, false, false);
+
+        // Missing SymbolDefinition falls back to origin +/- MIN_UNIT_HALF_EXTENT_MM.
+        let fallback = compute_unit_world_bounds(None, 1, placement);
+        assert_near(fallback.min_x, 10.0 - MIN_UNIT_HALF_EXTENT_MM, 1e-12);
+        assert_near(fallback.min_y, 20.0 - MIN_UNIT_HALF_EXTENT_MM, 1e-12);
+        assert_near(fallback.max_x, 10.0 + MIN_UNIT_HALF_EXTENT_MM, 1e-12);
+        assert_near(fallback.max_y, 20.0 + MIN_UNIT_HALF_EXTENT_MM, 1e-12);
+
+        // Circle graphic larger than minimum extent verifies exact +/- radius bounds.
+        let circle_sym = make_symbol(
+            vec![SymbolGraphic::Circle {
+                center: Point { x: 2.0, y: -3.0 },
+                radius: 4.0,
+                stroke: Stroke::default(),
+                fill: FillType::None,
+            }],
+            vec![],
+            vec![],
+        );
+        let circle_rect = compute_unit_world_bounds(Some(&circle_sym), 1, placement);
+        assert_near(circle_rect.min_x, 8.0, 1e-12);
+        assert_near(circle_rect.min_y, 19.0, 1e-12);
+        assert_near(circle_rect.max_x, 16.0, 1e-12);
+        assert_near(circle_rect.max_y, 27.0, 1e-12);
+
+        // Narrow symbol (width 4.8 < 5.08, > 4.54 and > 1.27; height 10.0) expands width only.
+        let narrow_sym = make_symbol(
+            vec![SymbolGraphic::Rectangle {
+                start: Point { x: -2.4, y: -5.0 },
+                end: Point { x: 2.4, y: 5.0 },
+                stroke: Stroke::default(),
+                fill: FillType::None,
+            }],
+            vec![],
+            vec![],
+        );
+        let narrow_rect = compute_unit_world_bounds(Some(&narrow_sym), 1, placement);
+        assert_near(narrow_rect.min_x, 10.0 - MIN_UNIT_HALF_EXTENT_MM, 1e-12);
+        assert_near(narrow_rect.max_x, 10.0 + MIN_UNIT_HALF_EXTENT_MM, 1e-12);
+        assert_near(narrow_rect.min_y, 15.0, 1e-12);
+        assert_near(narrow_rect.max_y, 25.0, 1e-12);
+
+        // Short symbol (height 4.8 < 5.08, > 4.54 and > 1.27; width 10.0) expands height only.
+        let short_sym = make_symbol(
+            vec![SymbolGraphic::Rectangle {
+                start: Point { x: -5.0, y: -2.4 },
+                end: Point { x: 5.0, y: 2.4 },
+                stroke: Stroke::default(),
+                fill: FillType::None,
+            }],
+            vec![],
+            vec![],
+        );
+        let short_rect = compute_unit_world_bounds(Some(&short_sym), 1, placement);
+        assert_near(short_rect.min_x, 5.0, 1e-12);
+        assert_near(short_rect.max_x, 15.0, 1e-12);
+        assert_near(short_rect.min_y, 20.0 - MIN_UNIT_HALF_EXTENT_MM, 1e-12);
+        assert_near(short_rect.max_y, 20.0 + MIN_UNIT_HALF_EXTENT_MM, 1e-12);
+    }
+
+    #[test]
+    fn angle_between_deg_cardinal_and_general_vectors() {
+        assert_near(angle_between_deg((1.0, 0.0), (0.0, 1.0)), 90.0, 1e-12);
+        assert_near(angle_between_deg((1.0, 0.0), (0.0, -1.0)), -90.0, 1e-12);
+
+        // General asymmetric vectors: dot = -2, det = -23.
+        let expected = (-23.0_f64).atan2(-2.0) * 180.0 / PI;
+        assert_near(angle_between_deg((2.0, 3.0), (5.0, -4.0)), expected, 1e-12);
+    }
+}
