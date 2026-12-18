@@ -1,0 +1,395 @@
+//! Uniform typed `Request` / `Response` command surface deriving `serde` and `schemars::JsonSchema`
+//! (ADR-0004).
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{CoreError, ErrorCode};
+use crate::model::{AssemblyBucket, PinElectricalType, PowerRail, ReviewPin, Sourcing};
+
+/// Execution mode reported in every `ResponseMeta`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionMode {
+    /// Executed against a live `netloom-gui` instance over `AF_UNIX` IPC.
+    Ipc,
+    /// Executed directly against disk files under a sibling `.lock` file.
+    Headless,
+}
+
+/// Standard metadata attached to every protocol response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ResponseMeta {
+    /// Execution path that handled the request.
+    pub mode: ExecutionMode,
+    /// Current revision of the Circuit after handling the request.
+    pub revision: u64,
+    /// Whether the document has unsaved in-memory changes (always `false` in headless mode).
+    pub dirty: bool,
+}
+
+/// Structured error payload returned when `Response::ok` is `false`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ErrorPayload {
+    /// Machine-readable error code (e.g., `CONFLICT`, `NOT_FOUND`, `VALIDATION`, `IO`).
+    pub code: ErrorCode,
+    /// Human- and agent-readable diagnostic message.
+    pub message: String,
+    /// For `CONFLICT` errors, the revision expected by the caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+    /// For `CONFLICT` errors, the actual current revision of the Circuit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_revision: Option<u64>,
+}
+
+impl From<&CoreError> for ErrorPayload {
+    fn from(err: &CoreError) -> Self {
+        match err {
+            CoreError::Conflict { expected, actual } => Self {
+                code: ErrorCode::Conflict,
+                message: err.to_string(),
+                expected_revision: Some(*expected),
+                actual_revision: Some(*actual),
+            },
+            _ => Self {
+                code: err.code(),
+                message: err.to_string(),
+                expected_revision: None,
+                actual_revision: None,
+            },
+        }
+    }
+}
+
+/// Specification for eagerly instantiating a Pin on a Unit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PinSpec {
+    /// Pin number (e.g., `"1"`, `"3"`, `"A1"`).
+    pub number: String,
+    /// Pin name (e.g., `"+"`, `"-"`, `"OUT"`, `"~"`).
+    pub name: String,
+    /// KiCad electrical type (defaults to `passive`).
+    #[serde(default)]
+    pub electrical_type: PinElectricalType,
+}
+
+/// Specification for eagerly instantiating a Unit (and all its Pins) on a Component.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UnitSpec {
+    /// 1-based unit number.
+    pub unit_number: u32,
+    /// Optional human-readable unit suffix/label (e.g., `"A"`, `"E"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Optional Block name or UUID owning this Unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
+    /// Pins owned by this Unit.
+    #[serde(default)]
+    pub pins: Vec<PinSpec>,
+}
+
+/// A single atomic mutation operation inside a `Request::Batch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum BatchOp {
+    /// Creates a new Block.
+    AddBlock {
+        /// Unique block name.
+        name: String,
+        /// Optional parent Block name or UUID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_block: Option<String>,
+        /// Optional description.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+    },
+    /// Removes a Block by name or UUID (unassigning its Units).
+    RemoveBlock {
+        /// Block name or UUID.
+        block: String,
+    },
+    /// Instantiates a new Component, eagerly creating all of its Units and Pins.
+    AddComponent {
+        /// Unique reference designator (e.g., `"U1"`, `"R1"`).
+        refdes: String,
+        /// KiCad Symbol Definition library ID.
+        symbol_id: String,
+        /// Component value.
+        value: String,
+        /// Optional KiCad footprint ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        footprint: Option<String>,
+        /// Fabrication classification.
+        assembly_bucket: AssemblyBucket,
+        /// Multi-vendor sourcing metadata.
+        #[serde(default)]
+        sourcing: Sourcing,
+        /// Units (and Pins) to eagerly instantiate on this Component.
+        units: Vec<UnitSpec>,
+    },
+    /// Updates metadata or sourcing on an existing Component addressed by refdes or UUID.
+    UpdateComponent {
+        /// Component refdes or UUID.
+        component: String,
+        /// New value, if changing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+        /// New footprint (`Some(Some(fp))` sets, `Some(None)` clears, `None` leaves unchanged).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        footprint: Option<Option<String>>,
+        /// New Assembly Bucket, if changing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assembly_bucket: Option<AssemblyBucket>,
+        /// Replacement Sourcing record, if changing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sourcing: Option<Sourcing>,
+    },
+    /// Removes a Component by refdes or UUID (marking anchored Review Pins as orphaned).
+    RemoveComponent {
+        /// Component refdes or UUID.
+        component: String,
+    },
+    /// Assigns (or unassigns) a Unit to a Block using dual UUID-or-name addressing.
+    AssignUnitBlock {
+        /// Unit UUID (`unt_...`) or `<refdes_or_cmp_id>.<unit_number>` (e.g., `"U1.1"`).
+        unit: String,
+        /// Target Block name or UUID, or `None` to unassign from any Block.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<String>,
+    },
+    /// Creates a new Net (optionally designated as a Power Rail).
+    AddNet {
+        /// Unique net name (e.g., `"PRE"`, `"+12V"`, `"GND"`).
+        name: String,
+        /// Optional net class.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net_class: Option<String>,
+        /// Present if this Net is a Power Rail.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        power_rail: Option<PowerRail>,
+    },
+    /// Removes a Net by name or UUID, resetting any connected Pins to floating.
+    RemoveNet {
+        /// Net name or UUID.
+        net: String,
+    },
+    /// Connects a Pin (`<refdes_or_cmp_id>.<pin_number>`) to a Net (name or UUID).
+    ConnectPin {
+        /// Pin address (e.g., `"U1.3"` or `"cmp_01j....3"`).
+        pin: String,
+        /// Target Net name or UUID (e.g., `"PRE"` or `"net_01j..."`).
+        net: String,
+    },
+    /// Disconnects a Pin, returning it to the floating state.
+    DisconnectPin {
+        /// Pin address (e.g., `"U1.3"`).
+        pin: String,
+    },
+    /// Marks a Pin as explicitly No-Connect.
+    SetPinNoConnect {
+        /// Pin address (e.g., `"U1.2"`).
+        pin: String,
+    },
+}
+
+/// Top-level command/query request envelope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum Request {
+    /// Atomically applies a sequence of mutations with optional optimistic concurrency check.
+    Batch {
+        /// If present, must equal the Circuit's current revision or the batch fails with `CONFLICT`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<u64>,
+        /// Ordered operations to execute atomically.
+        ops: Vec<BatchOp>,
+    },
+    /// Progressive-discovery summary of the Circuit, optionally filtered by a search term.
+    Describe {
+        /// Optional case-insensitive substring filter across Blocks, Components, Sourcing, and Nets.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        search: Option<String>,
+    },
+}
+
+/// Payload returned on a successful `Request::Batch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BatchResult {
+    /// Number of operations applied in this batch.
+    pub applied_ops: usize,
+    /// New Circuit revision after applying the batch.
+    pub revision: u64,
+}
+
+/// High-level counts for a Circuit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DescribeSummary {
+    /// Total Block count.
+    pub blocks: usize,
+    /// Total Component count.
+    pub components: usize,
+    /// Total Unit count across all Components.
+    pub units: usize,
+    /// Total Pin count across all Units.
+    pub pins: usize,
+    /// Total Net count (including Power Rails).
+    pub nets: usize,
+    /// Count of Nets designated as Power Rails.
+    pub power_rails: usize,
+    /// Total ERC Waiver count.
+    pub erc_waivers: usize,
+    /// Total Review Pin count.
+    pub review_pins: usize,
+}
+
+/// Compact summary of a Block for `describe`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BlockSummary {
+    /// Block ID.
+    pub id: String,
+    /// Block name.
+    pub name: String,
+    /// Optional parent Block name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_block: Option<String>,
+    /// Optional description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Assigned units in `<refdes>.<unit_number>` form.
+    pub units: Vec<String>,
+}
+
+/// Compact summary of a Unit inside `ComponentSummary`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UnitSummary {
+    /// Unit ID.
+    pub id: String,
+    /// 1-based unit number.
+    pub unit_number: u32,
+    /// Optional unit suffix/name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Owning Block name, if assigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
+    /// Total Pins on this Unit.
+    pub pin_count: usize,
+    /// Connected Pins on this Unit.
+    pub connected_pins: usize,
+    /// Floating Pins on this Unit.
+    pub floating_pins: usize,
+    /// Explicitly No-Connect Pins on this Unit.
+    pub no_connect_pins: usize,
+}
+
+/// Compact summary of a Component for `describe`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ComponentSummary {
+    /// Component ID.
+    pub id: String,
+    /// Reference designator.
+    pub refdes: String,
+    /// Component value.
+    pub value: String,
+    /// KiCad symbol library ID.
+    pub symbol_id: String,
+    /// Optional footprint ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint: Option<String>,
+    /// Assembly Bucket.
+    pub assembly_bucket: AssemblyBucket,
+    /// Multi-vendor sourcing record.
+    #[serde(default, skip_serializing_if = "Sourcing::is_empty")]
+    pub sourcing: Sourcing,
+    /// Units owned by this Component.
+    pub units: Vec<UnitSummary>,
+}
+
+/// Compact summary of a Net for `describe`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NetSummary {
+    /// Net ID.
+    pub id: String,
+    /// Net name.
+    pub name: String,
+    /// Optional net class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_class: Option<String>,
+    /// Power Rail metadata, if this Net is a Power Rail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_rail: Option<PowerRail>,
+    /// Connected pin addresses in `<refdes>.<pin_number>` form.
+    pub pins: Vec<String>,
+}
+
+/// Progressive-discovery result returned by `Request::Describe`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DescribeResult {
+    /// Circuit name.
+    pub circuit_name: String,
+    /// Current Circuit revision.
+    pub revision: u64,
+    /// Search filter applied, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
+    /// Circuit-wide totals (unfiltered).
+    pub summary: DescribeSummary,
+    /// Matching Blocks.
+    pub blocks: Vec<BlockSummary>,
+    /// Matching Components.
+    pub components: Vec<ComponentSummary>,
+    /// Matching Nets.
+    pub nets: Vec<NetSummary>,
+    /// Matching Review Pins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_pins: Vec<ReviewPin>,
+}
+
+/// Typed payload carried inside a successful `Response`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ResponseData {
+    /// Result of `Request::Batch`.
+    Batch(BatchResult),
+    /// Result of `Request::Describe`.
+    Describe(DescribeResult),
+}
+
+/// Uniform protocol response envelope returned by every command and query.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Response {
+    /// Whether the request succeeded.
+    pub ok: bool,
+    /// Execution mode, revision, and dirty-state metadata.
+    pub meta: ResponseMeta,
+    /// Present when `ok == true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<ResponseData>,
+    /// Present when `ok == false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorPayload>,
+}
+
+impl Response {
+    /// Constructs a successful `Response`.
+    pub const fn success(meta: ResponseMeta, data: ResponseData) -> Self {
+        Self {
+            ok: true,
+            meta,
+            data: Some(data),
+            error: None,
+        }
+    }
+
+    /// Constructs a structured error `Response`.
+    pub fn failure(meta: ResponseMeta, err: &CoreError) -> Self {
+        Self {
+            ok: false,
+            meta,
+            data: None,
+            error: Some(ErrorPayload::from(err)),
+        }
+    }
+}
