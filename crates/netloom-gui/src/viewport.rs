@@ -287,3 +287,167 @@ fn resolve_open_review_pin(circuit: &Circuit, drawers: &DrawerState) -> Option<O
             orphaned: pin.orphaned,
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use netloom_core::model::{
+        AssemblyBucket, Block, Component, SheetLayout, Sourcing, Unit, UnitPlacement,
+    };
+    use netloom_core::persistence::BoardStore;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn sample_session() -> (TempDir, DocumentSession) {
+        let dir = TempDir::new().unwrap();
+        let store = BoardStore::new(dir.path().join("vp_test"));
+
+        let mut circuit = Circuit::new("vp_test");
+        let mut b1 = Block::new("B1", None, None);
+        b1.id = "blk_1".into();
+        let mut b2 = Block::new("B2", None, None);
+        b2.id = "blk_2".into();
+        circuit.blocks.push(b1);
+        circuit.blocks.push(b2);
+
+        let mut u1 = Unit::new(1, None, Some("B2"), vec![]);
+        u1.id = "unt_1".into();
+        circuit.components.push(Component {
+            id: "cmp_1".into(),
+            refdes: "U1".into(),
+            symbol_id: "Lib:Op".into(),
+            value: "TL072".into(),
+            footprint: None,
+            sourcing: Sourcing::default(),
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            units: vec![u1],
+        });
+
+        let mut layout = SheetLayout::default();
+        layout.units.insert(
+            "unt_1".into(),
+            UnitPlacement {
+                x: 10.0,
+                y: 20.0,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+        );
+
+        store.save_circuit(&circuit).unwrap();
+        store
+            .save_symbols("(kicad_symbol_lib (version 20241209) (generator netloom))\n")
+            .unwrap();
+        store.save_layout(&layout).unwrap();
+
+        let session = DocumentSession::open(&store.paths().circuit_yaml).unwrap();
+        (dir, session)
+    }
+
+    #[test]
+    fn handle_viewport_request_focus_block_flag_and_highlight_clear_guards() {
+        let (_dir, session) = sample_session();
+        let mut camera = Camera::default();
+        let mut selection = SelectionState::default();
+        let drawers = DrawerState::new(&session.circuit);
+
+        // Focusing a Component does NOT set active_block
+        let focus_comp = handle_viewport_request(
+            &session,
+            &mut camera,
+            &mut selection,
+            &drawers,
+            (800.0, 600.0),
+            Request::ViewportFocus {
+                target: "U1".into(),
+            },
+        );
+        assert!(focus_comp.ok);
+        assert!(selection.active_block.is_none());
+
+        // Focusing a Block sets active_block
+        let focus_blk = handle_viewport_request(
+            &session,
+            &mut camera,
+            &mut selection,
+            &drawers,
+            (800.0, 600.0),
+            Request::ViewportFocus {
+                target: "B2".into(),
+            },
+        );
+        assert!(focus_blk.ok);
+        assert_eq!(selection.active_block.as_deref(), Some("B2"));
+
+        // Highlighting with clear=true and non-empty targets still clears
+        selection.highlighted_units.insert("unt_1".into());
+        let hl_clear_flag = handle_viewport_request(
+            &session,
+            &mut camera,
+            &mut selection,
+            &drawers,
+            (800.0, 600.0),
+            Request::ViewportHighlight {
+                targets: vec!["U1".into()],
+                clear: true,
+            },
+        );
+        assert!(hl_clear_flag.ok);
+        assert!(selection.highlighted_units.is_empty());
+
+        // Highlighting with clear=false and empty targets also clears
+        selection.highlighted_units.insert("unt_1".into());
+        let hl_empty = handle_viewport_request(
+            &session,
+            &mut camera,
+            &mut selection,
+            &drawers,
+            (800.0, 600.0),
+            Request::ViewportHighlight {
+                targets: vec![],
+                clear: false,
+            },
+        );
+        assert!(hl_empty.ok);
+        assert!(selection.highlighted_units.is_empty());
+    }
+
+    #[test]
+    fn resolve_active_block_matches_by_name_or_id_and_rejects_unknown() {
+        let (_dir, session) = sample_session();
+
+        let sel_by_name = SelectionState {
+            active_block: Some("B2".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_active_block(&session.circuit, &[], &sel_by_name),
+            Some(ActiveBlockInfo {
+                id: "blk_2".into(),
+                name: "B2".into(),
+            })
+        );
+
+        let sel_by_id = SelectionState {
+            active_block: Some("blk_2".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_active_block(&session.circuit, &[], &sel_by_id),
+            Some(ActiveBlockInfo {
+                id: "blk_2".into(),
+                name: "B2".into(),
+            })
+        );
+
+        let sel_missing = SelectionState {
+            active_block: Some("MISSING".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_active_block(&session.circuit, &[], &sel_missing),
+            None
+        );
+    }
+}
