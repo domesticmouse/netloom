@@ -740,3 +740,146 @@ impl DocumentSession {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use netloom_core::model::{
+        AssemblyBucket, Block, Component, SheetLayout, Sourcing, Unit, UnitPlacement,
+    };
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::watcher::WatchedFileKind;
+
+    fn sample_session() -> (TempDir, DocumentSession) {
+        let dir = TempDir::new().unwrap();
+        let store = BoardStore::new(dir.path().join("sess_test"));
+
+        let mut circuit = Circuit::new("sess_test");
+        circuit.blocks.push(Block::new("B1", None, None));
+        let mut u1 = Unit::new(1, None, Some("B1"), vec![]);
+        u1.id = "unt_1".into();
+        circuit.components.push(Component {
+            id: "cmp_1".into(),
+            refdes: "R1".into(),
+            symbol_id: "Lib:R".into(),
+            value: "10k".into(),
+            footprint: None,
+            sourcing: Sourcing::default(),
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            units: vec![u1],
+        });
+
+        let mut layout = SheetLayout::default();
+        layout.units.insert(
+            "unt_1".into(),
+            UnitPlacement {
+                x: 12.7,
+                y: 25.4,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+        );
+
+        store.save_circuit(&circuit).unwrap();
+        store
+            .save_symbols("(kicad_symbol_lib (version 20241209) (generator netloom))\n")
+            .unwrap();
+        store.save_layout(&layout).unwrap();
+
+        let session = DocumentSession::open(&store.paths().circuit_yaml).unwrap();
+        (dir, session)
+    }
+
+    #[test]
+    fn undo_history_tracks_lengths_mark_saved_and_push_above_saved_depth() {
+        let mut h = UndoHistory::new();
+        assert_eq!(h.undo_len(), 0);
+        assert_eq!(h.redo_len(), 0);
+        assert!(h.is_at_saved_state());
+
+        let c = Circuit::new("h");
+        let l = SheetLayout::default();
+
+        // Push 1, mark_saved at depth 1
+        h.push(c.clone(), l.clone(), "s1");
+        assert_eq!(h.undo_len(), 1);
+        assert!(!h.is_at_saved_state());
+        h.mark_saved();
+        assert!(h.is_at_saved_state());
+
+        // Push 2 and 3 (depth grows past saved_depth=1; saved_depth must stay Some(1))
+        h.push(c.clone(), l.clone(), "s2");
+        h.push(c.clone(), l.clone(), "s3");
+        assert_eq!(h.undo_len(), 3);
+        assert_eq!(h.redo_len(), 0);
+
+        // Undo twice back to depth 1 -> back at saved state; redo_len == 2
+        assert!(h.undo(c.clone(), l.clone()).is_some());
+        assert!(h.undo(c.clone(), l.clone()).is_some());
+        assert_eq!(h.undo_len(), 1);
+        assert_eq!(h.redo_len(), 2);
+        assert!(h.is_at_saved_state());
+    }
+
+    #[test]
+    fn session_drag_circuit_edit_restore_snapshot_save_and_symbols_hash() {
+        let (_dir, mut session) = sample_session();
+        assert!(!session.is_circuit_dirty());
+
+        // commit_layout_drag with unchanged snapshot pushes nothing
+        let snap = session.layout_state.snapshot();
+        session.commit_layout_drag(snap);
+        assert_eq!(session.undo_history.undo_len(), 0);
+
+        // commit_layout_drag with changed layout pushes 1 step
+        let before_drag = session.layout_state.snapshot();
+        assert!(
+            session
+                .layout_state
+                .set_unit_positions_snapped(&[("unt_1".into(), 25.4, 25.4)])
+        );
+        session.commit_layout_drag(before_drag);
+        assert_eq!(session.undo_history.undo_len(), 1);
+
+        // record_circuit_edit marks circuit dirty and pushes undo step
+        let before_circuit = session.circuit.clone();
+        session.circuit.name = "edited".into();
+        session.record_circuit_edit(before_circuit, "rename");
+        assert!(session.is_circuit_dirty());
+        assert_eq!(session.undo_history.undo_len(), 2);
+
+        // Push a layout-only edit (rotate) then save_to_disk at depth 3
+        assert!(session.rotate_units(&["unt_1".into()]));
+        assert_eq!(session.undo_history.undo_len(), 3);
+        session.external_conflict = Some(ExternalConflict::new(
+            vec![WatchedFileKind::Circuit],
+            BoardFileHashes::default(),
+            session.store.paths(),
+        ));
+        session.save_to_disk().unwrap();
+        assert!(!session.is_dirty());
+        assert!(!session.is_circuit_dirty());
+        assert!(session.external_conflict().is_none());
+
+        // Undo 1 (depth 3 -> 2): layout changed, circuit unchanged -> layout dirty, circuit stays clean
+        assert!(session.undo().is_some());
+        assert!(!session.is_circuit_dirty());
+        assert!(session.layout_state.is_dirty());
+
+        // Undo 2 (depth 2 -> 1): circuit changed, layout unchanged -> circuit dirty, layout stays dirty
+        assert!(session.undo().is_some());
+        assert!(session.is_circuit_dirty());
+        assert!(session.layout_state.is_dirty());
+
+        // record_saved_symbols_hash updates last_synced_hashes.symbols from disk
+        let new_sym = b"(kicad_symbol_lib (version 20241209) (generator netloom-updated))\n";
+        std::fs::write(&session.store.paths().symbols_kicad_sym, new_sym).unwrap();
+        session.record_saved_symbols_hash();
+        assert_eq!(
+            session.last_synced_hashes().symbols,
+            Some(BoardFileHashes::hash_bytes(new_sym))
+        );
+    }
+}

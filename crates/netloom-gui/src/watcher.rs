@@ -477,3 +477,46 @@ fn acquire_shared_lock_if_possible(paths: &BoardPaths) -> Result<Option<File>, i
     file.lock_shared()?;
     Ok(Some(file))
 }
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn watched_file_kind_fallback_names_match_canonical_defaults() {
+        assert_eq!(WatchedFileKind::Circuit.fallback_name(), "circuit.yaml");
+        assert_eq!(
+            WatchedFileKind::Symbols.fallback_name(),
+            "symbols.kicad_sym"
+        );
+        assert_eq!(WatchedFileKind::Layout.fallback_name(), "layout.yaml");
+    }
+
+    #[test]
+    fn read_optional_bytes_returns_none_for_missing_and_err_for_directory() {
+        let dir = TempDir::new().unwrap();
+        assert_eq!(
+            read_optional_bytes(&dir.path().join("does_not_exist")).unwrap(),
+            None
+        );
+        // Reading a directory returns an IsADirectory IO error (not NotFound)
+        assert!(read_optional_bytes(dir.path()).is_err());
+    }
+
+    #[test]
+    fn acquire_shared_lock_if_possible_distinguishes_existing_and_missing_parent() {
+        let dir = TempDir::new().unwrap();
+
+        // Existing parent directory acquires a shared lock
+        let existing_paths = BoardPaths::from_path(dir.path().join("board"));
+        let lock = acquire_shared_lock_if_possible(&existing_paths).unwrap();
+        assert!(lock.is_some());
+
+        // Missing parent directory returns Ok(None) without failing
+        let missing_paths = BoardPaths::from_path(dir.path().join("no_such_dir").join("board"));
+        let no_lock = acquire_shared_lock_if_possible(&missing_paths).unwrap();
+        assert!(no_lock.is_none());
+    }
+}
