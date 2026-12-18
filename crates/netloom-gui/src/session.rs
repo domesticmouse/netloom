@@ -14,7 +14,7 @@ use netloom_core::persistence::BoardStore;
 use netloom_core::projection::CircuitProjection;
 use netloom_core::protocol::{
     ErrorPayload, ExecutionMode, IpcEnvelope, Request, Response, ResponseData, ResponseMeta,
-    SaveResult, WireRequest,
+    SaveResult, ViewportFocusResult, ViewportHighlightResult, ViewportStateResult, WireRequest,
 };
 use netloom_core::symbol::SymbolLibrary;
 
@@ -428,30 +428,38 @@ impl DocumentSession {
         self.handle_ipc_envelope(wire_request.into_envelope())
     }
 
+    /// Validates `envelope.board` against this session's canonical circuit path, returning
+    /// `Some(BoardMismatch)` if the request targets a different board.
+    pub fn validate_ipc_board(&self, envelope: &IpcEnvelope) -> Option<Response> {
+        let target_board = envelope.board.as_ref()?;
+        let requested_canon = canonicalize_board_circuit_path(target_board);
+        if requested_canon != self.canonical_circuit_path {
+            return Some(Response::failure_payload(
+                ResponseMeta {
+                    mode: ExecutionMode::Ipc,
+                    revision: self.circuit.revision,
+                    dirty: self.is_dirty(),
+                },
+                ErrorPayload {
+                    code: ErrorCode::BoardMismatch,
+                    message: format!(
+                        "GUI has '{}' open, which does not match requested board '{}'",
+                        self.canonical_circuit_path.display(),
+                        requested_canon.display()
+                    ),
+                    expected_revision: None,
+                    actual_revision: None,
+                },
+            ));
+        }
+        None
+    }
+
     /// Handles an `IpcEnvelope`, validating optional `board` target path matching before
     /// executing the inner `Request` against live in-memory state.
     pub fn handle_ipc_envelope(&mut self, envelope: IpcEnvelope) -> Response {
-        if let Some(target_board) = &envelope.board {
-            let requested_canon = canonicalize_board_circuit_path(target_board);
-            if requested_canon != self.canonical_circuit_path {
-                return Response::failure_payload(
-                    ResponseMeta {
-                        mode: ExecutionMode::Ipc,
-                        revision: self.circuit.revision,
-                        dirty: self.is_dirty(),
-                    },
-                    ErrorPayload {
-                        code: ErrorCode::BoardMismatch,
-                        message: format!(
-                            "GUI has '{}' open, which does not match requested board '{}'",
-                            self.canonical_circuit_path.display(),
-                            requested_canon.display()
-                        ),
-                        expected_revision: None,
-                        actual_revision: None,
-                    },
-                );
-            }
+        if let Some(mismatch) = self.validate_ipc_board(&envelope) {
+            return mismatch;
         }
         self.handle_ipc_request(envelope.request)
     }
@@ -525,6 +533,30 @@ impl DocumentSession {
                     &err,
                 ),
             },
+            Request::ViewportState => Response::success(
+                ResponseMeta {
+                    mode: ExecutionMode::Ipc,
+                    revision: self.circuit.revision,
+                    dirty: self.is_dirty(),
+                },
+                ResponseData::ViewportState(Box::new(ViewportStateResult::gui_not_running())),
+            ),
+            Request::ViewportFocus { .. } => Response::success(
+                ResponseMeta {
+                    mode: ExecutionMode::Ipc,
+                    revision: self.circuit.revision,
+                    dirty: self.is_dirty(),
+                },
+                ResponseData::ViewportFocus(ViewportFocusResult::gui_not_running()),
+            ),
+            Request::ViewportHighlight { .. } => Response::success(
+                ResponseMeta {
+                    mode: ExecutionMode::Ipc,
+                    revision: self.circuit.revision,
+                    dirty: self.is_dirty(),
+                },
+                ResponseData::ViewportHighlight(ViewportHighlightResult::gui_not_running()),
+            ),
         }
     }
 

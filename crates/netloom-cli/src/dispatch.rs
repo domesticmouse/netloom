@@ -10,7 +10,7 @@ use netloom_core::ipc::{canonicalize_board_circuit_path, resolve_ipc_socket_path
 use netloom_core::persistence::BoardStore;
 use netloom_core::protocol::{
     ErrorPayload, ExecutionMode, IpcEnvelope, Request, Response, ResponseData, ResponseMeta,
-    SaveResult,
+    SaveResult, ViewportFocusResult, ViewportHighlightResult, ViewportStateResult,
 };
 
 /// Routing options controlling `dispatch_dual_mode()`.
@@ -215,6 +215,39 @@ pub fn dispatch_headless(board_path: &Path, request: Request) -> Response {
                     already_saved: true,
                     saved_files: Vec::new(),
                 }),
+            )
+        }
+        Request::ViewportState => {
+            let revision = store.load_circuit().map_or(0, |c| c.revision);
+            Response::success(
+                ResponseMeta {
+                    mode: ExecutionMode::Headless,
+                    revision,
+                    dirty: false,
+                },
+                ResponseData::ViewportState(Box::new(ViewportStateResult::gui_not_running())),
+            )
+        }
+        Request::ViewportFocus { .. } => {
+            let revision = store.load_circuit().map_or(0, |c| c.revision);
+            Response::success(
+                ResponseMeta {
+                    mode: ExecutionMode::Headless,
+                    revision,
+                    dirty: false,
+                },
+                ResponseData::ViewportFocus(ViewportFocusResult::gui_not_running()),
+            )
+        }
+        Request::ViewportHighlight { .. } => {
+            let revision = store.load_circuit().map_or(0, |c| c.revision);
+            Response::success(
+                ResponseMeta {
+                    mode: ExecutionMode::Headless,
+                    revision,
+                    dirty: false,
+                },
+                ResponseData::ViewportHighlight(ViewportHighlightResult::gui_not_running()),
             )
         }
     }

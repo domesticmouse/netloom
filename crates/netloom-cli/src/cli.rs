@@ -101,6 +101,8 @@ pub enum Command {
     Save,
     /// Manage the flattened `<board>.symbols.kicad_sym` Symbol Definition lockfile.
     Symbol(SymbolArgs),
+    /// Inspect or steer the live `netloom-gui` schematic viewport (state, focus, highlight, clear).
+    Viewport(ViewportArgs),
 }
 
 /// Arguments for `netloom batch`.
@@ -325,4 +327,40 @@ pub struct ReviewPinResolveArgs {
     /// Optional note appended to the thread when resolving/reopening.
     #[arg(long)]
     pub note: Option<String>,
+}
+
+/// Arguments for `netloom viewport`.
+#[derive(Debug, Args)]
+pub struct ViewportArgs {
+    /// Viewport inspection or steering operation to execute.
+    #[command(subcommand)]
+    pub command: ViewportSubcommand,
+}
+
+/// Subcommands under `netloom viewport`.
+#[derive(Debug, Subcommand)]
+pub enum ViewportSubcommand {
+    /// Report live GUI selection, illuminated Net, highlights, active Block/drawer, camera bounds, and open Review Pin.
+    State,
+    /// Smoothly pan and zoom the live GUI camera to a target Component, Unit, Block, or Net.
+    Focus(ViewportFocusArgs),
+    /// Illuminate one or more target Components, Units, or Nets across the main canvas and corner minimap.
+    Highlight(ViewportHighlightArgs),
+    /// Clear all active viewport highlights across the main canvas and corner minimap.
+    Clear,
+}
+
+/// Arguments for `netloom viewport focus`.
+#[derive(Debug, Args)]
+pub struct ViewportFocusArgs {
+    /// Target Component, Unit, Block, or Net addressed by UUID or name (e.g., `U1`, `U1.1`, `input_preamp`, `PRE`).
+    pub target: String,
+}
+
+/// Arguments for `netloom viewport highlight`.
+#[derive(Debug, Args)]
+pub struct ViewportHighlightArgs {
+    /// One or more target Components, Units, or Nets addressed by UUID or name.
+    #[arg(required = true, num_args = 1..)]
+    pub targets: Vec<String>,
 }

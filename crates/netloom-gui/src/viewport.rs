@@ -1,0 +1,289 @@
+//! Bidirectional live viewport steering (`viewport_state`, `viewport_focus`, `viewport_highlight`)
+//! for `netloom-gui`.
+//!
+//! Pure, UI-independent controller operating on `DocumentSession`, `Camera`, `SelectionState`,
+//! and `DrawerState` so both the live GPUI `SchematicView` and headless `AF_UNIX` IPC integration
+//! tests execute the exact same steering and state-reporting logic.
+
+use netloom_core::error::CoreError;
+use netloom_core::model::Circuit;
+use netloom_core::protocol::{
+    ActiveBlockInfo, ExecutionMode, OpenReviewPinInfo, Request, ResolvedViewportTarget, Response,
+    ResponseData, ResponseMeta, SelectedComponentInfo, SelectedPinInfo, SelectedUnitInfo,
+    ViewportCameraBounds, ViewportDrawer, ViewportFocusResult, ViewportHighlightResult,
+    ViewportStateResult, ViewportStatus, ViewportTargetKind, WireRequest,
+};
+use netloom_core::viewport::{resolve_focus_target, resolve_highlight_targets};
+
+use crate::camera::Camera;
+use crate::drawers::{ActiveDrawer, DrawerState};
+use crate::focus::{FocusTarget, focus_target_bounds, format_unit_display_refdes};
+use crate::selection::SelectionState;
+use crate::session::DocumentSession;
+
+/// Fallback logical canvas width used when a GPUI window has not completed its first paint pass.
+pub const DEFAULT_VIEWPORT_WIDTH_PX: f64 = 1440.0;
+/// Fallback logical canvas height used when a GPUI window has not completed its first paint pass.
+pub const DEFAULT_VIEWPORT_HEIGHT_PX: f64 = 900.0;
+
+/// Computes [`ViewportCameraBounds`] for `camera` in a `(viewport_w, viewport_h)` pixel canvas.
+pub fn camera_bounds(camera: Camera, viewport_w: f64, viewport_h: f64) -> ViewportCameraBounds {
+    let rect = camera.visible_world_rect(viewport_w, viewport_h);
+    ViewportCameraBounds {
+        min_x: rect.min_x,
+        min_y: rect.min_y,
+        max_x: rect.max_x,
+        max_y: rect.max_y,
+        zoom: camera.zoom,
+    }
+}
+
+/// Builds a live [`ViewportStateResult`] snapshot from the current GUI selection, illumination,
+/// highlights, active Block/drawer, camera bounds, and open Review Pin.
+pub fn build_viewport_state(
+    circuit: &Circuit,
+    camera: Camera,
+    selection: &SelectionState,
+    drawers: &DrawerState,
+    viewport_wh: (f64, f64),
+) -> ViewportStateResult {
+    let selected_component = selection.selected_component.as_deref().and_then(|comp_id| {
+        circuit
+            .components
+            .iter()
+            .find(|c| c.id == comp_id)
+            .map(|c| SelectedComponentInfo {
+                id: c.id.clone(),
+                refdes: c.refdes.clone(),
+                value: c.value.clone(),
+            })
+    });
+
+    let mut selected_units: Vec<SelectedUnitInfo> = Vec::new();
+    for comp in &circuit.components {
+        for unit in &comp.units {
+            if selection.selected_units.contains(&unit.id) {
+                selected_units.push(SelectedUnitInfo {
+                    id: unit.id.clone(),
+                    component_id: comp.id.clone(),
+                    refdes: comp.refdes.clone(),
+                    unit_number: unit.unit_number,
+                    display_refdes: format_unit_display_refdes(comp, unit),
+                    block: unit.block.clone(),
+                });
+            }
+        }
+    }
+    selected_units.sort_by(|a, b| {
+        a.display_refdes
+            .cmp(&b.display_refdes)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let selected_pin = selection.selected_pin.as_ref().map(|pin| SelectedPinInfo {
+        unit_id: pin.unit_id.clone(),
+        component_id: pin.component_id.clone(),
+        refdes: pin.refdes.clone(),
+        pin_number: pin.pin_number.clone(),
+        pin_name: pin.pin_name.clone(),
+        net: pin.net_name.clone(),
+    });
+
+    let active_block = resolve_active_block(circuit, &selected_units, selection);
+
+    let active_drawer = drawers.active_drawer.map(|drawer| match drawer {
+        ActiveDrawer::Erc => ViewportDrawer::Erc,
+        ActiveDrawer::ReviewPins => ViewportDrawer::ReviewPins,
+    });
+
+    let open_review_pin = resolve_open_review_pin(circuit, drawers);
+
+    ViewportStateResult {
+        status: ViewportStatus::Ok,
+        selected_component,
+        selected_units,
+        selected_pin,
+        illuminated_net: selection.illuminated_net.clone(),
+        highlighted_targets: selection.highlighted_targets.clone(),
+        active_block,
+        active_drawer,
+        camera: Some(camera_bounds(camera, viewport_wh.0, viewport_wh.1)),
+        open_review_pin,
+    }
+}
+
+/// Dispatches any incoming `AF_UNIX` NDJSON `WireRequest` against a live GUI session + viewport,
+/// validating board path matching first and routing `ViewportState` / `ViewportFocus` /
+/// `ViewportHighlight` to live viewport steering.
+pub fn handle_live_ipc_wire_request(
+    session: &mut DocumentSession,
+    camera: &mut Camera,
+    selection: &mut SelectionState,
+    drawers: &DrawerState,
+    viewport_wh: (f64, f64),
+    wire_request: WireRequest,
+) -> Response {
+    let envelope = wire_request.into_envelope();
+    if let Some(mismatch) = session.validate_ipc_board(&envelope) {
+        return mismatch;
+    }
+
+    match envelope.request {
+        Request::ViewportState
+        | Request::ViewportFocus { .. }
+        | Request::ViewportHighlight { .. } => handle_viewport_request(
+            session,
+            camera,
+            selection,
+            drawers,
+            viewport_wh,
+            envelope.request,
+        ),
+        other => {
+            let resp = session.handle_ipc_request(other);
+            if resp.ok {
+                selection.prune_for_circuit(&session.circuit);
+            }
+            resp
+        }
+    }
+}
+
+/// Executes a live `ViewportState`, `ViewportFocus`, or `ViewportHighlight` request against
+/// `session`, `camera`, `selection`, and `drawers`.
+pub fn handle_viewport_request(
+    session: &DocumentSession,
+    camera: &mut Camera,
+    selection: &mut SelectionState,
+    drawers: &DrawerState,
+    viewport_wh: (f64, f64),
+    request: Request,
+) -> Response {
+    let meta = ResponseMeta {
+        mode: ExecutionMode::Ipc,
+        revision: session.circuit.revision,
+        dirty: session.is_dirty(),
+    };
+
+    match request {
+        Request::ViewportState => {
+            let state =
+                build_viewport_state(&session.circuit, *camera, selection, drawers, viewport_wh);
+            Response::success(meta, ResponseData::ViewportState(Box::new(state)))
+        }
+        Request::ViewportFocus { target } => {
+            let resolved = match resolve_focus_target(&session.circuit, &target) {
+                Ok(t) => t,
+                Err(err) => return Response::failure(meta, &err),
+            };
+            let focus_target = resolved_to_focus_target(&resolved);
+            let Some(bounds) = focus_target_bounds(&session.scene, &focus_target) else {
+                let err = CoreError::Validation(format!(
+                    "target '{}' ({}) has no placed geometry on canvas",
+                    resolved.label,
+                    resolved.kind.as_str()
+                ));
+                return Response::failure(meta, &err);
+            };
+            camera.focus_rect(bounds, viewport_wh.0, viewport_wh.1);
+            if resolved.kind == ViewportTargetKind::Block {
+                selection.active_block = Some(resolved.label.clone());
+            }
+            Response::success(
+                meta,
+                ResponseData::ViewportFocus(ViewportFocusResult {
+                    status: ViewportStatus::Ok,
+                    target: Some(resolved),
+                    camera: Some(camera_bounds(*camera, viewport_wh.0, viewport_wh.1)),
+                }),
+            )
+        }
+        Request::ViewportHighlight { targets, clear } => {
+            if clear || targets.is_empty() {
+                selection.clear_highlights();
+                return Response::success(
+                    meta,
+                    ResponseData::ViewportHighlight(ViewportHighlightResult {
+                        status: ViewportStatus::Ok,
+                        cleared: true,
+                        targets: Vec::new(),
+                    }),
+                );
+            }
+            let resolved = match resolve_highlight_targets(&session.circuit, &targets) {
+                Ok(list) => list,
+                Err(err) => return Response::failure(meta, &err),
+            };
+            selection.set_highlights(&session.circuit, resolved.clone());
+            Response::success(
+                meta,
+                ResponseData::ViewportHighlight(ViewportHighlightResult {
+                    status: ViewportStatus::Ok,
+                    cleared: false,
+                    targets: resolved,
+                }),
+            )
+        }
+        _ => Response::failure(
+            meta,
+            &CoreError::Validation("expected a viewport request".to_owned()),
+        ),
+    }
+}
+
+fn resolved_to_focus_target(resolved: &ResolvedViewportTarget) -> FocusTarget {
+    match resolved.kind {
+        ViewportTargetKind::Component => FocusTarget::Component(resolved.id.clone()),
+        ViewportTargetKind::Unit => FocusTarget::Unit(resolved.id.clone()),
+        ViewportTargetKind::Block => FocusTarget::Block(resolved.label.clone()),
+        ViewportTargetKind::Net => FocusTarget::Net(resolved.label.clone()),
+    }
+}
+
+fn resolve_active_block(
+    circuit: &Circuit,
+    selected_units: &[SelectedUnitInfo],
+    selection: &SelectionState,
+) -> Option<ActiveBlockInfo> {
+    let block_name = if selected_units.is_empty() {
+        selection.active_block.as_deref()
+    } else {
+        let first = selected_units[0].block.as_deref()?;
+        if selected_units
+            .iter()
+            .all(|u| u.block.as_deref() == Some(first))
+        {
+            Some(first)
+        } else {
+            None
+        }
+    }?;
+
+    circuit
+        .blocks
+        .iter()
+        .find(|b| b.name == block_name || b.id == block_name)
+        .map(|b| ActiveBlockInfo {
+            id: b.id.clone(),
+            name: b.name.clone(),
+        })
+}
+
+fn resolve_open_review_pin(circuit: &Circuit, drawers: &DrawerState) -> Option<OpenReviewPinInfo> {
+    let pin_id = drawers
+        .reply_draft
+        .as_ref()
+        .map(|d| d.pin_id.as_str())
+        .or(drawers.active_review_pin_id.as_deref())?;
+
+    circuit
+        .review_pins
+        .iter()
+        .find(|pin| pin.id == pin_id)
+        .map(|pin| OpenReviewPinInfo {
+            id: pin.id.clone(),
+            target: pin.target.clone(),
+            resolved: pin.resolved,
+            orphaned: pin.orphaned,
+        })
+}

@@ -50,6 +50,13 @@ impl Camera {
         )
     }
 
+    /// Computes the visible world-space rectangle (mm) for a viewport of `(viewport_w, viewport_h)` pixels.
+    pub fn visible_world_rect(self, viewport_w: f64, viewport_h: f64) -> WorldRect {
+        let top_left = self.local_to_world(0.0, 0.0);
+        let bottom_right = self.local_to_world(viewport_w.max(1.0), viewport_h.max(1.0));
+        WorldRect::new(top_left.x, top_left.y, bottom_right.x, bottom_right.y)
+    }
+
     /// Pans the camera by a canvas-local pixel delta `(delta_px_x, delta_px_y)`.
     ///
     /// Positive deltas move the world right/down under the viewport (natural drag/scroll pan).
