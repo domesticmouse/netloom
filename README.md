@@ -6,6 +6,7 @@ A native macOS circuit-capture desktop app (`netloom-gui` / `Netloom.app`), comp
 
 Netloom grew out of the architecture research and throwaway prototype evaluations in **[domesticmouse/gpui-kit-exploration](https://github.com/domesticmouse/gpui-kit-exploration)** (including the winning `proto/rts-schematic` prototype branch).
 
+- **Circuit-to-Module Tutorial**: [`TUTORIAL.md`](TUTORIAL.md) — End-to-end walkthrough from a clean project and a circuit diagram to KiCad 10 handoff
 - **Architecture Specification & Phased Plan**: [`docs/spec.md`](docs/spec.md)
 - **Domain Glossary**: [`GLOSSARY.md`](GLOSSARY.md)
 - **Architectural Decision Records**: [`docs/adr/`](docs/adr/)
