@@ -11,3 +11,7 @@ Default five-label triage vocabulary (`needs-triage`, `needs-info`, `ready-for-a
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Testing & IPC
+
+Mutation-testing patterns (`cargo-mutants` PR diff), `!Send` GUI session / `AF_UNIX` IPC test harnesses, and incremental wire re-routing invariants. See `docs/agents/testing-and-ipc.md`.
