@@ -35,6 +35,20 @@
       "source": "domesticmouse/skills",
       "sourceType": "github"
     },
+    "grill-with-docs": {
+      "commit": "349eb107553f051004ac8fb48323ba4e0e804193",
+      "computedHash": "02e258f41d210f9b2e7cce9faf62b3c59e8fcebe5d2736369c3cd07d471324f8",
+      "skillPath": "skills/engineering/grill-with-docs/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "grilling": {
+      "commit": "349eb107553f051004ac8fb48323ba4e0e804193",
+      "computedHash": "d5a97de4772ce8bd340be2870235fe94a0c97ec19cfb33f1d9459d59a9dbbd40",
+      "skillPath": "skills/productivity/grilling/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
     "handoff": {
       "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
       "computedHash": "1b0bcb3a4fc86b2fd3ced50146d519ae7a244097b56c9ae5c806e81654fddafb",
@@ -53,6 +67,13 @@
       "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
       "computedHash": "e7c9931a6b11f437d035be6138870be99e924ff717b5c568e80b4252cf316a2e",
       "skillPath": "skills/engineering/implement-spec/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "improve-codebase-architecture": {
+      "commit": "349eb107553f051004ac8fb48323ba4e0e804193",
+      "computedHash": "ba3c687d1f7e318ce14494332edac52d2ee8acc79ed5026b2772ee2fbc4212d3",
+      "skillPath": "skills/engineering/improve-codebase-architecture/SKILL.md",
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
@@ -84,11 +105,25 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "prototype": {
+      "commit": "349eb107553f051004ac8fb48323ba4e0e804193",
+      "computedHash": "3401d13909707b567ebffae8759651699929ab1a4a771b71a2de9730712c6361",
+      "skillPath": "skills/engineering/prototype/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
     "rename-tab": {
       "commit": "9304f1fa846f6cfcfdbecd1fbb55afb13af10a8f",
       "computedHash": "1a08bc6c9a9c37928776898fa3c9043a28b470bfd04fd6873c5bd0960b04b220",
       "skillPath": "skills/rename-tab/SKILL.md",
       "source": "domesticmouse/skills",
+      "sourceType": "github"
+    },
+    "research": {
+      "commit": "349eb107553f051004ac8fb48323ba4e0e804193",
+      "computedHash": "7662666af51f8b1672ed7d88360d4b82656da21bb7b11c49e956eeb3036b85d5",
+      "skillPath": "skills/engineering/research/SKILL.md",
+      "source": "mattpocock/skills",
       "sourceType": "github"
     },
     "rust-best-practices": {
@@ -140,6 +175,13 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "to-spec": {
+      "commit": "349eb107553f051004ac8fb48323ba4e0e804193",
+      "computedHash": "eb934b5eda9523c7853a2741544bd4721ee1bea471f5a04f8397827f67bdbdda",
+      "skillPath": "skills/engineering/to-spec/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
     "to-tickets": {
       "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
       "computedHash": "47fd8213fdeb06518742443d9acee53deeded22572a88d8528dfca523234503b",
@@ -151,6 +193,13 @@
       "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
       "computedHash": "4342a07c9ebe0696713ec93a883c46e56503a587a34d824fabab5ca61e3bdfbb",
       "skillPath": "skills/engineering/triage/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "wayfinder": {
+      "commit": "349eb107553f051004ac8fb48323ba4e0e804193",
+      "computedHash": "06a01b840b54691c52a158e4f6da070eb7442743c6c7bb202ad39b5ccf312c10",
+      "skillPath": "skills/engineering/wayfinder/SKILL.md",
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
