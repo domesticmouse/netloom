@@ -3,6 +3,7 @@
 mod cli;
 mod dispatch;
 mod format;
+mod mcp;
 mod parts;
 
 use std::fs;
@@ -38,6 +39,16 @@ fn main() -> ExitCode {
 
 fn run() -> Result<bool> {
     let args = Cli::parse();
+
+    if matches!(args.command, Command::Mcp) {
+        let dispatch_opts = DispatchOptions {
+            force_headless: args.headless,
+            ipc_socket: args.ipc_socket,
+        };
+        mcp::run_mcp_server(args.board, dispatch_opts)?;
+        return Ok(true);
+    }
+
     let preset = args.output_preset.resolve();
 
     let mut output_format = args.output_format;
@@ -106,7 +117,7 @@ fn run() -> Result<bool> {
                         clear: true,
                     },
                 },
-                Command::Parts(_) => unreachable!(),
+                Command::Mcp | Command::Parts(_) => unreachable!(),
             };
             let mut resp = dispatch_dual_mode(&args.board, request, &dispatch_opts);
             if save_after_batch && resp.ok && resp.meta.mode == ExecutionMode::Ipc {
