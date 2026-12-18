@@ -11,8 +11,12 @@ fn multi_unit_component_owns_units_and_pins_while_blocks_own_unit_assignments() 
     assert_eq!(circuit.schema_version, 1);
     assert_eq!(circuit.revision, 0);
 
-    circuit.blocks.push(Block::new("power_supply", None, Some("Dual +/-12V rail")));
-    circuit.blocks.push(Block::new("input_preamp", None, Some("Input buffer stage")));
+    circuit
+        .blocks
+        .push(Block::new("power_supply", None, Some("Dual +/-12V rail")));
+    circuit
+        .blocks
+        .push(Block::new("input_preamp", None, Some("Input buffer stage")));
     circuit.blocks.push(Block::new(
         "precision_fwr",
         Some("input_preamp"),
@@ -67,7 +71,9 @@ fn multi_unit_component_owns_units_and_pins_while_blocks_own_unit_assignments() 
     assert_eq!(tl074.units[0].pins[0].state, PinState::Floating);
 
     circuit.components.push(tl074);
-    circuit.nets.push(Net::power_rail("+12V", Some("Power"), true));
+    circuit
+        .nets
+        .push(Net::power_rail("+12V", Some("Power"), true));
     circuit.nets.push(Net::new("PRE", None));
 
     // Verify PinState transitions (Connected and NoConnect)

@@ -3,7 +3,9 @@
 
 use netloom_core::engine::execute;
 use netloom_core::error::ErrorCode;
-use netloom_core::model::{AssemblyBucket, Circuit, PinElectricalType, PinState, PowerRail, Sourcing};
+use netloom_core::model::{
+    AssemblyBucket, Circuit, PinElectricalType, PinState, PowerRail, Sourcing,
+};
 use netloom_core::protocol::{
     BatchOp, ExecutionMode, PinSpec, Request, Response, ResponseData, UnitSpec,
 };
@@ -120,9 +122,7 @@ fn batch_builds_multi_unit_circuit_and_supports_dual_uuid_or_name_addressing() {
                     pin: "U1.3".into(),
                     net: "PRE".into(),
                 },
-                BatchOp::SetPinNoConnect {
-                    pin: "U1.2".into(),
-                },
+                BatchOp::SetPinNoConnect { pin: "U1.2".into() },
             ],
         },
         ExecutionMode::Headless,

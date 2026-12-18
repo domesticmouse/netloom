@@ -167,7 +167,10 @@ fn cli_batch_conflict_roundtrip_and_describe_presets() {
         .expect("write stdin");
 
     let conflict_out = child.wait_with_output().expect("wait for conflict batch");
-    assert!(!conflict_out.status.success(), "stale revision must exit non-zero");
+    assert!(
+        !conflict_out.status.success(),
+        "stale revision must exit non-zero"
+    );
     let conflict_resp: Response =
         serde_json::from_slice(&conflict_out.stdout).expect("parse conflict JSON response");
     assert!(!conflict_resp.ok);

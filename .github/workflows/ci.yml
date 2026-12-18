@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly advisory check even when no PRs are opened
+    - cron: "0 9 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  policy:
+    name: Dependency & Boundary Policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: Check advisories, licenses, bans, and sources
+        run: cargo deny check
+      - name: Enforce netloom-core isolation (no gpui/tokio/rmcp/network)
+        run: |
+          if cargo tree -p netloom-core --edges normal | grep -Eq '\b(gpui|gpui-kit|tokio|rmcp|reqwest|hyper|ureq)\b'; then
+            echo "::error::netloom-core pulled in a forbidden dependency"
+            exit 1
+          fi
+      - name: Enforce netloom-gui isolation (no tokio/rmcp/network)
+        run: |
+          if cargo tree -p netloom-gui --edges normal | grep -Eq '\b(tokio|rmcp|reqwest|hyper|ureq)\b'; then
+            echo "::error::netloom-gui pulled in a forbidden dependency"
+            exit 1
+          fi
+
+  linux-core-cli:
+    name: Core & CLI (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: linux-core-cli
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - name: Clippy (netloom-core, netloom-cli)
+        run: cargo clippy -p netloom-core -p netloom-cli --all-targets --all-features --locked -- -D warnings
+      - name: Test (netloom-core, netloom-cli)
+        run: cargo nextest run -p netloom-core -p netloom-cli --all-features --locked
+      - name: Doctests (netloom-core, netloom-cli)
+        run: cargo test -p netloom-core -p netloom-cli --doc --locked
+
+  macos-workspace:
+    name: Full Workspace (macOS ARM64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: macos-workspace
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - name: Clippy (workspace)
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Rustdoc (workspace)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps --locked
+      - name: Test (workspace)
+        run: cargo nextest run --workspace --all-features --locked
+      - name: Doctests (workspace)
+        run: cargo test --workspace --doc --locked

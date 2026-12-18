@@ -86,8 +86,7 @@ fn editing_or_deleting_layout_never_alters_circuit_file() {
         .save_symbols(EMPTY_SYMBOL_LIB)
         .expect("save symbol lockfile");
 
-    let original_circuit_bytes =
-        fs::read(&store.paths().circuit_yaml).expect("read circuit bytes");
+    let original_circuit_bytes = fs::read(&store.paths().circuit_yaml).expect("read circuit bytes");
 
     let mut layout = SheetLayout::default();
     layout.units.insert(

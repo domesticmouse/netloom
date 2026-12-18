@@ -240,12 +240,7 @@ pub struct Unit {
 
 impl Unit {
     /// Creates a new Unit with a generated `unt_` ID.
-    pub fn new(
-        unit_number: u32,
-        name: Option<&str>,
-        block: Option<&str>,
-        pins: Vec<Pin>,
-    ) -> Self {
+    pub fn new(unit_number: u32, name: Option<&str>, block: Option<&str>, pins: Vec<Pin>) -> Self {
         Self {
             id: new_id("unt"),
             unit_number,

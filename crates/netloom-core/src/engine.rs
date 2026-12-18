@@ -98,7 +98,12 @@ fn apply_op(circuit: &mut Circuit, op: &BatchOp) -> Result<(), CoreError> {
             name,
             parent_block,
             description,
-        } => apply_add_block(circuit, name, parent_block.as_deref(), description.as_deref()),
+        } => apply_add_block(
+            circuit,
+            name,
+            parent_block.as_deref(),
+            description.as_deref(),
+        ),
         BatchOp::RemoveBlock { block } => apply_remove_block(circuit, block),
         BatchOp::AddComponent {
             refdes,
@@ -459,7 +464,10 @@ fn resolve_unit_indices(circuit: &Circuit, target: &str) -> Result<(usize, usize
     })
 }
 
-fn resolve_pin_indices(circuit: &Circuit, target: &str) -> Result<(usize, usize, usize), CoreError> {
+fn resolve_pin_indices(
+    circuit: &Circuit,
+    target: &str,
+) -> Result<(usize, usize, usize), CoreError> {
     let Some((comp_ref, pin_num)) = target.rsplit_once('.') else {
         return Err(CoreError::Validation(format!(
             "invalid pin address '{target}'; expected '<component>.<pin_number>'"
@@ -525,7 +533,11 @@ fn build_summary(circuit: &Circuit) -> DescribeSummary {
         .flat_map(|c| &c.units)
         .map(|u| u.pins.len())
         .sum();
-    let power_rails = circuit.nets.iter().filter(|n| n.power_rail.is_some()).count();
+    let power_rails = circuit
+        .nets
+        .iter()
+        .filter(|n| n.power_rail.is_some())
+        .count();
 
     DescribeSummary {
         blocks: circuit.blocks.len(),

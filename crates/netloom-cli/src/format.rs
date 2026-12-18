@@ -56,16 +56,22 @@ fn format_jsonl(response: &Response) -> Result<String> {
                     "summary": desc.summary,
                 }))?);
                 for b in &desc.blocks {
-                    lines.push(serde_json::to_string(&json!({ "kind": "block", "data": b }))?);
+                    lines.push(serde_json::to_string(
+                        &json!({ "kind": "block", "data": b }),
+                    )?);
                 }
                 for c in &desc.components {
-                    lines.push(serde_json::to_string(&json!({ "kind": "component", "data": c }))?);
+                    lines.push(serde_json::to_string(
+                        &json!({ "kind": "component", "data": c }),
+                    )?);
                 }
                 for n in &desc.nets {
                     lines.push(serde_json::to_string(&json!({ "kind": "net", "data": n }))?);
                 }
                 for rp in &desc.review_pins {
-                    lines.push(serde_json::to_string(&json!({ "kind": "review_pin", "data": rp }))?);
+                    lines.push(serde_json::to_string(
+                        &json!({ "kind": "review_pin", "data": rp }),
+                    )?);
                 }
             }
         }
@@ -112,7 +118,11 @@ fn format_text(response: &Response, preset: ResolvedPreset) -> String {
 
 fn format_describe_human(desc: &DescribeResult) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "Circuit: {} (rev {})", desc.circuit_name, desc.revision);
+    let _ = writeln!(
+        out,
+        "Circuit: {} (rev {})",
+        desc.circuit_name, desc.revision
+    );
     if let Some(search) = &desc.search {
         let _ = writeln!(out, "Filter:  \"{search}\"");
     }
@@ -264,7 +274,10 @@ fn format_describe_agent(desc: &DescribeResult) -> String {
             .iter()
             .map(|u| {
                 let blk = u.block.as_deref().unwrap_or("-");
-                format!("{}@{}({}/{})", u.unit_number, blk, u.connected_pins, u.pin_count)
+                format!(
+                    "{}@{}({}/{})",
+                    u.unit_number, blk, u.connected_pins, u.pin_count
+                )
             })
             .collect();
         let _ = writeln!(out, " units=[{}]", unit_tags.join(","));

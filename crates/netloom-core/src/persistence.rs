@@ -53,8 +53,10 @@ impl BoardPaths {
     /// Returns the board's short filename stem (e.g., `"env_follower"`).
     pub fn board_name(&self) -> String {
         let stem = strip_board_suffix(&self.circuit_yaml);
-        stem.file_name()
-            .map_or_else(|| "circuit".to_owned(), |s| s.to_string_lossy().into_owned())
+        stem.file_name().map_or_else(
+            || "circuit".to_owned(),
+            |s| s.to_string_lossy().into_owned(),
+        )
     }
 }
 
@@ -226,6 +228,7 @@ fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     tmp.flush()?;
     // On macOS, std::fs::File::sync_all() issues fcntl(fd, F_FULLFSYNC).
     tmp.as_file().sync_all()?;
-    tmp.persist(target).map_err(|err| CoreError::Io(err.error))?;
+    tmp.persist(target)
+        .map_err(|err| CoreError::Io(err.error))?;
     Ok(())
 }
