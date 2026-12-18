@@ -1,0 +1,86 @@
+//! 2D schematic camera projection (world mm ↔ screen pixels) with focal-point zoom and fit-to-world.
+
+use crate::geometry::{WorldPoint, WorldRect};
+
+/// Minimum allowed zoom in pixels per millimeter.
+pub const MIN_ZOOM_PX_PER_MM: f64 = 1.5;
+/// Maximum allowed zoom in pixels per millimeter.
+pub const MAX_ZOOM_PX_PER_MM: f64 = 64.0;
+/// Default initial zoom in pixels per millimeter.
+pub const DEFAULT_ZOOM_PX_PER_MM: f64 = 6.0;
+
+/// 2D orthographic camera mapping schematic world coordinates (mm, Y-down) to canvas pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camera {
+    /// World X coordinate (mm) aligned with the canvas left edge (`local_x = 0`).
+    pub pan_x: f64,
+    /// World Y coordinate (mm) aligned with the canvas top edge (`local_y = 0`).
+    pub pan_y: f64,
+    /// Scale factor in pixels per millimeter.
+    pub zoom: f64,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            pan_x: -20.0,
+            pan_y: -20.0,
+            zoom: DEFAULT_ZOOM_PX_PER_MM,
+        }
+    }
+}
+
+impl Camera {
+    /// Projects a world-space point (mm) into canvas-local pixel coordinates `(x, y)`.
+    pub fn world_to_local(self, world: WorldPoint) -> (f64, f64) {
+        (
+            (world.x - self.pan_x) * self.zoom,
+            (world.y - self.pan_y) * self.zoom,
+        )
+    }
+
+    /// Projects a canvas-local pixel coordinate `(local_x, local_y)` into world space (mm).
+    pub fn local_to_world(self, local_x: f64, local_y: f64) -> WorldPoint {
+        WorldPoint::new(
+            self.pan_x + local_x / self.zoom,
+            self.pan_y + local_y / self.zoom,
+        )
+    }
+
+    /// Pans the camera by a canvas-local pixel delta `(delta_px_x, delta_px_y)`.
+    ///
+    /// Positive deltas move the world right/down under the viewport (natural drag/scroll pan).
+    pub fn pan_by_pixels(&mut self, delta_px_x: f64, delta_px_y: f64) {
+        self.pan_x -= delta_px_x / self.zoom;
+        self.pan_y -= delta_px_y / self.zoom;
+    }
+
+    /// Multiplies zoom by `factor` while keeping the world point under `(anchor_px_x, anchor_px_y)`
+    /// fixed on screen.
+    pub fn zoom_at(&mut self, anchor_px_x: f64, anchor_px_y: f64, factor: f64) {
+        let world_before = self.local_to_world(anchor_px_x, anchor_px_y);
+        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM_PX_PER_MM, MAX_ZOOM_PX_PER_MM);
+        self.pan_x = world_before.x - anchor_px_x / self.zoom;
+        self.pan_y = world_before.y - anchor_px_y / self.zoom;
+    }
+
+    /// Frames `world_bounds` inside a viewport of `(viewport_w, viewport_h)` pixels with padding.
+    pub fn fit_world(&mut self, world_bounds: WorldRect, viewport_w: f64, viewport_h: f64) {
+        if viewport_w <= 1.0 || viewport_h <= 1.0 {
+            return;
+        }
+        let padded = world_bounds.padded(14.0);
+        let w = padded.width().max(20.0);
+        let h = padded.height().max(20.0);
+
+        let scale_x = (viewport_w * 0.90) / w;
+        let scale_y = (viewport_h * 0.88) / h;
+        self.zoom = scale_x
+            .min(scale_y)
+            .clamp(MIN_ZOOM_PX_PER_MM, MAX_ZOOM_PX_PER_MM);
+
+        let center = padded.center();
+        self.pan_x = center.x - (viewport_w * 0.5) / self.zoom;
+        self.pan_y = center.y - (viewport_h * 0.5) / self.zoom;
+    }
+}

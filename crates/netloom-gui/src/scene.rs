@@ -1,0 +1,545 @@
+//! Precomputed vector scene cache (`SceneCache`) derived from `Circuit`, `SymbolLibrary`,
+//! and `SheetLayout` for fast, borrow-conflict-free `gpui::canvas` painting and hit-testing.
+
+use std::collections::{BTreeMap, HashMap};
+
+use netloom_core::model::{AssemblyBucket, Circuit, PinState, SheetLayout, UnitPlacement};
+use netloom_core::symbol::{
+    FillType, Point, SymbolDefinition, SymbolGraphic, SymbolLibrary, SymbolPin,
+};
+
+use crate::geometry::{
+    WorldPoint, WorldRect, compute_unit_world_bounds, tessellate_arc_local,
+    tessellate_bezier_local, tessellate_circle_local, transform_local_point, transform_pin,
+};
+
+/// Visual classification of a Power Rail symbol rendered at a Pin tip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerSymbolKind {
+    /// Ground symbol (three horizontal descending bars).
+    Ground,
+    /// Positive supply rail symbol (bar / upward arrow).
+    PositiveSupply,
+    /// Negative supply rail symbol (bar / downward arrow).
+    NegativeSupply,
+}
+
+impl PowerSymbolKind {
+    /// Classifies a Power Rail net name into its conventional schematic symbol style.
+    pub fn from_net_name(name: &str) -> Self {
+        let upper = name.to_ascii_uppercase();
+        if upper.contains("GND") || upper == "0V" || upper == "VSS" || upper == "AGND" {
+            Self::Ground
+        } else if upper.starts_with('-') || upper.contains("VEE") || upper.contains("NEG") {
+            Self::NegativeSupply
+        } else {
+            Self::PositiveSupply
+        }
+    }
+}
+
+/// Pre-transformed world-space vector primitive ready for canvas painting.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RenderedGraphic {
+    /// Polyline (or tessellated arc/circle/bezier/rectangle) in world space.
+    Polyline {
+        /// Ordered world-space vertices.
+        points: Vec<WorldPoint>,
+        /// Whether the path is closed.
+        closed: bool,
+        /// Stroke width in mm.
+        stroke_width_mm: f64,
+        /// Interior fill mode.
+        fill: FillType,
+    },
+    /// Static text embedded in a symbol body.
+    Text {
+        /// Text string.
+        text: String,
+        /// World-space anchor position.
+        at: WorldPoint,
+        /// Font height in mm.
+        font_height_mm: f64,
+    },
+}
+
+/// Pre-transformed world-space Pin ready for painting and inspection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderedPin {
+    /// Pin number (e.g., `"1"`, `"3"`, `"TN"`).
+    pub number: String,
+    /// Pin name (e.g., `"+"`, `"-"`, `"V+"`, `"V-"`). Empty or `"~"` is hidden.
+    pub name: String,
+    /// Graphic style token (e.g., `"line"`, `"inverted"`, `"clock"`).
+    pub graphic_style: String,
+    /// Outer electrical connection tip in world space.
+    pub connection_point: WorldPoint,
+    /// Inner symbol-body endpoint in world space.
+    pub body_point: WorldPoint,
+    /// Unit vector pointing inward toward the symbol body (Y-down).
+    pub inward_dir: (f64, f64),
+    /// Unit vector pointing outward away from the symbol body (Y-down).
+    pub outward_dir: (f64, f64),
+    /// Pin connection state from the Circuit model.
+    pub state: PinState,
+    /// If connected to a Power Rail net, carries `(net_name, PowerSymbolKind)`.
+    pub power_rail: Option<(String, PowerSymbolKind)>,
+    /// Whether this individual pin is hidden in the symbol definition.
+    pub hide: bool,
+    /// Whether pin numbers are hidden on the parent symbol.
+    pub hide_number: bool,
+    /// Whether pin names are hidden on the parent symbol.
+    pub hide_name: bool,
+    /// Pin name inward offset from `body_point` in mm.
+    pub name_offset_mm: f64,
+}
+
+/// Pre-transformed scene data for one placed `Unit`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnitScene {
+    /// Stable `Unit::id` (`unt_...`).
+    pub unit_id: String,
+    /// Owning `Component::id` (`cmp_...`).
+    pub component_id: String,
+    /// Component reference designator (e.g., `"U1"`, `"R1"`).
+    pub refdes: String,
+    /// Display label including multi-unit suffix (e.g., `"U1A"`, `"U1E"`, `"R1"`).
+    pub display_refdes: String,
+    /// Component value (e.g., `"TL074HIDR"`, `"100k"`).
+    pub value: String,
+    /// Owning Block name, if any.
+    pub block_name: Option<String>,
+    /// Fabrication Assembly Bucket.
+    pub assembly_bucket: AssemblyBucket,
+    /// Active 2D placement and rotation.
+    pub placement: UnitPlacement,
+    /// World-space bounding box covering body graphics and pins.
+    pub bounds: WorldRect,
+    /// Pre-transformed vector graphics (shared unit-0 + unit-specific).
+    pub graphics: Vec<RenderedGraphic>,
+    /// Pre-transformed Pins for this Unit.
+    pub pins: Vec<RenderedPin>,
+    /// True if the symbol definition was missing from `<board>.symbols.kicad_sym`.
+    pub missing_symbol: bool,
+}
+
+/// Visual backdrop region grouping all Units belonging to a named `Block`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockRegion {
+    /// Block name.
+    pub name: String,
+    /// Optional human-readable description.
+    pub description: Option<String>,
+    /// Padded world-space bounding box enclosing all Units in this Block.
+    pub bounds: WorldRect,
+    /// Number of Units in this Block.
+    pub unit_count: usize,
+}
+
+/// Immutable, `Rc`-shareable scene cache rebuilt whenever `Circuit` or `SheetLayout` changes.
+#[derive(Debug, Clone)]
+pub struct SceneCache {
+    /// Layout version used to build this cache.
+    pub layout_version: u64,
+    /// Ordered list of all rendered Units.
+    pub units: Vec<UnitScene>,
+    /// Fast lookup from `unit_id` to index in `units`.
+    pub unit_index: HashMap<String, usize>,
+    /// Visual bounding regions for each populated Block.
+    pub blocks: Vec<BlockRegion>,
+    /// Bounding box enclosing the entire schematic.
+    pub world_bounds: WorldRect,
+    /// Total number of No-Connect markers in the scene.
+    pub no_connect_count: usize,
+    /// Total number of Power Rail pin attachments in the scene.
+    pub power_rail_pin_count: usize,
+}
+
+impl SceneCache {
+    /// Builds a complete world-space `SceneCache` from the authoritative `Circuit`,
+    /// flattened `SymbolLibrary`, and `SheetLayout`.
+    #[allow(clippy::too_many_lines)]
+    pub fn build(
+        circuit: &Circuit,
+        symbols: &SymbolLibrary,
+        layout: &SheetLayout,
+        layout_version: u64,
+    ) -> Self {
+        let power_rails: HashMap<&str, PowerSymbolKind> = circuit
+            .nets
+            .iter()
+            .filter(|n| n.power_rail.is_some())
+            .map(|n| (n.name.as_str(), PowerSymbolKind::from_net_name(&n.name)))
+            .collect();
+
+        let block_descriptions: HashMap<&str, Option<&str>> = circuit
+            .blocks
+            .iter()
+            .map(|b| (b.name.as_str(), b.description.as_deref()))
+            .collect();
+
+        let mut units = Vec::new();
+        let mut unit_index = HashMap::new();
+        let mut block_bounds: BTreeMap<String, (WorldRect, usize)> = BTreeMap::new();
+        let mut world_bounds: Option<WorldRect> = None;
+        let mut no_connect_count = 0_usize;
+        let mut power_rail_pin_count = 0_usize;
+
+        for component in &circuit.components {
+            let def = symbols.get(&component.symbol_id);
+            let multi_unit = component.units.len() > 1;
+
+            for unit in &component.units {
+                let placement = layout
+                    .units
+                    .get(&unit.id)
+                    .copied()
+                    .unwrap_or(UnitPlacement {
+                        x: 0.0,
+                        y: 0.0,
+                        rotation_deg: 0,
+                        mirror_x: false,
+                        mirror_y: false,
+                    });
+
+                let display_refdes = if multi_unit {
+                    match &unit.name {
+                        Some(suffix) if !suffix.is_empty() => {
+                            format!("{}{}", component.refdes, suffix)
+                        }
+                        _ => format!("{}.{}", component.refdes, unit.unit_number),
+                    }
+                } else {
+                    component.refdes.clone()
+                };
+
+                let bounds = compute_unit_world_bounds(def, unit.unit_number, placement);
+
+                let mut graphics = Vec::new();
+                let mut pins = Vec::new();
+
+                if let Some(sym_def) = def {
+                    append_symbol_graphics(&sym_def.shared_graphics, placement, &mut graphics);
+                    if let Some(sym_unit) = sym_def.units.get(&unit.unit_number) {
+                        append_symbol_graphics(&sym_unit.graphics, placement, &mut graphics);
+                        pins = build_rendered_pins(
+                            sym_def,
+                            &sym_unit.pins,
+                            &unit.pins,
+                            placement,
+                            &power_rails,
+                            &mut no_connect_count,
+                            &mut power_rail_pin_count,
+                        );
+                    }
+                } else {
+                    // Fallback placeholder box when a symbol definition is missing from the lockfile.
+                    let half = 3.81;
+                    graphics.push(RenderedGraphic::Polyline {
+                        points: vec![
+                            WorldPoint::new(placement.x - half, placement.y - half),
+                            WorldPoint::new(placement.x + half, placement.y - half),
+                            WorldPoint::new(placement.x + half, placement.y + half),
+                            WorldPoint::new(placement.x - half, placement.y + half),
+                            WorldPoint::new(placement.x - half, placement.y - half),
+                        ],
+                        closed: true,
+                        stroke_width_mm: 0.254,
+                        fill: FillType::Background,
+                    });
+                }
+
+                // Expand overall world bounds (including space for power symbols / labels).
+                let padded_unit = bounds.padded(5.0);
+                match &mut world_bounds {
+                    Some(wb) => wb.expand_rect(padded_unit),
+                    None => world_bounds = Some(padded_unit),
+                }
+
+                if let Some(ref block_name) = unit.block {
+                    block_bounds
+                        .entry(block_name.clone())
+                        .and_modify(|(rect, count)| {
+                            rect.expand_rect(bounds);
+                            *count += 1;
+                        })
+                        .or_insert((bounds, 1));
+                }
+
+                let idx = units.len();
+                unit_index.insert(unit.id.clone(), idx);
+                units.push(UnitScene {
+                    unit_id: unit.id.clone(),
+                    component_id: component.id.clone(),
+                    refdes: component.refdes.clone(),
+                    display_refdes,
+                    value: component.value.clone(),
+                    block_name: unit.block.clone(),
+                    assembly_bucket: component.assembly_bucket,
+                    placement,
+                    bounds,
+                    graphics,
+                    pins,
+                    missing_symbol: def.is_none(),
+                });
+            }
+        }
+
+        // Preserve Circuit block ordering for deterministic painting.
+        let mut blocks = Vec::new();
+        for b in &circuit.blocks {
+            if let Some((rect, count)) = block_bounds.remove(&b.name) {
+                blocks.push(BlockRegion {
+                    name: b.name.clone(),
+                    description: b.description.clone(),
+                    bounds: rect.padded(7.5),
+                    unit_count: count,
+                });
+            }
+        }
+        for (name, (rect, count)) in block_bounds {
+            let description = block_descriptions
+                .get(name.as_str())
+                .and_then(|d| (*d).map(str::to_owned));
+            blocks.push(BlockRegion {
+                name,
+                description,
+                bounds: rect.padded(7.5),
+                unit_count: count,
+            });
+        }
+
+        let world_bounds = world_bounds.unwrap_or_else(|| WorldRect::new(-50.0, -40.0, 50.0, 40.0));
+
+        Self {
+            layout_version,
+            units,
+            unit_index,
+            blocks,
+            world_bounds,
+            no_connect_count,
+            power_rail_pin_count,
+        }
+    }
+
+    /// Hit-tests `world_pt` against all Units, returning the topmost hit `unit_id`.
+    ///
+    /// Uses a small padding (`1.8` mm) around each Unit's bounding box for ergonomic clicking.
+    pub fn hit_test_unit(&self, world_pt: WorldPoint) -> Option<&str> {
+        // Iterate in reverse paint order so visually topmost units win.
+        for unit in self.units.iter().rev() {
+            if unit.bounds.padded(1.8).contains(world_pt) {
+                return Some(&unit.unit_id);
+            }
+        }
+        None
+    }
+
+    /// Returns the `unit_id`s of all Units whose bounding boxes intersect `selection_rect`.
+    pub fn units_in_rect(&self, selection_rect: WorldRect) -> Vec<String> {
+        self.units
+            .iter()
+            .filter(|u| u.bounds.intersects(selection_rect))
+            .map(|u| u.unit_id.clone())
+            .collect()
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn append_symbol_graphics(
+    src: &[SymbolGraphic],
+    placement: UnitPlacement,
+    out: &mut Vec<RenderedGraphic>,
+) {
+    for g in src {
+        match g {
+            SymbolGraphic::Polyline {
+                points,
+                stroke,
+                fill,
+            } => {
+                if points.len() < 2 {
+                    continue;
+                }
+                let transformed: Vec<WorldPoint> = points
+                    .iter()
+                    .map(|&p| transform_local_point(p, placement))
+                    .collect();
+                let closed = points.len() >= 3
+                    && points
+                        .first()
+                        .zip(points.last())
+                        .is_some_and(|(a, b)| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6);
+                out.push(RenderedGraphic::Polyline {
+                    points: transformed,
+                    closed,
+                    stroke_width_mm: effective_stroke_width(stroke.width),
+                    fill: *fill,
+                });
+            }
+            SymbolGraphic::Rectangle {
+                start,
+                end,
+                stroke,
+                fill,
+            } => {
+                let corners = [
+                    *start,
+                    Point {
+                        x: end.x,
+                        y: start.y,
+                    },
+                    *end,
+                    Point {
+                        x: start.x,
+                        y: end.y,
+                    },
+                    *start,
+                ];
+                let transformed = corners
+                    .into_iter()
+                    .map(|p| transform_local_point(p, placement))
+                    .collect();
+                out.push(RenderedGraphic::Polyline {
+                    points: transformed,
+                    closed: true,
+                    stroke_width_mm: effective_stroke_width(stroke.width),
+                    fill: *fill,
+                });
+            }
+            SymbolGraphic::Circle {
+                center,
+                radius,
+                stroke,
+                fill,
+            } => {
+                let pts = tessellate_circle_local(*center, *radius, 28)
+                    .into_iter()
+                    .map(|p| transform_local_point(p, placement))
+                    .collect();
+                out.push(RenderedGraphic::Polyline {
+                    points: pts,
+                    closed: true,
+                    stroke_width_mm: effective_stroke_width(stroke.width),
+                    fill: *fill,
+                });
+            }
+            SymbolGraphic::Arc {
+                start,
+                mid,
+                end,
+                stroke,
+                fill,
+            } => {
+                let pts = tessellate_arc_local(*start, *mid, *end, 20)
+                    .into_iter()
+                    .map(|p| transform_local_point(p, placement))
+                    .collect();
+                out.push(RenderedGraphic::Polyline {
+                    points: pts,
+                    closed: false,
+                    stroke_width_mm: effective_stroke_width(stroke.width),
+                    fill: *fill,
+                });
+            }
+            SymbolGraphic::Bezier {
+                points,
+                stroke,
+                fill,
+            } => {
+                if points.len() < 2 {
+                    continue;
+                }
+                let pts = tessellate_bezier_local(points, 20)
+                    .into_iter()
+                    .map(|p| transform_local_point(p, placement))
+                    .collect();
+                out.push(RenderedGraphic::Polyline {
+                    points: pts,
+                    closed: false,
+                    stroke_width_mm: effective_stroke_width(stroke.width),
+                    fill: *fill,
+                });
+            }
+            SymbolGraphic::Text {
+                text,
+                at,
+                font_size,
+                ..
+            } => {
+                if !text.is_empty() {
+                    out.push(RenderedGraphic::Text {
+                        text: text.clone(),
+                        at: transform_local_point(*at, placement),
+                        font_height_mm: font_size.1.max(0.8),
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn build_rendered_pins(
+    sym_def: &SymbolDefinition,
+    sym_pins: &[SymbolPin],
+    circuit_pins: &[netloom_core::model::Pin],
+    placement: UnitPlacement,
+    power_rails: &HashMap<&str, PowerSymbolKind>,
+    no_connect_count: &mut usize,
+    power_rail_pin_count: &mut usize,
+) -> Vec<RenderedPin> {
+    let circuit_pin_map: HashMap<&str, &netloom_core::model::Pin> = circuit_pins
+        .iter()
+        .map(|p| (p.number.as_str(), p))
+        .collect();
+
+    let name_offset_mm = sym_def.pin_names_offset.unwrap_or(0.508).max(0.25);
+
+    sym_pins
+        .iter()
+        .map(|sp| {
+            let tp = transform_pin(sp, placement);
+            let state = circuit_pin_map
+                .get(sp.number.as_str())
+                .map_or(PinState::Floating, |cp| cp.state.clone());
+
+            if matches!(state, PinState::NoConnect) {
+                *no_connect_count += 1;
+            }
+
+            let power_rail = match &state {
+                PinState::Connected { net } => power_rails.get(net.as_str()).map(|&kind| {
+                    *power_rail_pin_count += 1;
+                    (net.clone(), kind)
+                }),
+                _ => None,
+            };
+
+            let display_name = if sp.name == "~" {
+                String::new()
+            } else {
+                sp.name.clone()
+            };
+
+            RenderedPin {
+                number: sp.number.clone(),
+                name: display_name,
+                graphic_style: sp.graphic_style.0.clone(),
+                connection_point: tp.connection_point,
+                body_point: tp.body_point,
+                inward_dir: tp.inward_dir,
+                outward_dir: tp.outward_dir,
+                state,
+                power_rail,
+                hide: sp.hide,
+                hide_number: sym_def.pin_numbers_hide,
+                hide_name: sym_def.pin_names_hide,
+                name_offset_mm,
+            }
+        })
+        .collect()
+}
+
+fn effective_stroke_width(width: f64) -> f64 {
+    if width <= 0.0 { 0.254 } else { width }
+}
