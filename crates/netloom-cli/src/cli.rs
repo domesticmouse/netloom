@@ -81,6 +81,8 @@ pub enum Command {
     Batch(BatchArgs),
     /// Progressive-discovery summary of the Circuit, optionally filtered by `--search`.
     Describe(DescribeArgs),
+    /// Manage the flattened `<board>.symbols.kicad_sym` Symbol Definition lockfile.
+    Symbol(SymbolArgs),
 }
 
 /// Arguments for `netloom batch`.
@@ -105,4 +107,39 @@ pub struct DescribeArgs {
     /// Case-insensitive substring filter across Blocks, Components, Sourcing, and Nets.
     #[arg(long)]
     pub search: Option<String>,
+}
+
+/// Arguments for `netloom symbol`.
+#[derive(Debug, Args)]
+pub struct SymbolArgs {
+    /// Symbol lockfile operation to execute.
+    #[command(subcommand)]
+    pub command: SymbolSubcommand,
+}
+
+/// Subcommands under `netloom symbol`.
+#[derive(Debug, Subcommand)]
+pub enum SymbolSubcommand {
+    /// Refresh the flattened `<board>.symbols.kicad_sym` lockfile atomically.
+    Refresh(SymbolRefreshArgs),
+}
+
+/// Arguments for `netloom symbol refresh`.
+#[derive(Debug, Args)]
+pub struct SymbolRefreshArgs {
+    /// KiCad 10 symbol library directory containing `<LibName>.kicad_sym` files (repeatable).
+    #[arg(long = "kicad-lib-dir")]
+    pub kicad_lib_dirs: Vec<PathBuf>,
+
+    /// Project-local `.kicad_sym` file to ingest (repeatable).
+    #[arg(long = "local-sym")]
+    pub local_sym_files: Vec<PathBuf>,
+
+    /// Path to a JSON file containing a `CustomSymbolSpec` or array of `CustomSymbolSpec`s.
+    #[arg(long = "custom-symbol-file")]
+    pub custom_symbol_file: Option<PathBuf>,
+
+    /// Explicit `symbol_id` (e.g., `Amplifier_Operational:TL074`) to lock (repeatable).
+    #[arg(long = "symbol")]
+    pub symbols: Vec<String>,
 }

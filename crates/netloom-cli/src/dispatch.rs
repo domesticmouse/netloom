@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use netloom_core::engine::execute;
+use netloom_core::engine::{execute, execute_with_symbols};
 use netloom_core::persistence::BoardStore;
 use netloom_core::protocol::{ExecutionMode, Request, Response, ResponseMeta};
 
@@ -11,10 +11,28 @@ pub fn dispatch_headless(board_path: &Path, request: Request) -> Response {
     let store = BoardStore::new(board_path);
     match request {
         Request::Batch { .. } => {
-            let outcome = store.transact_circuit(|circuit| {
-                let resp = execute(circuit, request, ExecutionMode::Headless);
-                let should_save = resp.ok;
-                Ok((resp, should_save))
+            let outcome = store.transact_board(|circuit, symbols| {
+                let resp = execute_with_symbols(circuit, symbols, request, ExecutionMode::Headless);
+                let save_circuit = resp.ok;
+                Ok((resp, save_circuit, false))
+            });
+            match outcome {
+                Ok(resp) => resp,
+                Err(err) => Response::failure(
+                    ResponseMeta {
+                        mode: ExecutionMode::Headless,
+                        revision: 0,
+                        dirty: false,
+                    },
+                    &err,
+                ),
+            }
+        }
+        Request::SymbolRefresh { .. } => {
+            let outcome = store.transact_board(|circuit, symbols| {
+                let resp = execute_with_symbols(circuit, symbols, request, ExecutionMode::Headless);
+                let save_symbols = resp.ok;
+                Ok((resp, false, save_symbols))
             });
             match outcome {
                 Ok(resp) => resp,

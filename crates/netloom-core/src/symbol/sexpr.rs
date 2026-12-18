@@ -1,0 +1,291 @@
+//! Zero-dependency KiCad S-expression parser and deterministic formatter.
+
+use std::fmt::Write as _;
+
+use crate::error::CoreError;
+
+/// A single KiCad S-expression node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SExpr {
+    /// Unquoted identifier or numeric token (e.g., `symbol`, `20241209`, `-5.08`).
+    Atom(String),
+    /// Double-quoted string literal (with escapes decoded).
+    Quoted(String),
+    /// Parenthesized list `(head arg1 arg2 ...)`.
+    List(Vec<Self>),
+}
+
+impl SExpr {
+    /// Returns the string value if this node is an `Atom` or `Quoted` string.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Atom(s) | Self::Quoted(s) => Some(s.as_str()),
+            Self::List(_) => None,
+        }
+    }
+
+    /// Returns the slice of children if this node is a `List`.
+    pub fn as_list(&self) -> Option<&[Self]> {
+        match self {
+            Self::List(items) => Some(items.as_slice()),
+            Self::Atom(_) | Self::Quoted(_) => None,
+        }
+    }
+
+    /// Returns the tag (first atom) of a `List` node.
+    pub fn tag(&self) -> Option<&str> {
+        self.as_list()?.first()?.as_str()
+    }
+
+    /// Parses a single top-level S-expression from `input`.
+    pub fn parse(input: &str) -> Result<Self, CoreError> {
+        let mut parser = Parser::new(input);
+        parser.skip_ws_and_comments();
+        let expr = parser.parse_expr()?;
+        parser.skip_ws_and_comments();
+        if !parser.is_eof() {
+            return Err(CoreError::Validation(format!(
+                "unexpected trailing input in S-expression at byte {}",
+                parser.pos
+            )));
+        }
+        Ok(expr)
+    }
+
+    /// Formats this S-expression deterministically in KiCad 10 tab-indented style.
+    pub fn to_kicad_string(&self) -> String {
+        let mut out = String::new();
+        self.fmt_indented(&mut out, 0);
+        out.push('\n');
+        out
+    }
+
+    fn fmt_indented(&self, out: &mut String, depth: usize) {
+        match self {
+            Self::Atom(s) => out.push_str(s),
+            Self::Quoted(s) => {
+                out.push('"');
+                for ch in s.chars() {
+                    match ch {
+                        '\\' => out.push_str("\\\\"),
+                        '"' => out.push_str("\\\""),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\t' => out.push_str("\\t"),
+                        other => out.push(other),
+                    }
+                }
+                out.push('"');
+            }
+            Self::List(items) => {
+                if items.is_empty() {
+                    out.push_str("()");
+                    return;
+                }
+                let has_nested_list = items.iter().skip(1).any(|child| {
+                    matches!(child, Self::List(grand) if grand.iter().any(|g| matches!(g, Self::List(_))))
+                });
+                let multiline = has_nested_list
+                    || matches!(
+                        items.first().and_then(Self::as_str),
+                        Some(
+                            "kicad_symbol_lib"
+                                | "symbol"
+                                | "property"
+                                | "pin"
+                                | "polyline"
+                                | "rectangle"
+                                | "circle"
+                                | "arc"
+                                | "bezier"
+                                | "text"
+                        )
+                    );
+
+                if !multiline {
+                    out.push('(');
+                    for (idx, item) in items.iter().enumerate() {
+                        if idx > 0 {
+                            out.push(' ');
+                        }
+                        item.fmt_indented(out, depth);
+                    }
+                    out.push(')');
+                    return;
+                }
+
+                out.push('(');
+                // Print head and any immediate scalar arguments on the opening line.
+                let mut idx = 0;
+                while idx < items.len() {
+                    if idx > 0 && matches!(items[idx], Self::List(_)) {
+                        break;
+                    }
+                    if idx > 0 {
+                        out.push(' ');
+                    }
+                    items[idx].fmt_indented(out, depth);
+                    idx += 1;
+                }
+
+                for child in &items[idx..] {
+                    out.push('\n');
+                    for _ in 0..=depth {
+                        out.push('\t');
+                    }
+                    child.fmt_indented(out, depth + 1);
+                }
+
+                if idx < items.len() {
+                    out.push('\n');
+                    for _ in 0..depth {
+                        out.push('\t');
+                    }
+                }
+                out.push(')');
+            }
+        }
+    }
+}
+
+/// Helper to format floating-point coordinates deterministically without trailing `.0` noise.
+pub fn fmt_f64(v: f64) -> String {
+    let normalized = if v == 0.0 { 0.0 } else { v };
+    // Round to 6 decimal places to eliminate floating-point representation drift.
+    let mut s = String::new();
+    let _ = write!(s, "{normalized:.6}");
+    if s.contains('.') {
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+    }
+    if s == "-0" { "0".to_owned() } else { s }
+}
+
+struct Parser<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Parser<'a> {
+    const fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    const fn is_eof(&self) -> bool {
+        self.pos >= self.bytes.len()
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn skip_ws_and_comments(&mut self) {
+        while let Some(b) = self.peek() {
+            if b.is_ascii_whitespace() {
+                self.pos += 1;
+            } else if b == b'#' || b == b';' {
+                while let Some(c) = self.peek() {
+                    self.pos += 1;
+                    if c == b'\n' {
+                        break;
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn parse_expr(&mut self) -> Result<SExpr, CoreError> {
+        self.skip_ws_and_comments();
+        match self.peek() {
+            Some(b'(') => self.parse_list(),
+            Some(b'"') => self.parse_quoted(),
+            Some(b')') => Err(CoreError::Validation(format!(
+                "unexpected ')' in S-expression at byte {}",
+                self.pos
+            ))),
+            Some(_) => Ok(self.parse_atom()),
+            None => Err(CoreError::Validation(
+                "unexpected end of input in S-expression".into(),
+            )),
+        }
+    }
+
+    fn parse_list(&mut self) -> Result<SExpr, CoreError> {
+        self.pos += 1; // consume '('
+        let mut items = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            match self.peek() {
+                Some(b')') => {
+                    self.pos += 1;
+                    return Ok(SExpr::List(items));
+                }
+                Some(_) => items.push(self.parse_expr()?),
+                None => {
+                    return Err(CoreError::Validation("unclosed '(' in S-expression".into()));
+                }
+            }
+        }
+    }
+
+    fn parse_quoted(&mut self) -> Result<SExpr, CoreError> {
+        self.pos += 1; // consume opening '"'
+        let mut out = String::new();
+        while !self.is_eof() {
+            let rest = &self.src[self.pos..];
+            let Some(ch) = rest.chars().next() else {
+                break;
+            };
+            self.pos += ch.len_utf8();
+            match ch {
+                '"' => return Ok(SExpr::Quoted(out)),
+                '\\' => {
+                    let next_rest = &self.src[self.pos..];
+                    let Some(escaped) = next_rest.chars().next() else {
+                        return Err(CoreError::Validation(
+                            "unterminated escape sequence in S-expression string".into(),
+                        ));
+                    };
+                    self.pos += escaped.len_utf8();
+                    match escaped {
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        '\\' => out.push('\\'),
+                        '"' => out.push('"'),
+                        other => {
+                            out.push('\\');
+                            out.push(other);
+                        }
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        Err(CoreError::Validation(
+            "unterminated quoted string in S-expression".into(),
+        ))
+    }
+
+    fn parse_atom(&mut self) -> SExpr {
+        let start = self.pos;
+        while let Some(b) = self.peek() {
+            if b.is_ascii_whitespace() || b == b'(' || b == b')' || b == b'"' {
+                break;
+            }
+            self.pos += 1;
+        }
+        SExpr::Atom(self.src[start..self.pos].to_owned())
+    }
+}

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, ErrorCode};
 use crate::model::{AssemblyBucket, PinElectricalType, PowerRail, ReviewPin, Sourcing};
+use crate::symbol::{CustomSymbolSpec, SymbolRefreshReport};
 
 /// Execution mode reported in every `ResponseMeta`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -126,7 +127,11 @@ pub enum BatchOp {
         /// Multi-vendor sourcing metadata.
         #[serde(default)]
         sourcing: Sourcing,
-        /// Units (and Pins) to eagerly instantiate on this Component.
+        /// Units (and optional Pins/Block assignments) to eagerly instantiate on this Component.
+        ///
+        /// When omitted or empty (or when pins are empty), Units and Pins are eagerly populated
+        /// from the locked Symbol Definition in `<board>.symbols.kicad_sym`.
+        #[serde(default)]
         units: Vec<UnitSpec>,
     },
     /// Updates metadata or sourcing on an existing Component addressed by refdes or UUID.
@@ -211,6 +216,22 @@ pub enum Request {
         /// Optional case-insensitive substring filter across Blocks, Components, Sourcing, and Nets.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         search: Option<String>,
+    },
+    /// Refreshes the flattened `<board>.symbols.kicad_sym` lockfile from KiCad libraries,
+    /// project-local `.kicad_sym` files, and/or inline pin-only custom Symbol Definitions.
+    SymbolRefresh {
+        /// KiCad 10 symbol library directories containing `<LibName>.kicad_sym` files.
+        #[serde(default)]
+        kicad_lib_dirs: Vec<String>,
+        /// Project-local `.kicad_sym` files (e.g., LCSC/EasyEDA-generated symbols).
+        #[serde(default)]
+        local_sym_files: Vec<String>,
+        /// Inline pin-only custom Symbol Definitions to materialize into the lockfile.
+        #[serde(default)]
+        custom_symbols: Vec<CustomSymbolSpec>,
+        /// Additional `symbol_id`s to lock beyond those already referenced by `Circuit`.
+        #[serde(default)]
+        requested_symbols: Vec<String>,
     },
 }
 
@@ -355,6 +376,8 @@ pub enum ResponseData {
     Batch(BatchResult),
     /// Result of `Request::Describe`.
     Describe(DescribeResult),
+    /// Result of `Request::SymbolRefresh`.
+    SymbolRefresh(SymbolRefreshReport),
 }
 
 /// Uniform protocol response envelope returned by every command and query.
