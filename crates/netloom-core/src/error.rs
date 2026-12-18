@@ -18,6 +18,10 @@ pub enum ErrorCode {
     ReadOnly,
     /// SQL query syntax, execution, or projection error.
     Query,
+    /// Upstream network, HTTP transport, or catalog response error.
+    Network,
+    /// Upstream catalog or datasheet server rate-limited the request (HTTP 429).
+    RateLimited,
     /// Filesystem or serialization I/O failure.
     Io,
 }

@@ -3,7 +3,10 @@
 use std::fmt::Write as _;
 
 use anyhow::Result;
-use netloom_core::protocol::{DescribeResult, QueryResult, QueryValue, Response, ResponseData};
+use netloom_core::protocol::{
+    DescribeResult, PartsDatasheetResult, PartsSearchResult, QueryResult, QueryValue, Response,
+    ResponseData,
+};
 use serde_json::json;
 
 use crate::cli::{OutputFormat, ResolvedPreset};
@@ -98,6 +101,28 @@ fn format_jsonl(response: &Response) -> Result<String> {
                     "data": report,
                 }))?);
             }
+            ResponseData::PartsSearch(search) => {
+                lines.push(serde_json::to_string(&json!({
+                    "kind": "parts_search",
+                    "query": search.query,
+                    "provider": search.provider,
+                    "basic_only": search.basic_only,
+                    "limit": search.limit,
+                    "match_count": search.matches.len(),
+                }))?);
+                for part in &search.matches {
+                    lines.push(serde_json::to_string(&json!({
+                        "kind": "part",
+                        "data": part,
+                    }))?);
+                }
+            }
+            ResponseData::PartsDatasheet(ds) => {
+                lines.push(serde_json::to_string(&json!({
+                    "kind": "parts_datasheet",
+                    "data": ds,
+                }))?);
+            }
         }
     }
 
@@ -155,6 +180,14 @@ fn format_text(response: &Response, preset: ResolvedPreset) -> String {
                 report.materialized_custom.len(),
                 report.preserved.len()
             ),
+        },
+        Some(ResponseData::PartsSearch(search)) => match preset {
+            ResolvedPreset::Human => format_parts_search_human(search),
+            ResolvedPreset::Agent => format_parts_search_agent(search),
+        },
+        Some(ResponseData::PartsDatasheet(ds)) => match preset {
+            ResolvedPreset::Human => format_parts_datasheet_human(ds),
+            ResolvedPreset::Agent => format_parts_datasheet_agent(ds),
         },
         None => "ok".to_owned(),
     }
@@ -446,4 +479,114 @@ fn deduplicate_column_names(columns: &[String]) -> Vec<String> {
         }
     }
     keys
+}
+
+fn format_parts_search_human(search: &PartsSearchResult) -> String {
+    let mut out = String::new();
+    let filter_note = if search.basic_only {
+        ", basic-only"
+    } else {
+        ""
+    };
+    let _ = writeln!(
+        out,
+        "Parts search: \"{}\" (provider: {}, limit: {}{}) — {} match(es)",
+        search.query,
+        search.provider,
+        search.limit,
+        filter_note,
+        search.matches.len()
+    );
+    if search.matches.is_empty() {
+        out.push_str("(no matching parts)");
+        return out;
+    }
+
+    for part in &search.matches {
+        let mpn = part.mpn.as_deref().unwrap_or("-");
+        let mfr = part.manufacturer.as_deref().unwrap_or("-");
+        let pkg = part.package.as_deref().unwrap_or("-");
+        let price = part
+            .unit_price_usd
+            .map_or_else(|| "-".to_owned(), |p| format!("${p:.4}"));
+        let _ = writeln!(
+            out,
+            "  - {} | {} | {} | {} | {} | stock={} | price={}",
+            part.lcsc,
+            mpn,
+            mfr,
+            pkg,
+            part.library_class.as_str(),
+            part.stock,
+            price
+        );
+        if let Some(ds) = &part.datasheet_url {
+            let _ = writeln!(out, "      datasheet: {ds}");
+        }
+        if let Some(desc) = &part.description {
+            let _ = writeln!(out, "      desc: {desc}");
+        }
+    }
+
+    out.trim_end().to_owned()
+}
+
+fn format_parts_search_agent(search: &PartsSearchResult) -> String {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "query={} provider={} matches={} basic_only={} limit={}",
+        search.query,
+        search.provider,
+        search.matches.len(),
+        search.basic_only,
+        search.limit
+    );
+    for part in &search.matches {
+        out.push('\n');
+        let mpn = part.mpn.as_deref().unwrap_or("-");
+        let mfr = part.manufacturer.as_deref().unwrap_or("-");
+        let pkg = part.package.as_deref().unwrap_or("-");
+        let price = part
+            .unit_price_usd
+            .map_or_else(|| "-".to_owned(), |p| format!("{p:.4}"));
+        let ds = part.datasheet_url.as_deref().unwrap_or("-");
+        let _ = write!(
+            out,
+            "part {} mpn={} mfr={} pkg={} tier={} bucket={} stock={} usd={} datasheet={}",
+            part.lcsc,
+            mpn,
+            mfr,
+            pkg,
+            part.library_class.as_str(),
+            part.assembly_bucket.as_str(),
+            part.stock,
+            price,
+            ds
+        );
+    }
+    out
+}
+
+fn format_parts_datasheet_human(ds: &PartsDatasheetResult) -> String {
+    let status = if ds.cached {
+        "Reused cached datasheet"
+    } else {
+        "Downloaded datasheet"
+    };
+    match &ds.datasheet_url {
+        Some(url) => format!(
+            "{status} for {}: {}\n  source: {url}",
+            ds.lcsc, ds.datasheet_path
+        ),
+        None => format!("{status} for {}: {}", ds.lcsc, ds.datasheet_path),
+    }
+}
+
+fn format_parts_datasheet_agent(ds: &PartsDatasheetResult) -> String {
+    let url = ds.datasheet_url.as_deref().unwrap_or("-");
+    format!(
+        "ok lcsc={} datasheet_path={} datasheet_url={} cached={}",
+        ds.lcsc, ds.datasheet_path, url, ds.cached
+    )
 }

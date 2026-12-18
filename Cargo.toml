@@ -35,3 +35,4 @@ serde_yaml_ng = "0.10"
 tempfile = "3"
 thiserror = "2"
 ulid = "3"
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
