@@ -79,7 +79,7 @@ pub fn materialize_custom_symbol(spec: &CustomSymbolSpec) -> Result<SymbolDefini
 
     Ok(SymbolDefinition {
         symbol_id: spec.symbol_id.clone(),
-        is_power: false,
+        power_scope: None,
         in_bom: true,
         on_board: true,
         pin_names_offset: Some(1.016),
@@ -87,6 +87,7 @@ pub fn materialize_custom_symbol(spec: &CustomSymbolSpec) -> Result<SymbolDefini
         pin_numbers_hide: false,
         properties,
         shared_graphics: Vec::new(),
+        shared_pins: Vec::new(),
         units,
     })
 }

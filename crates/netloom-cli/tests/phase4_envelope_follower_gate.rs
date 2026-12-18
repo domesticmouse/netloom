@@ -241,10 +241,7 @@ fn verify_kicad_cli_erc_and_parity(
                     let desc = v["description"].as_str().unwrap_or("");
                     if sev == "error" {
                         errors.push(format!("{vtype}: {desc}"));
-                    } else if !matches!(
-                        vtype,
-                        "lib_symbol_issues" | "footprint_link_issues" | "lib_symbol_mismatch"
-                    ) {
+                    } else if !matches!(vtype, "lib_symbol_issues" | "footprint_link_issues") {
                         non_lib_warnings.push(format!("{vtype}: {desc}"));
                     }
                 }

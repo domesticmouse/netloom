@@ -252,7 +252,7 @@ impl SceneCache {
                         append_symbol_graphics(&sym_unit.graphics, placement, &mut graphics);
                         pins = build_rendered_pins(
                             sym_def,
-                            &sym_unit.pins,
+                            sym_def.unit_pins(unit.unit_number),
                             &unit.pins,
                             placement,
                             &power_rails,
@@ -708,9 +708,9 @@ fn append_symbol_graphics(
     }
 }
 
-fn build_rendered_pins(
+fn build_rendered_pins<'a>(
     sym_def: &SymbolDefinition,
-    sym_pins: &[SymbolPin],
+    sym_pins: impl IntoIterator<Item = &'a SymbolPin>,
     circuit_pins: &[netloom_core::model::Pin],
     placement: UnitPlacement,
     power_rails: &HashMap<&str, PowerSymbolKind>,
@@ -725,7 +725,7 @@ fn build_rendered_pins(
     let name_offset_mm = sym_def.pin_names_offset.unwrap_or(0.508).max(0.25);
 
     sym_pins
-        .iter()
+        .into_iter()
         .map(|sp| {
             let tp = transform_pin(sp, placement);
             let state = circuit_pin_map

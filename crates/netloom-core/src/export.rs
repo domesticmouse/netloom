@@ -411,6 +411,12 @@ fn build_libparts_expr(components: &[&Component], symbols: &SymbolLibrary) -> SE
                         .or_insert_with(|| (pin.name.clone(), pin.electrical_type));
                 }
             }
+            for pin in &def.shared_pins {
+                entry
+                    .pins
+                    .entry(pin.number.clone())
+                    .or_insert_with(|| (pin.name.clone(), pin.electrical_type));
+            }
         }
 
         let description = sym_def
@@ -904,7 +910,7 @@ mod tests {
             );
             SymbolDefinition {
                 symbol_id: id.to_owned(),
-                is_power: false,
+                power_scope: None,
                 in_bom: true,
                 on_board: true,
                 pin_names_offset: None,
@@ -912,6 +918,7 @@ mod tests {
                 pin_numbers_hide: false,
                 properties: props,
                 shared_graphics: Vec::new(),
+                shared_pins: Vec::new(),
                 units: BTreeMap::new(),
             }
         };

@@ -11,8 +11,8 @@ use netloom_core::model::{
 };
 use netloom_core::protocol::{BatchOp, ExecutionMode, PinSpec, Request, ResponseData, UnitSpec};
 use netloom_core::symbol::{
-    CustomSymbolSpec, CustomUnitSpec, SymbolGraphic, SymbolLibrary, SymbolRefreshOptions,
-    materialize_custom_symbol, refresh_lockfile,
+    CustomSymbolSpec, CustomUnitSpec, PWR_FLAG_SYMBOL_ID, PowerScope, SymbolGraphic, SymbolLibrary,
+    SymbolRefreshOptions, materialize_custom_symbol, refresh_lockfile,
 };
 use tempfile::TempDir;
 
@@ -623,4 +623,196 @@ fn symbol_refresh_request_updates_lockfile_and_returns_report() {
     assert_eq!(report.total_locked, 1);
     assert_eq!(report.refreshed, vec!["Amplifier_Operational:TL074"]);
     assert!(symbols.get("Amplifier_Operational:TL074").is_some());
+}
+
+const POWER_FLAG_FIXTURE: &str = r##"(kicad_symbol_lib
+	(version 20241209)
+	(generator "kicad_symbol_editor")
+	(symbol "PWR_FLAG"
+		(power global)
+		(pin_numbers (hide yes))
+		(pin_names (offset 0) (hide yes))
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(property "Reference" "#FLG" (at 0 1.905 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Value" "PWR_FLAG" (at 0 3.81 0) (effects (font (size 1.27 1.27))))
+		(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Datasheet" "" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Description" "Special symbol for telling ERC where power comes from" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "ki_keywords" "flag power" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(symbol "PWR_FLAG_0_0"
+			(pin power_out line (at 0 0 90) (length 0)
+				(name "" (effects (font (size 1.27 1.27))))
+				(number "1" (effects (font (size 1.27 1.27))))
+			)
+		)
+		(symbol "PWR_FLAG_0_1"
+			(polyline
+				(pts (xy 0 0) (xy 0 1.27) (xy -1.016 1.905) (xy 0 2.54) (xy 1.016 1.905) (xy 0 1.27))
+				(stroke (width 0) (type default))
+				(fill (type none))
+			)
+		)
+	)
+	(symbol "LOCAL_RAIL"
+		(power local)
+		(property "Reference" "#PWR" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Value" "LOCAL_RAIL" (at 0 0 0) (effects (font (size 1.27 1.27))))
+		(symbol "LOCAL_RAIL_0_0"
+			(pin power_in line (at 0 0 90) (length 0)
+				(name "LOCAL_RAIL" (effects (font (size 1.27 1.27))))
+				(number "1" (effects (font (size 1.27 1.27))))
+			)
+		)
+	)
+)"##;
+
+#[test]
+fn power_scope_and_shared_pins_roundtrip_without_spurious_unit_1_subsymbol() {
+    let lib = SymbolLibrary::parse_with_lib_prefix(POWER_FLAG_FIXTURE, "power")
+        .expect("parse power library");
+
+    let pwr_flag = lib.get(PWR_FLAG_SYMBOL_ID).expect("power:PWR_FLAG");
+    assert!(pwr_flag.is_power());
+    assert_eq!(pwr_flag.power_scope, Some(PowerScope::Global));
+    assert!(pwr_flag.in_bom);
+    assert!(pwr_flag.on_board);
+    assert_eq!(pwr_flag.shared_pins.len(), 1);
+    assert_eq!(pwr_flag.units[&1].pins.len(), 0);
+    assert_eq!(pwr_flag.unit_pins(1).count(), 1);
+    assert_eq!(pwr_flag.property_value("ki_keywords"), Some("flag power"));
+
+    let local_rail = lib.get("power:LOCAL_RAIL").expect("power:LOCAL_RAIL");
+    assert!(local_rail.is_power());
+    assert_eq!(local_rail.power_scope, Some(PowerScope::Local));
+    assert_eq!(local_rail.shared_pins.len(), 1);
+
+    let serialized = lib.to_kicad_sym();
+    assert!(serialized.contains("(power global)"));
+    assert!(serialized.contains("(power local)"));
+    assert!(serialized.contains("\"power:PWR_FLAG_0_0\""));
+    assert!(serialized.contains("\"power:PWR_FLAG_0_1\""));
+    assert!(!serialized.contains("PWR_FLAG_1_1"));
+    assert!(!serialized.contains("LOCAL_RAIL_1_1"));
+
+    let reparsed = SymbolLibrary::parse(&serialized).expect("reparse serialized lockfile");
+    let pwr_flag2 = reparsed.get(PWR_FLAG_SYMBOL_ID).expect("reparsed PWR_FLAG");
+    assert_eq!(pwr_flag2.power_scope, Some(PowerScope::Global));
+    assert_eq!(pwr_flag2.shared_pins.len(), 1);
+    assert_eq!(pwr_flag2.units[&1].pins.len(), 0);
+    assert_eq!(pwr_flag2.property_value("ki_keywords"), Some("flag power"));
+
+    let local2 = reparsed
+        .get("power:LOCAL_RAIL")
+        .expect("reparsed LOCAL_RAIL");
+    assert_eq!(local2.power_scope, Some(PowerScope::Local));
+    assert_eq!(local2.shared_pins.len(), 1);
+}
+
+#[test]
+fn refresh_lockfile_best_effort_locks_pwr_flag_from_kicad_dir_and_preserves_offline() {
+    let dir = TempDir::new().expect("temp dir");
+    let kicad_dir = dir.path().join("kicad_libs");
+    fs::create_dir_all(&kicad_dir).expect("mkdir kicad_libs");
+    fs::write(kicad_dir.join("power.kicad_sym"), POWER_FLAG_FIXTURE)
+        .expect("write power.kicad_sym");
+
+    // Circuit with zero externally driven power rails still locks power:PWR_FLAG when present.
+    let circuit = Circuit::new("empty_board");
+    let options = SymbolRefreshOptions {
+        kicad_lib_dirs: vec![kicad_dir],
+        ..SymbolRefreshOptions::default()
+    };
+
+    let (lockfile, report) =
+        refresh_lockfile(&SymbolLibrary::new(), &circuit, &options).expect("refresh with power");
+    assert_eq!(report.total_locked, 1);
+    assert_eq!(report.refreshed, vec![PWR_FLAG_SYMBOL_ID]);
+    assert!(lockfile.get(PWR_FLAG_SYMBOL_ID).is_some());
+
+    // Offline refresh preserves already-locked power:PWR_FLAG.
+    let (offline_lockfile, offline_report) =
+        refresh_lockfile(&lockfile, &circuit, &SymbolRefreshOptions::default())
+            .expect("offline refresh");
+    assert_eq!(offline_report.total_locked, 1);
+    assert_eq!(offline_report.preserved, vec![PWR_FLAG_SYMBOL_ID]);
+    assert!(offline_lockfile.get(PWR_FLAG_SYMBOL_ID).is_some());
+}
+
+#[test]
+fn refresh_lockfile_locks_pwr_flag_from_local_sym_file_and_skips_missing_or_malformed() {
+    let dir = TempDir::new().expect("temp dir");
+    let local_power = dir.path().join("power.kicad_sym");
+    fs::write(&local_power, POWER_FLAG_FIXTURE).expect("write local power.kicad_sym");
+
+    let circuit = Circuit::new("local_board");
+    let (lockfile, report) = refresh_lockfile(
+        &SymbolLibrary::new(),
+        &circuit,
+        &SymbolRefreshOptions {
+            local_sym_files: vec![local_power],
+            ..SymbolRefreshOptions::default()
+        },
+    )
+    .expect("refresh from local power.kicad_sym");
+    assert_eq!(report.total_locked, 1);
+    assert_eq!(report.refreshed, vec![PWR_FLAG_SYMBOL_ID]);
+    assert!(lockfile.get(PWR_FLAG_SYMBOL_ID).is_some());
+
+    // Missing power.kicad_sym in kicad_lib_dirs skips silently.
+    let empty_dir = dir.path().join("empty_kicad");
+    fs::create_dir_all(&empty_dir).expect("mkdir empty_kicad");
+    let (empty_lockfile, empty_report) = refresh_lockfile(
+        &SymbolLibrary::new(),
+        &circuit,
+        &SymbolRefreshOptions {
+            kicad_lib_dirs: vec![empty_dir],
+            ..SymbolRefreshOptions::default()
+        },
+    )
+    .expect("missing power.kicad_sym must skip silently");
+    assert_eq!(empty_report.total_locked, 0);
+    assert!(empty_lockfile.get(PWR_FLAG_SYMBOL_ID).is_none());
+
+    // Malformed power.kicad_sym in kicad_lib_dirs skips silently during optional lookup.
+    let bad_dir = dir.path().join("bad_kicad");
+    fs::create_dir_all(&bad_dir).expect("mkdir bad_kicad");
+    fs::write(
+        bad_dir.join("power.kicad_sym"),
+        "(not valid kicad_symbol_lib",
+    )
+    .expect("write malformed power.kicad_sym");
+    let (bad_lockfile, bad_report) = refresh_lockfile(
+        &SymbolLibrary::new(),
+        &circuit,
+        &SymbolRefreshOptions {
+            kicad_lib_dirs: vec![bad_dir],
+            ..SymbolRefreshOptions::default()
+        },
+    )
+    .expect("malformed power.kicad_sym must skip silently");
+    assert_eq!(bad_report.total_locked, 0);
+    assert!(bad_lockfile.get(PWR_FLAG_SYMBOL_ID).is_none());
+}
+
+#[test]
+fn refresh_lockfile_returns_not_found_when_pwr_flag_is_explicitly_requested_and_missing() {
+    let circuit = Circuit::new("explicit_req");
+    let err = refresh_lockfile(
+        &SymbolLibrary::new(),
+        &circuit,
+        &SymbolRefreshOptions {
+            requested_symbols: vec![PWR_FLAG_SYMBOL_ID.to_owned()],
+            ..SymbolRefreshOptions::default()
+        },
+    )
+    .expect_err("explicit requested_symbols must fail when missing");
+    assert!(matches!(
+        err,
+        CoreError::NotFound {
+            kind: "symbol",
+            ref target,
+        } if target == PWR_FLAG_SYMBOL_ID
+    ));
 }
