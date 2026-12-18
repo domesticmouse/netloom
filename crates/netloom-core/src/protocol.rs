@@ -417,6 +417,99 @@ pub struct QueryResult {
     pub row_count: usize,
 }
 
+/// JLCPCB SMT library tier classification for a catalog part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PartsLibraryClass {
+    /// JLCPCB Basic SMD library part (no extended feeder fee).
+    Basic,
+    /// JLCPCB Preferred Extended SMD library part.
+    PreferredExtended,
+    /// JLCPCB Extended SMD library part.
+    Extended,
+}
+
+impl PartsLibraryClass {
+    /// Returns the canonical `snake_case` label for this library class.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Basic => "basic",
+            Self::PreferredExtended => "preferred_extended",
+            Self::Extended => "extended",
+        }
+    }
+
+    /// Maps this JLCPCB library class to its corresponding Netloom `AssemblyBucket`.
+    pub const fn assembly_bucket(self) -> AssemblyBucket {
+        match self {
+            Self::Basic => AssemblyBucket::BasicSmd,
+            Self::PreferredExtended | Self::Extended => AssemblyBucket::ExtendedSmd,
+        }
+    }
+}
+
+/// A single JLCPCB/LCSC SMD catalog match returned by `parts search`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PartCatalogMatch {
+    /// LCSC part number (e.g., `"C6972"`).
+    pub lcsc: String,
+    /// Manufacturer part number (MPN), when reported by the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mpn: Option<String>,
+    /// Component manufacturer / brand name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manufacturer: Option<String>,
+    /// SMD package / footprint description (e.g., `"0603"`, `"SOIC-14"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    /// JLCPCB library tier (`basic`, `preferred_extended`, or `extended`).
+    pub library_class: PartsLibraryClass,
+    /// Corresponding Netloom `AssemblyBucket` (`basic_smd` or `extended_smd`).
+    pub assembly_bucket: AssemblyBucket,
+    /// Available JLCPCB/LCSC stock count.
+    pub stock: i64,
+    /// Lowest-tier unit price in USD, when reported by the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_price_usd: Option<f64>,
+    /// Direct PDF datasheet URL, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub datasheet_url: Option<String>,
+    /// LCSC product page URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_url: Option<String>,
+    /// Human-readable part description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Result payload returned by `netloom parts search`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PartsSearchResult {
+    /// Search query submitted to the catalog.
+    pub query: String,
+    /// Upstream catalog provider that answered (`"jlcpcb"` or `"jlcsearch"`).
+    pub provider: String,
+    /// Whether results were filtered to JLCPCB Basic parts only.
+    pub basic_only: bool,
+    /// Maximum number of matches requested.
+    pub limit: usize,
+    /// Matching SMD catalog entries.
+    pub matches: Vec<PartCatalogMatch>,
+}
+
+/// Result payload returned by `netloom parts datasheet`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PartsDatasheetResult {
+    /// Normalized LCSC part number (e.g., `"C6972"`).
+    pub lcsc: String,
+    /// Local path to the cached datasheet PDF (suitable for `sourcing.datasheet_path`).
+    pub datasheet_path: String,
+    /// Source datasheet URL fetched from LCSC, if fetched during this invocation.
+    pub datasheet_url: Option<String>,
+    /// `true` when an existing valid local PDF was reused without hitting the network.
+    pub cached: bool,
+}
+
 /// Typed payload carried inside a successful `Response`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -429,6 +522,10 @@ pub enum ResponseData {
     Query(QueryResult),
     /// Result of `Request::SymbolRefresh`.
     SymbolRefresh(SymbolRefreshReport),
+    /// Result of `netloom parts search`.
+    PartsSearch(PartsSearchResult),
+    /// Result of `netloom parts datasheet`.
+    PartsDatasheet(PartsDatasheetResult),
 }
 
 /// Uniform protocol response envelope returned by every command and query.
@@ -457,13 +554,18 @@ impl Response {
         }
     }
 
-    /// Constructs a structured error `Response`.
+    /// Constructs a structured error `Response` from a `CoreError`.
     pub fn failure(meta: ResponseMeta, err: &CoreError) -> Self {
+        Self::failure_payload(meta, ErrorPayload::from(err))
+    }
+
+    /// Constructs a structured error `Response` directly from an `ErrorPayload`.
+    pub const fn failure_payload(meta: ResponseMeta, error: ErrorPayload) -> Self {
         Self {
             ok: false,
             meta,
             data: None,
-            error: Some(ErrorPayload::from(err)),
+            error: Some(error),
         }
     }
 }

@@ -81,6 +81,8 @@ pub enum Command {
     Batch(BatchArgs),
     /// Progressive-discovery summary of the Circuit, optionally filtered by `--search`.
     Describe(DescribeArgs),
+    /// Search the JLCPCB/LCSC SMD parts catalog and cache datasheets locally.
+    Parts(PartsArgs),
     /// Execute a read-only SQL query against the derived `:memory:` SQLite projection.
     Query(QueryArgs),
     /// Manage the flattened `<board>.symbols.kicad_sym` Symbol Definition lockfile.
@@ -151,4 +153,47 @@ pub struct SymbolRefreshArgs {
     /// Explicit `symbol_id` (e.g., `Amplifier_Operational:TL074`) to lock (repeatable).
     #[arg(long = "symbol")]
     pub symbols: Vec<String>,
+}
+
+/// Arguments for `netloom parts`.
+#[derive(Debug, Args)]
+pub struct PartsArgs {
+    /// Catalog lookup or datasheet caching operation to execute.
+    #[command(subcommand)]
+    pub command: PartsSubcommand,
+}
+
+/// Subcommands under `netloom parts`.
+#[derive(Debug, Subcommand)]
+pub enum PartsSubcommand {
+    /// Search the JLCPCB/LCSC SMD parts catalog.
+    Search(PartsSearchArgs),
+    /// Download and cache an LCSC datasheet PDF locally.
+    Datasheet(PartsDatasheetArgs),
+}
+
+/// Arguments for `netloom parts search`.
+#[derive(Debug, Args)]
+pub struct PartsSearchArgs {
+    /// Search query (e.g., `"TL074"`, `"10k 0603"`, `"C6972"`).
+    pub query: String,
+
+    /// Return only JLCPCB Basic SMD library parts.
+    #[arg(long)]
+    pub basic_only: bool,
+
+    /// Maximum number of catalog matches to return.
+    #[arg(long, default_value_t = crate::parts::DEFAULT_SEARCH_LIMIT)]
+    pub limit: usize,
+}
+
+/// Arguments for `netloom parts datasheet`.
+#[derive(Debug, Args)]
+pub struct PartsDatasheetArgs {
+    /// LCSC part number (e.g., `C6972`).
+    pub lcsc_id: String,
+
+    /// Directory where `<lcsc-id>.pdf` will be cached atomically.
+    #[arg(long = "out-dir", default_value = "datasheets")]
+    pub out_dir: PathBuf,
 }

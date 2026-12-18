@@ -3,6 +3,7 @@
 mod cli;
 mod dispatch;
 mod format;
+mod parts;
 
 use std::fs;
 use std::io::{self, Read};
@@ -10,12 +11,13 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use netloom_core::protocol::{BatchOp, Request};
+use netloom_core::protocol::{BatchOp, Request, ResponseData};
 use netloom_core::symbol::CustomSymbolSpec;
 
-use crate::cli::{BatchArgs, Cli, Command, SymbolRefreshArgs, SymbolSubcommand};
+use crate::cli::{BatchArgs, Cli, Command, PartsSubcommand, SymbolRefreshArgs, SymbolSubcommand};
 use crate::dispatch::dispatch_headless;
 use crate::format::format_response;
+use crate::parts::{PartsClient, PartsConfig, into_response};
 
 fn main() -> ExitCode {
     match run() {
@@ -32,20 +34,44 @@ fn run() -> Result<bool> {
     let args = Cli::parse();
     let preset = args.output_preset.resolve();
 
-    let request = match args.command {
-        Command::Batch(batch_args) => parse_batch_request(&batch_args)?,
-        Command::Describe(describe_args) => Request::Describe {
-            search: describe_args.search,
-        },
-        Command::Query(query_args) => Request::Query {
-            sql: query_args.sql,
-        },
-        Command::Symbol(symbol_args) => match symbol_args.command {
-            SymbolSubcommand::Refresh(refresh_args) => parse_symbol_refresh_request(&refresh_args)?,
-        },
+    let response = match args.command {
+        Command::Parts(parts_args) => {
+            let client = PartsClient::new(PartsConfig::from_env());
+            match parts_args.command {
+                PartsSubcommand::Search(search_args) => into_response(
+                    client.search(
+                        &search_args.query,
+                        search_args.basic_only,
+                        search_args.limit,
+                    ),
+                    ResponseData::PartsSearch,
+                ),
+                PartsSubcommand::Datasheet(ds_args) => into_response(
+                    client.fetch_datasheet(&ds_args.lcsc_id, &ds_args.out_dir),
+                    ResponseData::PartsDatasheet,
+                ),
+            }
+        }
+        other => {
+            let request = match other {
+                Command::Batch(batch_args) => parse_batch_request(&batch_args)?,
+                Command::Describe(describe_args) => Request::Describe {
+                    search: describe_args.search,
+                },
+                Command::Query(query_args) => Request::Query {
+                    sql: query_args.sql,
+                },
+                Command::Symbol(symbol_args) => match symbol_args.command {
+                    SymbolSubcommand::Refresh(refresh_args) => {
+                        parse_symbol_refresh_request(&refresh_args)?
+                    }
+                },
+                Command::Parts(_) => unreachable!(),
+            };
+            dispatch_headless(&args.board, request)
+        }
     };
 
-    let response = dispatch_headless(&args.board, request);
     let rendered = format_response(&response, preset, args.output_format)?;
     println!("{rendered}");
     Ok(response.ok)

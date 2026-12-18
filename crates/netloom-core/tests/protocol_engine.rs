@@ -83,6 +83,86 @@ fn request_and_response_generate_valid_json_schemas() {
     assert!(req_json.contains("expected_revision"));
     assert!(resp_json.contains("revision"));
     assert!(resp_json.contains("dirty"));
+    assert!(resp_json.contains("parts_search"));
+    assert!(resp_json.contains("parts_datasheet"));
+}
+
+#[test]
+fn parts_protocol_payloads_and_error_codes_round_trip() {
+    use netloom_core::protocol::{
+        ErrorPayload, PartCatalogMatch, PartsDatasheetResult, PartsLibraryClass, PartsSearchResult,
+        ResponseMeta,
+    };
+
+    assert_eq!(
+        PartsLibraryClass::Basic.assembly_bucket(),
+        AssemblyBucket::BasicSmd
+    );
+    assert_eq!(
+        PartsLibraryClass::PreferredExtended.assembly_bucket(),
+        AssemblyBucket::ExtendedSmd
+    );
+    assert_eq!(
+        PartsLibraryClass::Extended.assembly_bucket(),
+        AssemblyBucket::ExtendedSmd
+    );
+
+    let search = PartsSearchResult {
+        query: "TL074".into(),
+        provider: "jlcpcb".into(),
+        basic_only: false,
+        limit: 8,
+        matches: vec![PartCatalogMatch {
+            lcsc: "C6972".into(),
+            mpn: Some("TL074CDR".into()),
+            manufacturer: Some("Texas Instruments".into()),
+            package: Some("SOIC-14".into()),
+            library_class: PartsLibraryClass::Extended,
+            assembly_bucket: AssemblyBucket::ExtendedSmd,
+            stock: 12_345,
+            unit_price_usd: Some(0.3125),
+            datasheet_url: Some("https://datasheet.lcsc.com/C6972.pdf".into()),
+            product_url: Some("https://www.lcsc.com/product-detail/C6972.html".into()),
+            description: Some("Quad JFET op-amp".into()),
+        }],
+    };
+    let meta = ResponseMeta {
+        mode: ExecutionMode::Headless,
+        revision: 0,
+        dirty: false,
+    };
+    let resp = Response::success(meta, ResponseData::PartsSearch(search.clone()));
+    let encoded = serde_json::to_string(&resp).expect("serialize search response");
+    let decoded: Response = serde_json::from_str(&encoded).expect("deserialize search response");
+    assert_eq!(decoded.data, Some(ResponseData::PartsSearch(search)));
+
+    let ds = PartsDatasheetResult {
+        lcsc: "C6972".into(),
+        datasheet_path: "datasheets/C6972.pdf".into(),
+        datasheet_url: Some("https://datasheet.lcsc.com/C6972.pdf".into()),
+        cached: false,
+    };
+    let ds_resp = Response::success(meta, ResponseData::PartsDatasheet(ds.clone()));
+    let ds_encoded = serde_json::to_string(&ds_resp).expect("serialize datasheet response");
+    let ds_decoded: Response =
+        serde_json::from_str(&ds_encoded).expect("deserialize datasheet response");
+    assert_eq!(ds_decoded.data, Some(ResponseData::PartsDatasheet(ds)));
+
+    let err_resp = Response::failure_payload(
+        meta,
+        ErrorPayload {
+            code: ErrorCode::RateLimited,
+            message: "HTTP 429 from jlcpcb".into(),
+            expected_revision: None,
+            actual_revision: None,
+        },
+    );
+    assert!(!err_resp.ok);
+    assert_eq!(
+        err_resp.error.as_ref().unwrap().code,
+        ErrorCode::RateLimited
+    );
+    assert_ne!(ErrorCode::Network, ErrorCode::RateLimited);
 }
 
 #[test]
