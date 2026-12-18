@@ -732,3 +732,236 @@ fn cli_parts_rejects_invalid_inputs_and_non_pdf_responses() {
         ErrorCode::Validation
     );
 }
+
+fn recorded_single_part_catalog(
+    lcsc: &str,
+    data_manual_url: &str,
+    oss_url: &str,
+    official_url: &str,
+) -> String {
+    format!(
+        r#"{{
+  "code": 200,
+  "data": {{
+    "componentPageInfo": {{
+      "list": [
+        {{
+          "componentCode": "{lcsc}",
+          "componentModelEn": "TL074HIDR",
+          "componentBrandEn": "Texas Instruments",
+          "componentSpecificationEn": "SOIC-14",
+          "componentLibraryType": "expand",
+          "preferredComponentFlag": false,
+          "stockCount": 9523,
+          "componentPrices": [{{"productPrice": 0.2665}}],
+          "dataManualUrl": "{data_manual_url}",
+          "dataManualFileAccessIdUrl": "{oss_url}",
+          "dataManualOfficialLink": "{official_url}",
+          "describe": "Quad FET Input Amplifier SOIC-14"
+        }}
+      ]
+    }}
+  }}
+}}"#
+    )
+}
+
+#[test]
+fn cli_parts_datasheet_prefers_jlcpcb_oss_url_and_preserves_canonical_datasheet_url() {
+    let dir = TempDir::new().expect("temp dir");
+    let out_dir = dir.path().join("datasheets");
+    let fake_pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n";
+
+    let base_holder = Arc::new(std::sync::Mutex::new(String::new()));
+    let base_ref = Arc::clone(&base_holder);
+    let lcsc_hits = Arc::new(AtomicUsize::new(0));
+    let lcsc_hits_bg = Arc::clone(&lcsc_hits);
+
+    let server = MockServer::start(8, move |_method, path| {
+        if path.starts_with("/jlcpcb") {
+            let base = base_ref.lock().unwrap().clone();
+            MockResponse::json(
+                200,
+                recorded_single_part_catalog(
+                    "C2878713",
+                    &format!("{base}/lcsc/C2878713.pdf"),
+                    &format!(
+                        "{base}/oss/C2878713.pdf?x-oss-expires=1800&x-oss-security-token=EPHEMERAL_SECRET"
+                    ),
+                    &format!("{base}/official/tl074a.pdf"),
+                ),
+            )
+        } else if path.starts_with("/oss/C2878713.pdf") {
+            MockResponse {
+                status: 200,
+                content_type: "application/octet-stream",
+                body: fake_pdf.to_vec(),
+            }
+        } else if path == "/lcsc/C2878713.pdf" {
+            lcsc_hits_bg.fetch_add(1, Ordering::SeqCst);
+            MockResponse {
+                status: 200,
+                content_type: "text/html;charset=ISO-8859-1",
+                body: b"<html><body>Akamai interstitial</body></html>".to_vec(),
+            }
+        } else {
+            MockResponse::text(404, "not found")
+        }
+    });
+    *base_holder.lock().unwrap() = server.base_url.clone();
+
+    let search_out = netloom_bin()
+        .env("NETLOOM_JLCPCB_API_URL", server.url("/jlcpcb"))
+        .env("NETLOOM_JLCSEARCH_API_URL", server.url("/jlcsearch"))
+        .args(["--output-format", "json", "parts", "search", "C2878713"])
+        .output()
+        .expect("run parts search");
+    assert!(search_out.status.success());
+    let search_resp: Response = serde_json::from_slice(&search_out.stdout).expect("parse search");
+    let Some(ResponseData::PartsSearch(sres)) = search_resp.data else {
+        panic!("expected PartsSearch payload");
+    };
+    assert_eq!(
+        sres.matches[0].datasheet_url.as_deref(),
+        Some(server.url("/lcsc/C2878713.pdf").as_str())
+    );
+
+    let ds_out = netloom_bin()
+        .env("NETLOOM_JLCPCB_API_URL", server.url("/jlcpcb"))
+        .env("NETLOOM_JLCSEARCH_API_URL", server.url("/jlcsearch"))
+        .args([
+            "--output-format",
+            "json",
+            "parts",
+            "datasheet",
+            "C2878713",
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run parts datasheet");
+    assert!(ds_out.status.success());
+    let ds_resp: Response = serde_json::from_slice(&ds_out.stdout).expect("parse datasheet");
+    let Some(ResponseData::PartsDatasheet(ds)) = ds_resp.data else {
+        panic!("expected PartsDatasheet payload");
+    };
+    assert_eq!(ds.lcsc, "C2878713");
+    assert!(!ds.cached);
+    assert_eq!(
+        ds.datasheet_url.as_deref(),
+        Some(server.url("/lcsc/C2878713.pdf").as_str())
+    );
+    assert_eq!(fs::read(out_dir.join("C2878713.pdf")).unwrap(), fake_pdf);
+    assert_eq!(lcsc_hits.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn cli_parts_datasheet_falls_back_to_official_link_when_oss_and_lcsc_fail() {
+    let dir = TempDir::new().expect("temp dir");
+    let out_dir = dir.path().join("datasheets");
+    let fake_pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n";
+
+    let base_holder = Arc::new(std::sync::Mutex::new(String::new()));
+    let base_ref = Arc::clone(&base_holder);
+    let server = MockServer::start(6, move |_method, path| {
+        if path.starts_with("/jlcpcb") {
+            let base = base_ref.lock().unwrap().clone();
+            MockResponse::json(
+                200,
+                recorded_single_part_catalog(
+                    "C2878713",
+                    &format!("{base}/lcsc/C2878713.pdf"),
+                    &format!("{base}/oss/C2878713.pdf?x-oss-security-token=SECRET"),
+                    &format!("{base}/official/tl074a.pdf"),
+                ),
+            )
+        } else if path.starts_with("/oss/") {
+            MockResponse::text(404, "expired")
+        } else if path.starts_with("/lcsc/") {
+            MockResponse {
+                status: 200,
+                content_type: "text/html;charset=ISO-8859-1",
+                body: b"<html>stub</html>".to_vec(),
+            }
+        } else if path == "/official/tl074a.pdf" {
+            MockResponse::pdf(fake_pdf)
+        } else {
+            MockResponse::text(404, "not found")
+        }
+    });
+    *base_holder.lock().unwrap() = server.base_url.clone();
+
+    let fallback_out = netloom_bin()
+        .env("NETLOOM_JLCPCB_API_URL", server.url("/jlcpcb"))
+        .env("NETLOOM_JLCSEARCH_API_URL", server.url("/jlcsearch"))
+        .args([
+            "--output-format",
+            "json",
+            "parts",
+            "datasheet",
+            "C2878713",
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run fallback datasheet");
+    assert!(fallback_out.status.success());
+    assert_eq!(fs::read(out_dir.join("C2878713.pdf")).unwrap(), fake_pdf);
+}
+
+#[test]
+fn cli_parts_datasheet_surfaces_html_error_diagnostics_and_redacts_oss_token() {
+    let dir = TempDir::new().expect("temp dir");
+    let out_dir = dir.path().join("datasheets");
+
+    let base_holder = Arc::new(std::sync::Mutex::new(String::new()));
+    let base_ref = Arc::clone(&base_holder);
+    let html_server = MockServer::start(6, move |_method, path| {
+        if path.starts_with("/jlcpcb") {
+            let base = base_ref.lock().unwrap().clone();
+            MockResponse::json(
+                200,
+                recorded_single_part_catalog(
+                    "C81598",
+                    &format!("{base}/lcsc/C81598.pdf"),
+                    &format!("{base}/oss/C81598.pdf?x-oss-security-token=TOPSECRET_TOKEN"),
+                    "",
+                ),
+            )
+        } else {
+            MockResponse {
+                status: 200,
+                content_type: "text/html;charset=ISO-8859-1",
+                body: b"<html>interstitial</html>".to_vec(),
+            }
+        }
+    });
+    *base_holder.lock().unwrap() = html_server.base_url.clone();
+
+    let fail_out = netloom_bin()
+        .env("NETLOOM_JLCPCB_API_URL", html_server.url("/jlcpcb"))
+        .env("NETLOOM_JLCSEARCH_API_URL", html_server.url("/jlcsearch"))
+        .args([
+            "--output-format",
+            "json",
+            "parts",
+            "datasheet",
+            "C81598",
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run failing html datasheet");
+    assert!(!fail_out.status.success());
+    let fail_resp: Response = serde_json::from_slice(&fail_out.stdout).expect("parse fail json");
+    let err = fail_resp.error.as_ref().expect("error payload");
+    assert_eq!(err.code, ErrorCode::Network);
+    assert!(err.message.contains("text/html;charset=ISO-8859-1"));
+    assert!(err.message.contains(&html_server.url("/lcsc/C81598.pdf")));
+    assert!(
+        err.message
+            .contains(&out_dir.join("C81598.pdf").display().to_string())
+    );
+    assert!(!err.message.contains("TOPSECRET_TOKEN"));
+    assert!(!out_dir.join("C81598.pdf").exists());
+}

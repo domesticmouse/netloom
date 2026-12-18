@@ -127,6 +127,14 @@ pub struct PartsClient {
     agent: ureq::Agent,
 }
 
+/// Internal catalog record pairing the public `PartCatalogMatch` with ordered datasheet
+/// download candidates (so short-lived presigned URLs are used for downloading without
+/// leaking into persisted `sourcing.datasheet_url` fields).
+struct CatalogEntry {
+    catalog_match: PartCatalogMatch,
+    datasheet_download_urls: Vec<String>,
+}
+
 impl PartsClient {
     /// Creates a new `PartsClient` configured with native OS TLS roots and a global timeout.
     pub fn new(config: PartsConfig) -> Self {
@@ -168,7 +176,11 @@ impl PartsClient {
             limit
         };
 
-        let (provider, mut matches) = self.query_with_fallback(trimmed, fetch_limit)?;
+        let (provider, entries) = self.query_with_fallback(trimmed, fetch_limit)?;
+        let mut matches: Vec<PartCatalogMatch> = entries
+            .into_iter()
+            .map(|entry| entry.catalog_match)
+            .collect();
         if basic_only {
             matches.retain(|m| m.library_class == PartsLibraryClass::Basic);
         }
@@ -201,30 +213,32 @@ impl PartsClient {
             });
         }
 
-        let search = self.search(&lcsc, false, 10)?;
-        let part = search
-            .matches
+        let (_provider, entries) = self.query_with_fallback(&lcsc, 10)?;
+        let entry = entries
             .into_iter()
-            .find(|m| m.lcsc.eq_ignore_ascii_case(&lcsc))
+            .find(|e| e.catalog_match.lcsc.eq_ignore_ascii_case(&lcsc))
             .ok_or_else(|| {
                 PartsError::NotFound(format!("LCSC part {lcsc} not found in catalog"))
             })?;
 
-        let datasheet_url = part
-            .datasheet_url
-            .map(|u| u.trim().to_owned())
-            .filter(|u| !u.is_empty())
-            .ok_or_else(|| {
-                PartsError::NotFound(format!("no datasheet URL listed for LCSC part {lcsc}"))
-            })?;
+        if entry.datasheet_download_urls.is_empty() {
+            return Err(PartsError::NotFound(format!(
+                "no datasheet URL listed for LCSC part {lcsc}"
+            )));
+        }
 
-        let pdf_bytes = self.download_pdf(&lcsc, &datasheet_url)?;
+        let pdf_bytes = self.download_pdf_with_fallbacks(
+            &lcsc,
+            &entry.datasheet_download_urls,
+            entry.catalog_match.datasheet_url.as_deref(),
+            &target_path,
+        )?;
         write_file_atomically(out_dir, &target_path, &pdf_bytes)?;
 
         Ok(PartsDatasheetResult {
             lcsc,
             datasheet_path: target_path.to_string_lossy().into_owned(),
-            datasheet_url: Some(datasheet_url),
+            datasheet_url: entry.catalog_match.datasheet_url,
             cached: false,
         })
     }
@@ -233,7 +247,7 @@ impl PartsClient {
         &self,
         keyword: &str,
         fetch_limit: usize,
-    ) -> Result<(&'static str, Vec<PartCatalogMatch>), PartsError> {
+    ) -> Result<(&'static str, Vec<CatalogEntry>), PartsError> {
         match self.query_jlcpcb(keyword, fetch_limit) {
             Ok(items) => Ok(("jlcpcb", items)),
             Err(primary_err) => match self.query_jlcsearch(keyword, fetch_limit) {
@@ -247,7 +261,7 @@ impl PartsClient {
         &self,
         keyword: &str,
         page_size: usize,
-    ) -> Result<Vec<PartCatalogMatch>, PartsError> {
+    ) -> Result<Vec<CatalogEntry>, PartsError> {
         let payload = json!({
             "keyword": keyword,
             "currentPage": 1,
@@ -290,7 +304,7 @@ impl PartsClient {
         &self,
         keyword: &str,
         limit: usize,
-    ) -> Result<Vec<PartCatalogMatch>, PartsError> {
+    ) -> Result<Vec<CatalogEntry>, PartsError> {
         let encoded = percent_encode_query(keyword);
         let url = format!(
             "{}?q={encoded}&limit={limit}&full=true",
@@ -326,7 +340,30 @@ impl PartsClient {
         parse_jlcsearch_response(&body)
     }
 
+    fn download_pdf_with_fallbacks(
+        &self,
+        lcsc: &str,
+        candidate_urls: &[String],
+        canonical_url: Option<&str>,
+        target_path: &Path,
+    ) -> Result<Vec<u8>, PartsError> {
+        let mut errors = Vec::with_capacity(candidate_urls.len());
+        for url in candidate_urls {
+            match self.download_pdf(lcsc, url) {
+                Ok(bytes) => return Ok(bytes),
+                Err(err) => errors.push(err),
+            }
+        }
+        Err(combine_datasheet_errors(
+            lcsc,
+            errors,
+            canonical_url,
+            target_path,
+        ))
+    }
+
     fn download_pdf(&self, lcsc: &str, url: &str) -> Result<Vec<u8>, PartsError> {
+        let safe_url = sanitize_url_for_error(url);
         let resp = self
             .agent
             .get(url)
@@ -338,6 +375,14 @@ impl PartsClient {
             })?;
 
         let status = resp.status().as_u16();
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
         if status == 429 {
             return Err(PartsError::RateLimited {
                 provider: "datasheet",
@@ -346,12 +391,12 @@ impl PartsClient {
         }
         if status == 404 || status == 410 {
             return Err(PartsError::NotFound(format!(
-                "datasheet for {lcsc} returned HTTP {status} at {url}"
+                "datasheet for {lcsc} returned HTTP {status} at {safe_url}"
             )));
         }
         if !(200..300).contains(&status) {
             return Err(PartsError::Network(format!(
-                "datasheet download for {lcsc} returned HTTP {status}"
+                "datasheet download for {lcsc} from {safe_url} returned HTTP {status}"
             )));
         }
 
@@ -365,8 +410,11 @@ impl PartsClient {
             })?;
 
         if !bytes.starts_with(PDF_MAGIC) {
+            let ct_suffix = content_type
+                .as_deref()
+                .map_or_default(|ct| format!(" (content-type: {ct})"));
             return Err(PartsError::Network(format!(
-                "datasheet response for {lcsc} from {url} is not a valid PDF"
+                "datasheet response for {lcsc} from {safe_url} is not a valid PDF{ct_suffix}"
             )));
         }
 
@@ -398,6 +446,77 @@ fn combine_provider_errors(primary: PartsError, fallback: PartsError) -> PartsEr
             "all catalog providers failed (jlcpcb: {primary}; jlcsearch: {fallback})"
         )),
     }
+}
+
+fn sanitize_url_for_error(url: &str) -> &str {
+    if url.contains("x-oss-security-token") || url.contains("x-oss-signature") {
+        url.split('?').next().unwrap_or(url)
+    } else {
+        url
+    }
+}
+
+fn combine_datasheet_errors(
+    lcsc: &str,
+    errors: Vec<PartsError>,
+    canonical_url: Option<&str>,
+    target_path: &Path,
+) -> PartsError {
+    if errors
+        .iter()
+        .all(|err| matches!(err, PartsError::NotFound(_)))
+    {
+        if errors.len() == 1 {
+            return errors.into_iter().next().unwrap();
+        }
+        let details: Vec<String> = errors
+            .into_iter()
+            .map(|err| match err {
+                PartsError::NotFound(msg) => msg,
+                other => other.to_string(),
+            })
+            .collect();
+        return PartsError::NotFound(format!(
+            "all datasheet URLs for {lcsc} returned not found ({})",
+            details.join("; ")
+        ));
+    }
+
+    if let Some(rl) = errors
+        .iter()
+        .position(|err| matches!(err, PartsError::RateLimited { .. }))
+    {
+        return errors.into_iter().nth(rl).unwrap();
+    }
+
+    let details: Vec<String> = errors
+        .into_iter()
+        .map(|err| match err {
+            PartsError::Network(msg) | PartsError::NotFound(msg) => msg,
+            other => other.to_string(),
+        })
+        .collect();
+    let cache_hint = match canonical_url {
+        Some(url) => format!(
+            "download manually from {url} and save to {} to populate the local cache",
+            target_path.display()
+        ),
+        None => format!(
+            "download manually and save to {} to populate the local cache",
+            target_path.display()
+        ),
+    };
+    PartsError::Network(format!("{}; {cache_hint}", details.join("; ")))
+}
+
+fn collect_unique_urls<const N: usize>(candidates: [Option<String>; N]) -> Vec<String> {
+    let mut urls = Vec::with_capacity(N);
+    for url in candidates.into_iter().flatten() {
+        if !urls.iter().any(|existing| existing == &url) {
+            urls.push(url);
+        }
+    }
+    urls
 }
 
 /// Validates and normalizes an LCSC part ID (e.g., `"c6972"` -> `"C6972"`).
@@ -437,7 +556,7 @@ fn write_file_atomically(
     Ok(())
 }
 
-fn parse_jlcpcb_response(body: &str) -> Result<Vec<PartCatalogMatch>, PartsError> {
+fn parse_jlcpcb_response(body: &str) -> Result<Vec<CatalogEntry>, PartsError> {
     let parsed: Value = serde_json::from_str(body)
         .map_err(|e| PartsError::Network(format!("invalid JSON from jlcpcb: {e}")))?;
 
@@ -455,7 +574,7 @@ fn parse_jlcpcb_response(body: &str) -> Result<Vec<PartCatalogMatch>, PartsError
         .collect())
 }
 
-fn parse_jlcpcb_item(item: &serde_json::Map<String, Value>) -> Option<PartCatalogMatch> {
+fn parse_jlcpcb_item(item: &serde_json::Map<String, Value>) -> Option<CatalogEntry> {
     let lcsc = non_empty_str(item.get("componentCode"))?;
     let unit_price_usd = item
         .get("componentPrices")
@@ -473,23 +592,32 @@ fn parse_jlcpcb_item(item: &serde_json::Map<String, Value>) -> Option<PartCatalo
         .is_some_and(value_is_truthy);
     let library_class = classify_library(is_basic, is_preferred);
 
+    let data_manual_url = non_empty_str(item.get("dataManualUrl"));
+    let oss_url = non_empty_str(item.get("dataManualFileAccessIdUrl"));
+    let official_url = non_empty_str(item.get("dataManualOfficialLink"));
+    let datasheet_url = data_manual_url.clone().or_else(|| official_url.clone());
+    let datasheet_download_urls = collect_unique_urls([oss_url, data_manual_url, official_url]);
+
     let product_url = Some(format!("https://www.lcsc.com/product-detail/{lcsc}.html"));
-    Some(PartCatalogMatch {
-        lcsc,
-        mpn: non_empty_str(item.get("componentModelEn")),
-        manufacturer: non_empty_str(item.get("componentBrandEn")),
-        package: non_empty_str(item.get("componentSpecificationEn")),
-        library_class,
-        assembly_bucket: library_class.assembly_bucket(),
-        stock: item.get("stockCount").and_then(Value::as_i64).unwrap_or(0),
-        unit_price_usd,
-        datasheet_url: non_empty_str(item.get("dataManualUrl")),
-        product_url,
-        description: non_empty_str(item.get("describe")),
+    Some(CatalogEntry {
+        catalog_match: PartCatalogMatch {
+            lcsc,
+            mpn: non_empty_str(item.get("componentModelEn")),
+            manufacturer: non_empty_str(item.get("componentBrandEn")),
+            package: non_empty_str(item.get("componentSpecificationEn")),
+            library_class,
+            assembly_bucket: library_class.assembly_bucket(),
+            stock: item.get("stockCount").and_then(Value::as_i64).unwrap_or(0),
+            unit_price_usd,
+            datasheet_url,
+            product_url,
+            description: non_empty_str(item.get("describe")),
+        },
+        datasheet_download_urls,
     })
 }
 
-fn parse_jlcsearch_response(body: &str) -> Result<Vec<PartCatalogMatch>, PartsError> {
+fn parse_jlcsearch_response(body: &str) -> Result<Vec<CatalogEntry>, PartsError> {
     let parsed: Value = serde_json::from_str(body)
         .map_err(|e| PartsError::Network(format!("invalid JSON from jlcsearch: {e}")))?;
 
@@ -509,7 +637,7 @@ fn parse_jlcsearch_response(body: &str) -> Result<Vec<PartCatalogMatch>, PartsEr
         .collect())
 }
 
-fn parse_jlcsearch_item(item: &serde_json::Map<String, Value>) -> Option<PartCatalogMatch> {
+fn parse_jlcsearch_item(item: &serde_json::Map<String, Value>) -> Option<CatalogEntry> {
     let lcsc = format_jlcsearch_lcsc(item.get("lcsc"))?;
     let extra = parse_extra_object(item.get("extra"));
 
@@ -530,20 +658,24 @@ fn parse_jlcsearch_item(item: &serde_json::Map<String, Value>) -> Option<PartCat
         .and_then(|e| non_empty_str(e.get("package")))
         .or_else(|| non_empty_str(item.get("package")));
     let datasheet_url = extract_jlcsearch_datasheet(item, extra.as_ref());
+    let datasheet_download_urls = datasheet_url.clone().into_iter().collect();
     let product_url = Some(format!("https://www.lcsc.com/product-detail/{lcsc}.html"));
 
-    Some(PartCatalogMatch {
-        lcsc,
-        mpn: non_empty_str(item.get("mfr")),
-        manufacturer,
-        package,
-        library_class,
-        assembly_bucket: library_class.assembly_bucket(),
-        stock: item.get("stock").and_then(Value::as_i64).unwrap_or(0),
-        unit_price_usd: item.get("price").and_then(value_as_f64),
-        datasheet_url,
-        product_url,
-        description: non_empty_str(item.get("description")),
+    Some(CatalogEntry {
+        catalog_match: PartCatalogMatch {
+            lcsc,
+            mpn: non_empty_str(item.get("mfr")),
+            manufacturer,
+            package,
+            library_class,
+            assembly_bucket: library_class.assembly_bucket(),
+            stock: item.get("stock").and_then(Value::as_i64).unwrap_or(0),
+            unit_price_usd: item.get("price").and_then(value_as_f64),
+            datasheet_url,
+            product_url,
+            description: non_empty_str(item.get("description")),
+        },
+        datasheet_download_urls,
     })
 }
 
@@ -756,8 +888,8 @@ mod tests {
         let arr_body = r#"[{"lcsc": 6972, "mfr": "RC0603", "price": "0.0025"}]"#;
         let matches = parse_jlcsearch_response(arr_body).unwrap();
         assert_eq!(matches.len(), 1);
-        assert_eq!(matches[0].lcsc, "C6972");
-        assert_eq!(matches[0].unit_price_usd, Some(0.0025));
+        assert_eq!(matches[0].catalog_match.lcsc, "C6972");
+        assert_eq!(matches[0].catalog_match.unit_price_usd, Some(0.0025));
 
         // format_jlcsearch_lcsc string variants (uppercase C, lowercase c, bare digits, blank)
         assert_eq!(
@@ -831,6 +963,154 @@ mod tests {
         assert_eq!(
             percent_encode_query("ESP32-S3_1.0~a b/c"),
             "ESP32-S3_1.0~a%20b%2Fc"
+        );
+    }
+
+    #[test]
+    fn parse_jlcpcb_item_orders_download_candidates_without_leaking_oss_url_as_canonical() {
+        let item = json!({
+            "componentCode": "C2878713",
+            "dataManualUrl": "https://wmsc.lcsc.com/C2878713.pdf",
+            "dataManualFileAccessIdUrl": "https://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/C2878713.pdf?x-oss-security-token=SECRET",
+            "dataManualOfficialLink": "https://www.ti.com/cn/lit/gpn/tl074a"
+        });
+        let entry = parse_jlcpcb_item(item.as_object().unwrap()).unwrap();
+        assert_eq!(
+            entry.catalog_match.datasheet_url.as_deref(),
+            Some("https://wmsc.lcsc.com/C2878713.pdf")
+        );
+        assert_eq!(
+            entry.datasheet_download_urls,
+            vec![
+                "https://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/C2878713.pdf?x-oss-security-token=SECRET",
+                "https://wmsc.lcsc.com/C2878713.pdf",
+                "https://www.ti.com/cn/lit/gpn/tl074a",
+            ]
+        );
+
+        // When dataManualUrl is missing, canonical falls back to dataManualOfficialLink, never OSS
+        let official_only = json!({
+            "componentCode": "C2878713",
+            "dataManualUrl": "",
+            "dataManualFileAccessIdUrl": "https://oss.example/C2878713.pdf?x-oss-signature=SIG",
+            "dataManualOfficialLink": "https://www.ti.com/cn/lit/gpn/tl074a"
+        });
+        let entry2 = parse_jlcpcb_item(official_only.as_object().unwrap()).unwrap();
+        assert_eq!(
+            entry2.catalog_match.datasheet_url.as_deref(),
+            Some("https://www.ti.com/cn/lit/gpn/tl074a")
+        );
+        assert_eq!(entry2.datasheet_download_urls.len(), 2);
+
+        // When only OSS URL exists, canonical datasheet_url stays None while download candidate is kept
+        let oss_only = json!({
+            "componentCode": "C2878713",
+            "dataManualFileAccessIdUrl": "https://oss.example/C2878713.pdf?x-oss-signature=SIG"
+        });
+        let entry3 = parse_jlcpcb_item(oss_only.as_object().unwrap()).unwrap();
+        assert_eq!(entry3.catalog_match.datasheet_url, None);
+        assert_eq!(
+            entry3.datasheet_download_urls,
+            vec!["https://oss.example/C2878713.pdf?x-oss-signature=SIG"]
+        );
+
+        // Duplicate URLs are deduplicated while preserving first-seen order
+        assert_eq!(
+            collect_unique_urls([
+                Some("https://a.example/1.pdf".into()),
+                Some("https://a.example/1.pdf".into()),
+                Some("https://b.example/2.pdf".into()),
+            ]),
+            vec!["https://a.example/1.pdf", "https://b.example/2.pdf"]
+        );
+    }
+
+    #[test]
+    fn sanitize_url_for_error_redacts_presigned_oss_query_parameters() {
+        assert_eq!(
+            sanitize_url_for_error(
+                "https://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/C2878713.pdf?x-oss-security-token=TOPSECRET"
+            ),
+            "https://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/C2878713.pdf"
+        );
+        assert_eq!(
+            sanitize_url_for_error("https://oss.example/a.pdf?x-oss-signature=SIG123"),
+            "https://oss.example/a.pdf"
+        );
+        assert_eq!(
+            sanitize_url_for_error("https://wmsc.lcsc.com/C2878713.pdf?v=2"),
+            "https://wmsc.lcsc.com/C2878713.pdf?v=2"
+        );
+    }
+
+    #[test]
+    fn combine_datasheet_errors_preserves_error_classes_and_adds_cache_hint() {
+        let target = Path::new("datasheets/C2878713.pdf");
+
+        // All NotFound -> NotFound
+        let single_nf = combine_datasheet_errors(
+            "C2878713",
+            vec![PartsError::NotFound("404 at a".into())],
+            Some("https://wmsc.lcsc.com/C2878713.pdf"),
+            target,
+        );
+        assert!(matches!(single_nf, PartsError::NotFound(_)));
+
+        let multi_nf = combine_datasheet_errors(
+            "C2878713",
+            vec![
+                PartsError::NotFound("404 at a".into()),
+                PartsError::NotFound("410 at b".into()),
+            ],
+            Some("https://wmsc.lcsc.com/C2878713.pdf"),
+            target,
+        );
+        assert!(
+            matches!(multi_nf, PartsError::NotFound(ref msg) if msg.contains("404 at a") && msg.contains("410 at b"))
+        );
+
+        // Any RateLimited -> RateLimited
+        let rl = combine_datasheet_errors(
+            "C2878713",
+            vec![
+                PartsError::Network("html stub".into()),
+                PartsError::RateLimited {
+                    provider: "datasheet",
+                    detail: "429".into(),
+                },
+            ],
+            Some("https://wmsc.lcsc.com/C2878713.pdf"),
+            target,
+        );
+        assert!(matches!(rl, PartsError::RateLimited { .. }));
+
+        // Network error includes canonical URL and local cache path
+        let net = combine_datasheet_errors(
+            "C2878713",
+            vec![PartsError::Network(
+                "datasheet response is not a valid PDF (content-type: text/html)".into(),
+            )],
+            Some("https://wmsc.lcsc.com/C2878713.pdf"),
+            target,
+        );
+        match net {
+            PartsError::Network(msg) => {
+                assert!(msg.contains("content-type: text/html"));
+                assert!(msg.contains("https://wmsc.lcsc.com/C2878713.pdf"));
+                assert!(msg.contains("datasheets/C2878713.pdf"));
+            }
+            other => panic!("expected Network error, got {other:?}"),
+        }
+
+        // Network error without canonical URL still includes local cache path
+        let net_no_url = combine_datasheet_errors(
+            "C2878713",
+            vec![PartsError::Network("invalid PDF".into())],
+            None,
+            target,
+        );
+        assert!(
+            matches!(net_no_url, PartsError::Network(ref msg) if msg.contains("datasheets/C2878713.pdf"))
         );
     }
 }
