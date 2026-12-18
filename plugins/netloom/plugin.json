@@ -1,0 +1,18 @@
+{
+  "name": "netloom",
+  "displayName": "Netloom",
+  "version": "0.1.0",
+  "description": "Bidirectional circuit-capture plugin for Netloom: connects Antigravity to netloom mcp and netloom-gui for live Circuit authoring, JLCPCB/LCSC parts sourcing, viewport steering, ERC verification, and KiCad 10 handoff.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Brett Morgan",
+    "url": "https://github.com/domesticmouse"
+  },
+  "homepage": "https://github.com/domesticmouse/netloom",
+  "repository": "https://github.com/domesticmouse/netloom",
+  "suggestedPrompts": [
+    "What is this highlighted component doing in the circuit?",
+    "Search JLCPCB/LCSC for a 10k 0603 basic SMD resistor and wire the input stage in one atomic batch",
+    "Run ERC on the current circuit and focus the viewport on any failing components or nets"
+  ]
+}
