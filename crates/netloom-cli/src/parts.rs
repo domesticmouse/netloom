@@ -650,6 +650,8 @@ fn percent_encode_query(input: &str) -> String {
 mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
     use serde_json::json;
@@ -665,28 +667,48 @@ mod tests {
     fn download_pdf_maps_404_and_410_to_not_found() {
         for status_line in ["404 Not Found", "410 Gone"] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
             let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_bg = Arc::clone(&stop);
             let handle = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 1024];
-                let _ = stream.read(&mut buf);
-                let resp = format!(
-                    "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
-                let _ = stream.write_all(resp.as_bytes());
+                while !stop_bg.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let mut buf = [0u8; 1024];
+                            let _ = stream.read(&mut buf);
+                            let resp = format!(
+                                "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            return true;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                false
             });
 
             let client = PartsClient::new(PartsConfig {
                 jlcpcb_api_url: format!("http://{addr}/jlc"),
                 jlcsearch_api_url: format!("http://{addr}/search"),
             });
-            let err = client
-                .download_pdf("C6972", &format!("http://{addr}/ds.pdf"))
-                .unwrap_err();
-            handle.join().unwrap();
+            let result = client.download_pdf("C6972", &format!("http://{addr}/ds.pdf"));
+            stop.store(true, Ordering::Relaxed);
+            let handled_request = handle.join().unwrap();
+            let err = result.unwrap_err();
             assert!(
                 matches!(err, PartsError::NotFound(_)),
                 "expected NotFound for {status_line}, got {err:?}"
+            );
+            assert!(
+                handled_request,
+                "expected mock server to receive a request for {status_line}"
             );
         }
     }
