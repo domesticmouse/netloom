@@ -5,9 +5,14 @@
 pub mod app;
 pub mod camera;
 pub mod canvas;
+pub mod drawers;
+pub mod focus;
 pub mod geometry;
+pub mod hud;
 pub mod layout_state;
 pub mod minimap;
+mod overlays;
+pub mod palette;
 pub mod router;
 pub mod scene;
 pub mod selection;

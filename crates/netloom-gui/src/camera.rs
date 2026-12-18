@@ -6,6 +6,9 @@ use crate::geometry::{WorldPoint, WorldRect};
 pub const MIN_ZOOM_PX_PER_MM: f64 = 1.5;
 /// Maximum allowed zoom in pixels per millimeter.
 pub const MAX_ZOOM_PX_PER_MM: f64 = 64.0;
+/// Maximum zoom used when auto-focusing a single target (Component, Unit, Pin, Net, or Block)
+/// so small targets remain legible with surrounding context.
+pub const MAX_FOCUS_ZOOM_PX_PER_MM: f64 = 16.0;
 /// Default initial zoom in pixels per millimeter.
 pub const DEFAULT_ZOOM_PX_PER_MM: f64 = 6.0;
 
@@ -78,6 +81,28 @@ impl Camera {
         self.zoom = scale_x
             .min(scale_y)
             .clamp(MIN_ZOOM_PX_PER_MM, MAX_ZOOM_PX_PER_MM);
+
+        let center = padded.center();
+        self.pan_x = center.x - (viewport_w * 0.5) / self.zoom;
+        self.pan_y = center.y - (viewport_h * 0.5) / self.zoom;
+    }
+
+    /// Smoothly frames a specific target `rect` (e.g., Component, Unit, Pin, Block, or Net)
+    /// inside a viewport of `(viewport_w, viewport_h)` pixels, capping zoom at
+    /// [`MAX_FOCUS_ZOOM_PX_PER_MM`] so small targets stay legible with surrounding context.
+    pub fn focus_rect(&mut self, rect: WorldRect, viewport_w: f64, viewport_h: f64) {
+        if viewport_w <= 1.0 || viewport_h <= 1.0 {
+            return;
+        }
+        let padded = rect.padded(10.0);
+        let w = padded.width().max(18.0);
+        let h = padded.height().max(18.0);
+
+        let scale_x = (viewport_w * 0.65) / w;
+        let scale_y = (viewport_h * 0.65) / h;
+        self.zoom = scale_x
+            .min(scale_y)
+            .clamp(MIN_ZOOM_PX_PER_MM, MAX_FOCUS_ZOOM_PX_PER_MM);
 
         let center = padded.center();
         self.pan_x = center.x - (viewport_w * 0.5) / self.zoom;
