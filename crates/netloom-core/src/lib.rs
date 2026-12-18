@@ -5,5 +5,6 @@ pub mod error;
 pub mod id;
 pub mod model;
 pub mod persistence;
+pub mod projection;
 pub mod protocol;
 pub mod symbol;

@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use anyhow::Result;
-use netloom_core::protocol::{DescribeResult, Response, ResponseData};
+use netloom_core::protocol::{DescribeResult, QueryResult, QueryValue, Response, ResponseData};
 use serde_json::json;
 
 use crate::cli::{OutputFormat, ResolvedPreset};
@@ -74,6 +74,24 @@ fn format_jsonl(response: &Response) -> Result<String> {
                     )?);
                 }
             }
+            ResponseData::Query(query) => {
+                lines.push(serde_json::to_string(&json!({
+                    "kind": "query",
+                    "columns": query.columns,
+                    "row_count": query.row_count,
+                }))?);
+                let col_keys = deduplicate_column_names(&query.columns);
+                for row in &query.rows {
+                    let mut obj = serde_json::Map::with_capacity(col_keys.len());
+                    for (key, val) in col_keys.iter().zip(row.iter()) {
+                        obj.insert(key.clone(), serde_json::to_value(val)?);
+                    }
+                    lines.push(serde_json::to_string(&json!({
+                        "kind": "row",
+                        "data": obj,
+                    }))?);
+                }
+            }
             ResponseData::SymbolRefresh(report) => {
                 lines.push(serde_json::to_string(&json!({
                     "kind": "symbol_refresh",
@@ -117,6 +135,10 @@ fn format_text(response: &Response, preset: ResolvedPreset) -> String {
         Some(ResponseData::Describe(desc)) => match preset {
             ResolvedPreset::Human => format_describe_human(desc),
             ResolvedPreset::Agent => format_describe_agent(desc),
+        },
+        Some(ResponseData::Query(query)) => match preset {
+            ResolvedPreset::Human => format_query_human(query),
+            ResolvedPreset::Agent => format_query_agent(query),
         },
         Some(ResponseData::SymbolRefresh(report)) => match preset {
             ResolvedPreset::Human => format!(
@@ -315,4 +337,113 @@ fn format_describe_agent(desc: &DescribeResult) -> String {
     }
 
     out.trim_end().to_owned()
+}
+
+fn format_query_human(query: &QueryResult) -> String {
+    if query.columns.is_empty() {
+        return "(0 rows)".to_owned();
+    }
+
+    let formatted_rows: Vec<Vec<String>> = query
+        .rows
+        .iter()
+        .map(|row| row.iter().map(format_cell_human).collect())
+        .collect();
+
+    let mut widths: Vec<usize> = query.columns.iter().map(String::len).collect();
+    for row in &formatted_rows {
+        for (idx, cell) in row.iter().enumerate() {
+            if let Some(w) = widths.get_mut(idx) {
+                *w = (*w).max(cell.len());
+            }
+        }
+    }
+
+    let mut out = String::new();
+    for (idx, col) in query.columns.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(" | ");
+        }
+        let _ = write!(out, "{col:<width$}", width = widths[idx]);
+    }
+    out.push('\n');
+
+    for (idx, width) in widths.iter().enumerate() {
+        if idx > 0 {
+            out.push_str("-+-");
+        }
+        for _ in 0..*width {
+            out.push('-');
+        }
+    }
+    out.push('\n');
+
+    for row in &formatted_rows {
+        for (idx, cell) in row.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(" | ");
+            }
+            let _ = write!(out, "{cell:<width$}", width = widths[idx]);
+        }
+        out.push('\n');
+    }
+
+    let noun = if query.row_count == 1 { "row" } else { "rows" };
+    let _ = write!(out, "({} {noun})", query.row_count);
+    out
+}
+
+fn format_query_agent(query: &QueryResult) -> String {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "rows={} columns=[{}]",
+        query.row_count,
+        query.columns.join(",")
+    );
+    for row in &query.rows {
+        out.push('\n');
+        for (idx, val) in row.iter().enumerate() {
+            if idx > 0 {
+                out.push('\t');
+            }
+            out.push_str(&format_cell_agent(val));
+        }
+    }
+    out
+}
+
+fn format_cell_human(val: &QueryValue) -> String {
+    match val {
+        QueryValue::Null => "NULL".to_owned(),
+        QueryValue::Integer(i) => i.to_string(),
+        QueryValue::Real(f) => f.to_string(),
+        QueryValue::Text(s) => s.clone(),
+        QueryValue::Blob(bytes) => format!("<{} bytes>", bytes.len()),
+    }
+}
+
+fn format_cell_agent(val: &QueryValue) -> String {
+    match val {
+        QueryValue::Null => "null".to_owned(),
+        QueryValue::Integer(i) => i.to_string(),
+        QueryValue::Real(f) => f.to_string(),
+        QueryValue::Text(s) => s.replace('\t', " ").replace('\n', "\\n"),
+        QueryValue::Blob(bytes) => format!("<{}B>", bytes.len()),
+    }
+}
+
+fn deduplicate_column_names(columns: &[String]) -> Vec<String> {
+    let mut counts = std::collections::HashMap::<&str, usize>::new();
+    let mut keys = Vec::with_capacity(columns.len());
+    for col in columns {
+        let count = counts.entry(col.as_str()).or_insert(0);
+        *count += 1;
+        if *count == 1 {
+            keys.push(col.clone());
+        } else {
+            keys.push(format!("{col}_{count}"));
+        }
+    }
+    keys
 }

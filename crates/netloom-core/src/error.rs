@@ -14,6 +14,10 @@ pub enum ErrorCode {
     NotFound,
     /// Duplicate name/refdes or invalid domain operation.
     Validation,
+    /// Attempted a mutating or non-read-only SQL statement against the read projection.
+    ReadOnly,
+    /// SQL query syntax, execution, or projection error.
+    Query,
     /// Filesystem or serialization I/O failure.
     Io,
 }
@@ -40,6 +44,12 @@ pub enum CoreError {
     /// Domain validation error (duplicate refdes, unknown block, empty units, etc.).
     #[error("validation error: {0}")]
     Validation(String),
+    /// Read-only enforcement rejected a mutating or disallowed SQL statement.
+    #[error("read-only query violation: {0}")]
+    ReadOnly(String),
+    /// SQLite query or projection synchronization error.
+    #[error("query error: {0}")]
+    Query(String),
     /// Filesystem I/O error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -55,6 +65,8 @@ impl CoreError {
             Self::Conflict { .. } => ErrorCode::Conflict,
             Self::NotFound { .. } => ErrorCode::NotFound,
             Self::Validation(_) => ErrorCode::Validation,
+            Self::ReadOnly(_) => ErrorCode::ReadOnly,
+            Self::Query(_) => ErrorCode::Query,
             Self::Io(_) | Self::Yaml(_) => ErrorCode::Io,
         }
     }

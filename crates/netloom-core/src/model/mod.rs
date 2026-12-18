@@ -282,6 +282,26 @@ pub enum PinElectricalType {
     NoConnect,
 }
 
+impl PinElectricalType {
+    /// Returns the canonical `snake_case` label for this Pin electrical type.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Output => "output",
+            Self::Bidirectional => "bidirectional",
+            Self::TriState => "tri_state",
+            Self::Passive => "passive",
+            Self::Free => "free",
+            Self::Unspecified => "unspecified",
+            Self::PowerIn => "power_in",
+            Self::PowerOut => "power_out",
+            Self::OpenCollector => "open_collector",
+            Self::OpenEmitter => "open_emitter",
+            Self::NoConnect => "no_connect",
+        }
+    }
+}
+
 /// Connection state of a Pin.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
