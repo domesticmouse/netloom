@@ -124,7 +124,7 @@ jobs:
             --lcov --output-path lcov.info
       - name: Print coverage summary
         run: cargo llvm-cov report --summary-only
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lcov
           path: lcov.info
@@ -154,7 +154,7 @@ jobs:
             --all-features \
             --cargo-arg=--locked \
             --in-diff pr.diff
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: mutants-pr
@@ -180,7 +180,7 @@ jobs:
             -p netloom-core \
             --all-features \
             --cargo-arg=--locked
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: mutants-core
