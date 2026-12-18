@@ -210,3 +210,36 @@ fn load_cached_kicad_lib<'a>(
     // Safe because we just inserted if absent.
     Ok(&cache[path])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_in_local_libs_prefers_matching_file_stem_over_earlier_library() {
+        let lib_a = SymbolLibrary::parse(
+            r#"(kicad_symbol_lib (version 20241209) (generator "test")
+                (symbol "SharedPart"
+                  (property "Value" "FROM_A" (at 0 0 0))
+                  (symbol "SharedPart_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "A") (number "1")))
+                ))"#,
+        )
+        .unwrap();
+        let lib_b = SymbolLibrary::parse(
+            r#"(kicad_symbol_lib (version 20241209) (generator "test")
+                (symbol "SharedPart"
+                  (property "Value" "FROM_B" (at 0 0 0))
+                  (symbol "SharedPart_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "B") (number "1")))
+                ))"#,
+        )
+        .unwrap();
+
+        let local_libs = vec![
+            (Some("LibA".to_owned()), lib_a),
+            (Some("LibB".to_owned()), lib_b),
+        ];
+        let found = lookup_in_local_libs("LibB:SharedPart", &local_libs).unwrap();
+        assert_eq!(found.symbol_id, "LibB:SharedPart");
+        assert_eq!(found.property_value("Value"), Some("FROM_B"));
+    }
+}

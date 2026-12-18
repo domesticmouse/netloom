@@ -503,3 +503,90 @@ fn find_matching_waiver<'a>(
                 || extra_aliases.iter().any(|alias| w.target == *alias))
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Component, Pin, PinElectricalType, PinState, Sourcing, Unit};
+
+    #[test]
+    fn erc_severity_and_rule_parse_cover_all_variants() {
+        assert_eq!(ErcSeverity::Warning.as_str(), "warning");
+        assert_eq!(ErcSeverity::Error.as_str(), "error");
+
+        let all = [
+            ("floating_pin", ErcRule::FloatingPin),
+            ("undriven_power_rail", ErcRule::UndrivenPowerRail),
+            ("pin_electrical_conflict", ErcRule::PinElectricalConflict),
+            ("missing_smd_lcsc", ErcRule::MissingSmdLcsc),
+            ("missing_smd_footprint", ErcRule::MissingSmdFootprint),
+            ("unused_multi_unit", ErcRule::UnusedMultiUnit),
+        ];
+        for (raw, expected) in all {
+            assert_eq!(ErcRule::parse(raw), Some(expected));
+            assert_eq!(expected.as_str(), raw);
+        }
+        assert_eq!(ErcRule::parse("unknown_rule"), None);
+    }
+
+    #[test]
+    fn single_unit_component_without_block_or_nets_does_not_emit_unused_multi_unit() {
+        let mut circuit = Circuit::new("single-unit-erc");
+        circuit.components.push(Component {
+            id: "comp_1".into(),
+            refdes: "R1".into(),
+            symbol_id: "Device:R".into(),
+            value: "10k".into(),
+            footprint: Some("Resistor_SMD:R_0603".into()),
+            sourcing: Sourcing::default(),
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            units: vec![Unit {
+                id: "unit_1".into(),
+                unit_number: 1,
+                name: None,
+                block: None,
+                pins: vec![Pin {
+                    number: "1".into(),
+                    name: "~".into(),
+                    electrical_type: PinElectricalType::Passive,
+                    state: PinState::NoConnect,
+                }],
+            }],
+        });
+
+        let report = run_erc(&circuit);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .all(|d| d.rule != ErcRule::UnusedMultiUnit),
+            "single-unit component must not emit UnusedMultiUnit: {:?}",
+            report.diagnostics
+        );
+    }
+
+    #[test]
+    fn find_matching_waiver_requires_rule_and_exact_target_or_alias() {
+        let waiver = ErcWaiver {
+            id: "w1".into(),
+            rule: "floating_pin".into(),
+            target: "U1.2".into(),
+            rationale: "unused".into(),
+            author: Some("test".into()),
+        };
+        let waivers = [waiver];
+
+        // Exact canonical target match
+        assert!(find_matching_waiver(&waivers, ErcRule::FloatingPin, "U1.2", &[]).is_some());
+        // Exact alias match
+        assert!(
+            find_matching_waiver(&waivers, ErcRule::FloatingPin, "comp_1.2", &["U1.2"]).is_some()
+        );
+        // Same rule, neither canonical target nor alias matches
+        assert!(
+            find_matching_waiver(&waivers, ErcRule::FloatingPin, "U1.3", &["comp_1.3"]).is_none()
+        );
+        // Different rule, same target must not match
+        assert!(find_matching_waiver(&waivers, ErcRule::UndrivenPowerRail, "U1.2", &[]).is_none());
+    }
+}

@@ -289,3 +289,52 @@ impl<'a> Parser<'a> {
         SExpr::Atom(self.src[start..self.pos].to_owned())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_kicad_string_formats_single_line_multiline_and_nested_indentation() {
+        // Single-line list with multiple items
+        let single = SExpr::parse("(at 1 2 0)").unwrap();
+        assert_eq!(single.to_kicad_string(), "(at 1 2 0)\n");
+
+        // Multiline keyword with scalar args only (no trailing newline before ')')
+        let empty_sym = SExpr::parse("(symbol \"Empty\")").unwrap();
+        assert_eq!(empty_sym.to_kicad_string(), "(symbol \"Empty\")\n");
+
+        // Multiline list with scalar args AND nested child lists (checks depth + 1 indentation)
+        let nested = SExpr::parse("(symbol \"A\" (pin \"1\" (at 0 0)))").unwrap();
+        assert_eq!(
+            nested.to_kicad_string(),
+            "(symbol \"A\"\n\t(pin \"1\"\n\t\t(at 0 0)\n\t)\n)\n"
+        );
+
+        // Non-keyword outer list that is multiline solely because of nested grandchildren
+        let custom_nested = SExpr::parse("(outer (mid (leaf 1)))").unwrap();
+        assert_eq!(
+            custom_nested.to_kicad_string(),
+            "(outer\n\t(mid (leaf 1))\n)\n"
+        );
+    }
+
+    #[test]
+    fn fmt_f64_normalizes_zero_negative_zero_and_trailing_zeros() {
+        assert_eq!(fmt_f64(0.0), "0");
+        assert_eq!(fmt_f64(-0.0), "0");
+        assert_eq!(fmt_f64(-1e-9), "0");
+        assert_eq!(fmt_f64(2.54), "2.54");
+        assert_eq!(fmt_f64(-3.0), "-3");
+    }
+
+    #[test]
+    fn parse_skips_semicolon_and_hash_comments_and_unescapes_quoted_strings() {
+        let parsed =
+            SExpr::parse("; semi comment\n# hash comment\n(\"a\\nb\\t\\\\\\\"c\")").unwrap();
+        assert_eq!(
+            parsed,
+            SExpr::List(vec![SExpr::Quoted("a\nb\t\\\"c".into())])
+        );
+    }
+}

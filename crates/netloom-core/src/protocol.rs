@@ -730,3 +730,33 @@ impl Response {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_defaults_conflict_payload_and_parts_library_class_as_str() {
+        let action: ReviewPinAction =
+            serde_json::from_str(r#"{"action":"resolve","id":"rpn_1"}"#).unwrap();
+        match action {
+            ReviewPinAction::Resolve { resolved, .. } => assert!(resolved),
+            other => panic!("expected Resolve, got {other:?}"),
+        }
+
+        let payload = ErrorPayload::from(&CoreError::Conflict {
+            expected: 1,
+            actual: 2,
+        });
+        assert_eq!(payload.code, ErrorCode::Conflict);
+        assert_eq!(payload.expected_revision, Some(1));
+        assert_eq!(payload.actual_revision, Some(2));
+
+        assert_eq!(PartsLibraryClass::Basic.as_str(), "basic");
+        assert_eq!(
+            PartsLibraryClass::PreferredExtended.as_str(),
+            "preferred_extended"
+        );
+        assert_eq!(PartsLibraryClass::Extended.as_str(), "extended");
+    }
+}

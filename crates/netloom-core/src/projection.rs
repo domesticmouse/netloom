@@ -485,3 +485,17 @@ fn convert_value(raw: ValueRef<'_>) -> QueryValue {
 fn sqlite_err(err: rusqlite::Error) -> CoreError {
     CoreError::Query(err.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skip_leading_ws_and_comments_strips_line_and_block_comments_precisely() {
+        assert_eq!(skip_leading_ws_and_comments("  -- c\nSELECT 1"), "SELECT 1");
+        assert_eq!(
+            skip_leading_ws_and_comments("  /* ab */SELECT 1"),
+            "SELECT 1"
+        );
+    }
+}

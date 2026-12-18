@@ -238,3 +238,130 @@ fn build_custom_properties(spec: &CustomSymbolSpec) -> BTreeMap<String, SymbolPr
     }
     properties
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::PinElectricalType;
+
+    fn pin(number: &str, name: &str) -> PinSpec {
+        PinSpec {
+            number: number.into(),
+            name: name.into(),
+            electrical_type: PinElectricalType::Passive,
+        }
+    }
+
+    #[test]
+    fn custom_symbol_spec_defaults_reference_prefix_to_u() {
+        let json = r#"{
+            "symbol_id": "Custom:TestIC",
+            "units": [{ "unit_number": 1, "pins": [] }]
+        }"#;
+        let spec: CustomSymbolSpec = serde_json::from_str(json).unwrap();
+        assert_eq!(spec.reference_prefix, "U");
+    }
+
+    #[test]
+    fn materialize_custom_symbol_places_five_pins_body_and_properties_deterministically() {
+        let spec = CustomSymbolSpec {
+            symbol_id: "Custom:FivePin".into(),
+            reference_prefix: "U".into(),
+            value: None,
+            footprint: Some("Package_SO:SOIC-8".into()),
+            datasheet: Some("https://example.invalid/ds.pdf".into()),
+            description: Some("Five-pin test symbol".into()),
+            units: vec![CustomUnitSpec {
+                unit_number: 1,
+                pins: vec![
+                    pin("1", "IN1"),
+                    pin("2", "IN2"),
+                    pin("3", "IN3"),
+                    pin("4", "OUT1"),
+                    pin("5", "OUT2"),
+                ],
+            }],
+        };
+
+        let def = materialize_custom_symbol(&spec).unwrap();
+        let unit = def.units.get(&1).unwrap();
+
+        // Body: max_side = 3 -> body_half_h = (3 * 2.54 / 2.0) + 1.27 = 5.08
+        assert_eq!(unit.graphics.len(), 1);
+        match &unit.graphics[0] {
+            SymbolGraphic::Rectangle { start, end, .. } => {
+                assert!((start.x - (-5.08)).abs() < 1e-9, "start.x={}", start.x);
+                assert!((start.y - 5.08).abs() < 1e-9, "start.y={}", start.y);
+                assert!((end.x - 5.08).abs() < 1e-9, "end.x={}", end.x);
+                assert!((end.y - (-5.08)).abs() < 1e-9, "end.y={}", end.y);
+            }
+            other => panic!("expected rectangle body, got {other:?}"),
+        }
+
+        // Left side: 3 pins at x = -5.08 - 2.54 = -7.62, y = 2.54, 0.0, -2.54, angle = 0.0
+        // Right side: 2 pins at x = +5.08 + 2.54 = 7.62, y = 1.27, -1.27, angle = 180.0
+        let expected = [
+            ("1", -7.62_f64, 2.54_f64, 0.0_f64),
+            ("2", -7.62, 0.0, 0.0),
+            ("3", -7.62, -2.54, 0.0),
+            ("4", 7.62, 1.27, 180.0),
+            ("5", 7.62, -1.27, 180.0),
+        ];
+        assert_eq!(unit.pins.len(), expected.len());
+        for (actual, (num, ex, ey, eang)) in unit.pins.iter().zip(expected) {
+            assert_eq!(actual.number, num);
+            assert!(
+                (actual.at.x - ex).abs() < 1e-9,
+                "pin {num} x={}",
+                actual.at.x
+            );
+            assert!(
+                (actual.at.y - ey).abs() < 1e-9,
+                "pin {num} y={}",
+                actual.at.y
+            );
+            assert!(
+                (actual.angle - eang).abs() < 1e-9,
+                "pin {num} angle={}",
+                actual.angle
+            );
+        }
+
+        // Properties: Reference at (0, 5.08), Value at (0, -5.08)
+        let ref_prop = def.properties.get("Reference").unwrap();
+        assert_eq!(ref_prop.value, "U");
+        assert!((ref_prop.at.y - 5.08).abs() < 1e-9);
+        let val_prop = def.properties.get("Value").unwrap();
+        assert_eq!(val_prop.value, "FivePin");
+        assert!((val_prop.at.y - (-5.08)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn materialize_custom_symbol_three_right_pins_checks_right_side_stride() {
+        let spec = CustomSymbolSpec {
+            symbol_id: "Custom:SixPin".into(),
+            reference_prefix: "U".into(),
+            value: Some("Six".into()),
+            footprint: None,
+            datasheet: None,
+            description: None,
+            units: vec![CustomUnitSpec {
+                unit_number: 1,
+                pins: (1..=6)
+                    .map(|i| pin(&i.to_string(), &format!("P{i}")))
+                    .collect(),
+            }],
+        };
+
+        let def = materialize_custom_symbol(&spec).unwrap();
+        let unit = def.units.get(&1).unwrap();
+        // Right pins 4, 5, 6 at y = 2.54, 0.0, -2.54
+        let right_ys: Vec<f64> = unit.pins[3..].iter().map(|p| p.at.y).collect();
+        for (actual, expected) in right_ys.iter().zip([2.54, 0.0, -2.54]) {
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "actual={actual} expected={expected}"
+            );
+        }
+    }
+}
