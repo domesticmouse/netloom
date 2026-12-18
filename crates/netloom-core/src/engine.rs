@@ -2,6 +2,7 @@
 //! optimistic concurrency (`expected_revision`), and progressive-discovery `describe`.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use crate::error::CoreError;
 use crate::model::{
@@ -12,20 +13,36 @@ use crate::protocol::{
     ExecutionMode, NetSummary, Request, Response, ResponseData, ResponseMeta, UnitSpec,
     UnitSummary,
 };
+use crate::symbol::{SymbolLibrary, SymbolRefreshOptions, refresh_lockfile};
 
-/// Executes a `Request` against a `Circuit` in memory, returning a uniform `Response`.
+/// Executes a `Request` against a `Circuit` in memory (with an empty symbol lockfile),
+/// returning a uniform `Response`.
+pub fn execute(circuit: &mut Circuit, request: Request, mode: ExecutionMode) -> Response {
+    let mut empty_symbols = SymbolLibrary::new();
+    execute_with_symbols(circuit, &mut empty_symbols, request, mode)
+}
+
+/// Executes a `Request` against a `Circuit` and its flattened `SymbolLibrary` lockfile in memory,
+/// returning a uniform `Response`.
 ///
 /// - For `Request::Batch`: validates `expected_revision`, executes all operations atomically on a
-///   working copy, increments `circuit.revision` on success, or rolls back completely on error.
+///   working copy (eagerly populating Units and Pins from `symbols` when a Component's `symbol_id`
+///   is locked), increments `circuit.revision` on success, or rolls back completely on error.
 ///   In `ExecutionMode::Ipc`, marks `meta.dirty = true` on mutation; in `ExecutionMode::Headless`,
 ///   `meta.dirty = false` because callers persist immediately.
 /// - For `Request::Describe`: reads the Circuit without mutating it.
-pub fn execute(circuit: &mut Circuit, request: Request, mode: ExecutionMode) -> Response {
+/// - For `Request::SymbolRefresh`: resolves and flattens Symbol Definitions into `symbols`.
+pub fn execute_with_symbols(
+    circuit: &mut Circuit,
+    symbols: &mut SymbolLibrary,
+    request: Request,
+    mode: ExecutionMode,
+) -> Response {
     match request {
         Request::Batch {
             expected_revision,
             ops,
-        } => execute_batch(circuit, expected_revision, &ops, mode),
+        } => execute_batch(circuit, symbols, expected_revision, &ops, mode),
         Request::Describe { search } => {
             let result = build_describe(circuit, search.as_deref());
             let meta = ResponseMeta {
@@ -35,11 +52,44 @@ pub fn execute(circuit: &mut Circuit, request: Request, mode: ExecutionMode) -> 
             };
             Response::success(meta, ResponseData::Describe(result))
         }
+        Request::SymbolRefresh {
+            kicad_lib_dirs,
+            local_sym_files,
+            custom_symbols,
+            requested_symbols,
+        } => {
+            let options = SymbolRefreshOptions {
+                kicad_lib_dirs: kicad_lib_dirs.into_iter().map(PathBuf::from).collect(),
+                local_sym_files: local_sym_files.into_iter().map(PathBuf::from).collect(),
+                custom_symbols,
+                requested_symbols,
+            };
+            match refresh_lockfile(symbols, circuit, &options) {
+                Ok((new_lib, report)) => {
+                    *symbols = new_lib;
+                    let meta = ResponseMeta {
+                        mode,
+                        revision: circuit.revision,
+                        dirty: false,
+                    };
+                    Response::success(meta, ResponseData::SymbolRefresh(report))
+                }
+                Err(err) => Response::failure(
+                    ResponseMeta {
+                        mode,
+                        revision: circuit.revision,
+                        dirty: false,
+                    },
+                    &err,
+                ),
+            }
+        }
     }
 }
 
 fn execute_batch(
     circuit: &mut Circuit,
+    symbols: &SymbolLibrary,
     expected_revision: Option<u64>,
     ops: &[BatchOp],
     mode: ExecutionMode,
@@ -63,7 +113,7 @@ fn execute_batch(
 
     let mut working = circuit.clone();
     for op in ops {
-        if let Err(err) = apply_op(&mut working, op) {
+        if let Err(err) = apply_op(&mut working, symbols, op) {
             return Response::failure(
                 ResponseMeta {
                     mode,
@@ -92,7 +142,7 @@ fn execute_batch(
     )
 }
 
-fn apply_op(circuit: &mut Circuit, op: &BatchOp) -> Result<(), CoreError> {
+fn apply_op(circuit: &mut Circuit, symbols: &SymbolLibrary, op: &BatchOp) -> Result<(), CoreError> {
     match op {
         BatchOp::AddBlock {
             name,
@@ -115,6 +165,7 @@ fn apply_op(circuit: &mut Circuit, op: &BatchOp) -> Result<(), CoreError> {
             units,
         } => apply_add_component(
             circuit,
+            symbols,
             refdes,
             symbol_id,
             value,
@@ -228,6 +279,7 @@ fn apply_remove_block(circuit: &mut Circuit, block: &str) -> Result<(), CoreErro
 #[allow(clippy::too_many_arguments)]
 fn apply_add_component(
     circuit: &mut Circuit,
+    symbols: &SymbolLibrary,
     refdes: &str,
     symbol_id: &str,
     value: &str,
@@ -246,12 +298,72 @@ fn apply_add_component(
             "duplicate component refdes: {refdes}"
         )));
     }
-    if units.is_empty() {
-        return Err(CoreError::Validation(format!(
-            "component '{refdes}' must instantiate at least one unit"
-        )));
+
+    let built_units = if let Some(sym_def) = symbols.get(symbol_id) {
+        instantiate_units_from_lockfile(circuit, refdes, sym_def, units)?
+    } else if units.is_empty() {
+        return Err(CoreError::NotFound {
+            kind: "symbol",
+            target: symbol_id.to_owned(),
+        });
+    } else {
+        instantiate_units_from_specs(circuit, refdes, units)?
+    };
+
+    circuit.components.push(Component::new(
+        refdes,
+        symbol_id,
+        value,
+        footprint,
+        assembly_bucket,
+        sourcing.clone(),
+        built_units,
+    ));
+    Ok(())
+}
+
+fn instantiate_units_from_lockfile(
+    circuit: &Circuit,
+    refdes: &str,
+    sym_def: &crate::symbol::SymbolDefinition,
+    overrides: &[UnitSpec],
+) -> Result<Vec<Unit>, CoreError> {
+    let mut built_units = sym_def.instantiate_units();
+    let mut seen_override_units = HashSet::new();
+
+    for spec in overrides {
+        if !seen_override_units.insert(spec.unit_number) {
+            return Err(CoreError::Validation(format!(
+                "duplicate unit number {} on component '{refdes}'",
+                spec.unit_number
+            )));
+        }
+        let Some(target) = built_units
+            .iter_mut()
+            .find(|u| u.unit_number == spec.unit_number)
+        else {
+            return Err(CoreError::Validation(format!(
+                "unit {} does not exist on locked symbol '{}' for component '{refdes}'",
+                spec.unit_number, sym_def.symbol_id
+            )));
+        };
+        if let Some(block) = &spec.block {
+            let b_idx = resolve_block_index(circuit, block)?;
+            target.block = Some(circuit.blocks[b_idx].name.clone());
+        }
+        if let Some(name) = &spec.name {
+            target.name = Some(name.clone());
+        }
     }
 
+    Ok(built_units)
+}
+
+fn instantiate_units_from_specs(
+    circuit: &Circuit,
+    refdes: &str,
+    units: &[UnitSpec],
+) -> Result<Vec<Unit>, CoreError> {
     let mut seen_unit_numbers = HashSet::new();
     let mut seen_pin_numbers = HashSet::new();
     let mut built_units = Vec::with_capacity(units.len());
@@ -292,16 +404,7 @@ fn apply_add_component(
         ));
     }
 
-    circuit.components.push(Component::new(
-        refdes,
-        symbol_id,
-        value,
-        footprint,
-        assembly_bucket,
-        sourcing.clone(),
-        built_units,
-    ));
-    Ok(())
+    Ok(built_units)
 }
 
 fn apply_update_component(

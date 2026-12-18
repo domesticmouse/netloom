@@ -74,6 +74,12 @@ fn format_jsonl(response: &Response) -> Result<String> {
                     )?);
                 }
             }
+            ResponseData::SymbolRefresh(report) => {
+                lines.push(serde_json::to_string(&json!({
+                    "kind": "symbol_refresh",
+                    "data": report,
+                }))?);
+            }
         }
     }
 
@@ -111,6 +117,22 @@ fn format_text(response: &Response, preset: ResolvedPreset) -> String {
         Some(ResponseData::Describe(desc)) => match preset {
             ResolvedPreset::Human => format_describe_human(desc),
             ResolvedPreset::Agent => format_describe_agent(desc),
+        },
+        Some(ResponseData::SymbolRefresh(report)) => match preset {
+            ResolvedPreset::Human => format!(
+                "Refreshed symbol lockfile: {} total locked ({} refreshed, {} custom materialized, {} preserved).",
+                report.total_locked,
+                report.refreshed.len(),
+                report.materialized_custom.len(),
+                report.preserved.len()
+            ),
+            ResolvedPreset::Agent => format!(
+                "ok total_locked={} refreshed={} custom={} preserved={}",
+                report.total_locked,
+                report.refreshed.len(),
+                report.materialized_custom.len(),
+                report.preserved.len()
+            ),
         },
         None => "ok".to_owned(),
     }

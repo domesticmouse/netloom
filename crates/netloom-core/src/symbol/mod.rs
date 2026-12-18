@@ -1,0 +1,1470 @@
+//! KiCad 10 `.kicad_sym` symbol library parser, `extends` inheritance flattener,
+//! and deterministic `<board>.symbols.kicad_sym` lockfile serialization (ADR-0003).
+
+pub mod custom;
+pub mod resolver;
+pub mod sexpr;
+
+pub use custom::{CustomSymbolSpec, CustomUnitSpec, materialize_custom_symbol};
+pub use resolver::{SymbolRefreshOptions, SymbolRefreshReport, refresh_lockfile};
+
+use std::collections::{BTreeMap, HashSet};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::error::CoreError;
+use crate::model::{Pin, PinElectricalType, Unit};
+use crate::symbol::sexpr::{SExpr, fmt_f64};
+
+/// Default KiCad 10 symbol library format version written to `<board>.symbols.kicad_sym`.
+pub const KICAD_SYM_VERSION: u32 = 2024_1209;
+
+const STANDARD_SYMBOL_PROPS: &[&str] = &[
+    "Reference",
+    "Value",
+    "Footprint",
+    "Datasheet",
+    "Description",
+];
+
+/// 2D point in KiCad millimeter coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Point {
+    /// Horizontal coordinate in mm.
+    pub x: f64,
+    /// Vertical coordinate in mm.
+    pub y: f64,
+}
+
+/// KiCad stroke styling for symbol body graphics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Stroke {
+    /// Line width in mm (`0` means KiCad default line width).
+    pub width: f64,
+    /// Stroke style token (e.g., `"default"`, `"solid"`, `"dash"`, `"dot"`).
+    pub stroke_type: String,
+}
+
+impl Default for Stroke {
+    fn default() -> Self {
+        Self {
+            width: 0.254,
+            stroke_type: "default".to_owned(),
+        }
+    }
+}
+
+/// KiCad fill style for closed symbol shapes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FillType {
+    /// Unfilled shape.
+    #[default]
+    None,
+    /// Filled with symbol outline color.
+    Outline,
+    /// Filled with symbol body background color.
+    Background,
+}
+
+impl FillType {
+    fn parse(token: &str) -> Self {
+        match token {
+            "outline" => Self::Outline,
+            "background" => Self::Background,
+            _ => Self::None,
+        }
+    }
+
+    const fn as_kicad_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Outline => "outline",
+            Self::Background => "background",
+        }
+    }
+}
+
+/// Vector graphic primitive inside a KiCad Symbol Definition.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SymbolGraphic {
+    /// Open or closed polyline through `points`.
+    Polyline {
+        /// Ordered vertex coordinates.
+        points: Vec<Point>,
+        /// Stroke width and style.
+        stroke: Stroke,
+        /// Interior fill mode.
+        fill: FillType,
+    },
+    /// Axis-aligned rectangle from `start` to `end`.
+    Rectangle {
+        /// First corner coordinate.
+        start: Point,
+        /// Opposite corner coordinate.
+        end: Point,
+        /// Stroke width and style.
+        stroke: Stroke,
+        /// Interior fill mode.
+        fill: FillType,
+    },
+    /// Circle defined by `center` and `radius`.
+    Circle {
+        /// Center coordinate.
+        center: Point,
+        /// Radius in mm.
+        radius: f64,
+        /// Stroke width and style.
+        stroke: Stroke,
+        /// Interior fill mode.
+        fill: FillType,
+    },
+    /// Three-point circular arc (`start`, `mid`, `end`).
+    Arc {
+        /// Start point on the arc.
+        start: Point,
+        /// Midpoint on the arc.
+        mid: Point,
+        /// End point on the arc.
+        end: Point,
+        /// Stroke width and style.
+        stroke: Stroke,
+        /// Interior fill mode.
+        fill: FillType,
+    },
+    /// Cubic/poly Bezier curve defined by control points.
+    Bezier {
+        /// Control points.
+        points: Vec<Point>,
+        /// Stroke width and style.
+        stroke: Stroke,
+        /// Interior fill mode.
+        fill: FillType,
+    },
+    /// Static text label inside a symbol body.
+    Text {
+        /// Text content.
+        text: String,
+        /// Position `(x, y)` in mm.
+        at: Point,
+        /// Rotation angle in degrees.
+        angle: f64,
+        /// Font size `(width, height)` in mm.
+        font_size: (f64, f64),
+    },
+}
+
+/// KiCad pin graphic style (line, inverted bubble, clock wedge, etc.).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PinGraphicStyle(pub String);
+
+impl Default for PinGraphicStyle {
+    fn default() -> Self {
+        Self("line".to_owned())
+    }
+}
+
+/// A single Pin definition inside a `SymbolUnit`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SymbolPin {
+    /// Pin number (e.g., `"1"`, `"3"`, `"A1"`).
+    pub number: String,
+    /// Pin name (e.g., `"+"`, `"-"`, `"V+"`, `"~"`, `""`).
+    pub name: String,
+    /// Electrical type used by ERC.
+    pub electrical_type: PinElectricalType,
+    /// Graphic pin style (e.g., `"line"`, `"inverted"`, `"clock"`).
+    pub graphic_style: PinGraphicStyle,
+    /// Pin connection point position `(x, y)` in mm.
+    pub at: Point,
+    /// Pin orientation angle in degrees (`0`, `90`, `180`, `270`).
+    pub angle: f64,
+    /// Pin stem length in mm.
+    pub length: f64,
+    /// Whether this pin is hidden in schematic rendering.
+    pub hide: bool,
+}
+
+/// A KiCad symbol property (e.g., `Reference`, `Value`, `Footprint`, `Datasheet`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SymbolProperty {
+    /// Property key (e.g., `"Reference"`, `"Value"`).
+    pub name: String,
+    /// Property value.
+    pub value: String,
+    /// Placement coordinate `(x, y)` in mm.
+    pub at: Point,
+    /// Rotation angle in degrees.
+    pub angle: f64,
+    /// Whether this property is hidden.
+    pub hide: bool,
+}
+
+/// Geometry and Pins for one numbered Unit (1..=N) of a `SymbolDefinition`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SymbolUnit {
+    /// 1-based unit number matching KiCad's `<symbol>_<unit>_<style>` convention.
+    pub unit_number: u32,
+    /// Body style index (`1` for standard representation).
+    pub body_style: u32,
+    /// Unit-specific vector graphics.
+    pub graphics: Vec<SymbolGraphic>,
+    /// Pins belonging to this Unit.
+    pub pins: Vec<SymbolPin>,
+}
+
+/// Immutable, flattened KiCad 10 Symbol Definition stored in `<board>.symbols.kicad_sym`.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SymbolDefinition {
+    /// Canonical KiCad library ID (e.g., `"Amplifier_Operational:TL074"`).
+    pub symbol_id: String,
+    /// Whether this symbol is a KiCad power symbol (`(power)`).
+    pub is_power: bool,
+    /// Whether instances appear in BOM by default (`(in_bom yes)`).
+    pub in_bom: bool,
+    /// Whether instances appear on PCB by default (`(on_board yes)`).
+    pub on_board: bool,
+    /// Optional pin name offset in mm (`(pin_names (offset ...))`).
+    pub pin_names_offset: Option<f64>,
+    /// Whether pin names are hidden (`(pin_names hide)` / `(pin_names (hide yes))`).
+    pub pin_names_hide: bool,
+    /// Whether pin numbers are hidden (`(pin_numbers hide)` / `(pin_numbers (hide yes))`).
+    pub pin_numbers_hide: bool,
+    /// Flattened symbol properties keyed deterministically by property name.
+    pub properties: BTreeMap<String, SymbolProperty>,
+    /// Shared unit-0 graphics painted on every Unit of this Symbol Definition.
+    pub shared_graphics: Vec<SymbolGraphic>,
+    /// Numbered Units (`1..=N`) in deterministic order.
+    pub units: BTreeMap<u32, SymbolUnit>,
+}
+
+impl SymbolDefinition {
+    /// Returns the value of a named property (e.g., `"Reference"`, `"Value"`, `"Datasheet"`).
+    pub fn property_value(&self, name: &str) -> Option<&str> {
+        self.properties.get(name).map(|p| p.value.as_str())
+    }
+
+    /// Eagerly instantiates all domain `Unit`s and `Pin`s for a Component referencing this
+    /// Symbol Definition.
+    pub fn instantiate_units(&self) -> Vec<Unit> {
+        let multi_unit = self.units.len() > 1;
+        self.units
+            .values()
+            .map(|su| {
+                let label = if multi_unit {
+                    unit_number_to_label(su.unit_number)
+                } else {
+                    None
+                };
+                let pins = su
+                    .pins
+                    .iter()
+                    .map(|sp| Pin::new(sp.number.clone(), sp.name.clone(), sp.electrical_type))
+                    .collect();
+                Unit::new(su.unit_number, label.as_deref(), None, pins)
+            })
+            .collect()
+    }
+
+    /// Serializes this flattened Symbol Definition to a KiCad 10 `(symbol ...)` S-expression
+    /// with zero `(extends ...)` directives.
+    pub fn to_sexpr(&self) -> SExpr {
+        let mut items = vec![
+            SExpr::Atom("symbol".into()),
+            SExpr::Quoted(self.symbol_id.clone()),
+        ];
+
+        if self.is_power {
+            items.push(SExpr::List(vec![SExpr::Atom("power".into())]));
+        }
+        if self.pin_numbers_hide {
+            items.push(SExpr::List(vec![
+                SExpr::Atom("pin_numbers".into()),
+                SExpr::List(vec![SExpr::Atom("hide".into()), SExpr::Atom("yes".into())]),
+            ]));
+        }
+        if self.pin_names_offset.is_some() || self.pin_names_hide {
+            let mut pn = vec![SExpr::Atom("pin_names".into())];
+            if let Some(offset) = self.pin_names_offset {
+                pn.push(SExpr::List(vec![
+                    SExpr::Atom("offset".into()),
+                    SExpr::Atom(fmt_f64(offset)),
+                ]));
+            }
+            if self.pin_names_hide {
+                pn.push(SExpr::List(vec![
+                    SExpr::Atom("hide".into()),
+                    SExpr::Atom("yes".into()),
+                ]));
+            }
+            items.push(SExpr::List(pn));
+        }
+
+        items.push(SExpr::List(vec![
+            SExpr::Atom("exclude_from_sim".into()),
+            SExpr::Atom("no".into()),
+        ]));
+        items.push(SExpr::List(vec![
+            SExpr::Atom("in_bom".into()),
+            SExpr::Atom(if self.in_bom { "yes" } else { "no" }.into()),
+        ]));
+        items.push(SExpr::List(vec![
+            SExpr::Atom("on_board".into()),
+            SExpr::Atom(if self.on_board { "yes" } else { "no" }.into()),
+        ]));
+
+        // Emit standard properties first in canonical order, then remaining properties alphabetically.
+        for &key in STANDARD_SYMBOL_PROPS {
+            if let Some(prop) = self.properties.get(key) {
+                items.push(property_to_sexpr(prop));
+            }
+        }
+        for (key, prop) in &self.properties {
+            if !STANDARD_SYMBOL_PROPS.contains(&key.as_str()) {
+                items.push(property_to_sexpr(prop));
+            }
+        }
+
+        // Shared unit 0 graphics, if any.
+        if !self.shared_graphics.is_empty() {
+            let mut sub = vec![
+                SExpr::Atom("symbol".into()),
+                SExpr::Quoted(format!("{}_0_1", self.symbol_id)),
+            ];
+            for g in &self.shared_graphics {
+                sub.push(graphic_to_sexpr(g));
+            }
+            items.push(SExpr::List(sub));
+        }
+
+        // Unit-specific sub-symbols 1..=N.
+        for unit in self.units.values() {
+            let mut sub = vec![
+                SExpr::Atom("symbol".into()),
+                SExpr::Quoted(format!(
+                    "{}_{}_{}",
+                    self.symbol_id, unit.unit_number, unit.body_style
+                )),
+            ];
+            for g in &unit.graphics {
+                sub.push(graphic_to_sexpr(g));
+            }
+            for p in &unit.pins {
+                sub.push(pin_to_sexpr(p));
+            }
+            items.push(SExpr::List(sub));
+        }
+
+        items.push(SExpr::List(vec![
+            SExpr::Atom("embedded_fonts".into()),
+            SExpr::Atom("no".into()),
+        ]));
+
+        SExpr::List(items)
+    }
+}
+
+/// Collection of flattened KiCad 10 Symbol Definitions (in-memory representation of a
+/// `.kicad_sym` library or `<board>.symbols.kicad_sym` lockfile).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SymbolLibrary {
+    /// KiCad symbol library format version.
+    pub version: u32,
+    /// Generator string written in header.
+    pub generator: String,
+    /// Flattened Symbol Definitions sorted deterministically by `symbol_id`.
+    pub symbols: BTreeMap<String, SymbolDefinition>,
+}
+
+impl Default for SymbolLibrary {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SymbolLibrary {
+    /// Creates an empty `SymbolLibrary` with KiCad 10 defaults.
+    pub fn new() -> Self {
+        Self {
+            version: KICAD_SYM_VERSION,
+            generator: "netloom".to_owned(),
+            symbols: BTreeMap::new(),
+        }
+    }
+
+    /// Parses a KiCad 10 `.kicad_sym` file and flattens all `(extends ...)` inheritance chains.
+    pub fn parse(input: &str) -> Result<Self, CoreError> {
+        parse_library_internal(input, None)
+    }
+
+    /// Parses a KiCad 10 `.kicad_sym` file, flattens all `(extends ...)` chains, and qualifies
+    /// bare symbol names as `"{lib_name}:{name}"`.
+    pub fn parse_with_lib_prefix(input: &str, lib_name: &str) -> Result<Self, CoreError> {
+        parse_library_internal(input, Some(lib_name))
+    }
+
+    /// Looks up a flattened Symbol Definition by its canonical `symbol_id`.
+    pub fn get(&self, symbol_id: &str) -> Option<&SymbolDefinition> {
+        self.symbols.get(symbol_id)
+    }
+
+    /// Inserts or replaces a flattened Symbol Definition.
+    pub fn insert(&mut self, def: SymbolDefinition) {
+        self.symbols.insert(def.symbol_id.clone(), def);
+    }
+
+    /// Serializes this library deterministically into a flattened KiCad 10 `.kicad_sym` file.
+    pub fn to_kicad_sym(&self) -> String {
+        let mut root = vec![
+            SExpr::Atom("kicad_symbol_lib".into()),
+            SExpr::List(vec![
+                SExpr::Atom("version".into()),
+                SExpr::Atom(self.version.to_string()),
+            ]),
+            SExpr::List(vec![
+                SExpr::Atom("generator".into()),
+                SExpr::Quoted(self.generator.clone()),
+            ]),
+            SExpr::List(vec![
+                SExpr::Atom("generator_version".into()),
+                SExpr::Quoted("0.1".into()),
+            ]),
+        ];
+
+        for def in self.symbols.values() {
+            root.push(def.to_sexpr());
+        }
+
+        SExpr::List(root).to_kicad_string()
+    }
+}
+
+/// Converts a 1-based KiCad unit number into its conventional alphabetic label (`1 -> "A"`).
+pub fn unit_number_to_label(unit_number: u32) -> Option<String> {
+    if (1..=26).contains(&unit_number) {
+        let ch = char::from(b'A' + u8::try_from(unit_number - 1).ok()?);
+        Some(ch.to_string())
+    } else {
+        Some(unit_number.to_string())
+    }
+}
+
+/// Raw unflattened symbol parsed from a `.kicad_sym` file before `extends` resolution.
+#[derive(Debug, Clone)]
+struct RawSymbol {
+    name: String,
+    extends: Option<String>,
+    is_power: bool,
+    in_bom: Option<bool>,
+    on_board: Option<bool>,
+    pin_names_offset: Option<f64>,
+    pin_names_hide: bool,
+    pin_numbers_hide: bool,
+    properties: BTreeMap<String, SymbolProperty>,
+    shared_graphics: Vec<SymbolGraphic>,
+    shared_pins: Vec<SymbolPin>,
+    units: BTreeMap<u32, SymbolUnit>,
+}
+
+fn parse_library_internal(
+    input: &str,
+    lib_prefix: Option<&str>,
+) -> Result<SymbolLibrary, CoreError> {
+    let root = SExpr::parse(input)?;
+    let items = root.as_list().ok_or_else(|| {
+        CoreError::Validation("expected top-level S-expression list in .kicad_sym".into())
+    })?;
+    if items.first().and_then(SExpr::as_str) != Some("kicad_symbol_lib") {
+        return Err(CoreError::Validation(
+            "expected top-level (kicad_symbol_lib ...) form".into(),
+        ));
+    }
+
+    let mut version = KICAD_SYM_VERSION;
+    let mut generator = "netloom".to_owned();
+    let mut raw_symbols: BTreeMap<String, RawSymbol> = BTreeMap::new();
+
+    for child in &items[1..] {
+        match child.tag() {
+            Some("version") => {
+                if let Some(v) = child
+                    .as_list()
+                    .and_then(|l| l.get(1))
+                    .and_then(SExpr::as_str)
+                    .and_then(|s| s.parse::<u32>().ok())
+                {
+                    version = v;
+                }
+            }
+            Some("generator") => {
+                if let Some(g) = child
+                    .as_list()
+                    .and_then(|l| l.get(1))
+                    .and_then(SExpr::as_str)
+                {
+                    g.clone_into(&mut generator);
+                }
+            }
+            Some("symbol") => {
+                let raw = parse_raw_symbol(child)?;
+                raw_symbols.insert(raw.name.clone(), raw);
+            }
+            _ => {}
+        }
+    }
+
+    let mut resolved: BTreeMap<String, SymbolDefinition> = BTreeMap::new();
+    let mut visiting = HashSet::new();
+
+    for name in raw_symbols.keys() {
+        resolve_symbol(name, &raw_symbols, &mut resolved, &mut visiting)?;
+    }
+
+    let mut final_symbols = BTreeMap::new();
+    for (name, mut def) in resolved {
+        let qualified = match lib_prefix {
+            Some(prefix) if !name.contains(':') => format!("{prefix}:{name}"),
+            _ => name,
+        };
+        def.symbol_id.clone_from(&qualified);
+        final_symbols.insert(qualified, def);
+    }
+
+    Ok(SymbolLibrary {
+        version,
+        generator,
+        symbols: final_symbols,
+    })
+}
+
+fn resolve_symbol(
+    name: &str,
+    raw_map: &BTreeMap<String, RawSymbol>,
+    resolved: &mut BTreeMap<String, SymbolDefinition>,
+    visiting: &mut HashSet<String>,
+) -> Result<SymbolDefinition, CoreError> {
+    if let Some(existing) = resolved.get(name) {
+        return Ok(existing.clone());
+    }
+    if !visiting.insert(name.to_owned()) {
+        return Err(CoreError::Validation(format!(
+            "cyclic symbol extends inheritance involving '{name}'"
+        )));
+    }
+
+    let raw = raw_map.get(name).ok_or_else(|| CoreError::NotFound {
+        kind: "symbol",
+        target: name.to_owned(),
+    })?;
+
+    let def = if let Some(parent_name) = &raw.extends {
+        let parent = resolve_symbol(parent_name, raw_map, resolved, visiting)?;
+        let mut merged = parent;
+        merged.symbol_id.clone_from(&raw.name);
+        if raw.is_power {
+            merged.is_power = true;
+        }
+        if let Some(in_bom) = raw.in_bom {
+            merged.in_bom = in_bom;
+        }
+        if let Some(on_board) = raw.on_board {
+            merged.on_board = on_board;
+        }
+        if let Some(offset) = raw.pin_names_offset {
+            merged.pin_names_offset = Some(offset);
+        }
+        if raw.pin_names_hide {
+            merged.pin_names_hide = true;
+        }
+        if raw.pin_numbers_hide {
+            merged.pin_numbers_hide = true;
+        }
+        for (k, v) in &raw.properties {
+            merged.properties.insert(k.clone(), v.clone());
+        }
+        if !raw.shared_graphics.is_empty() {
+            merged.shared_graphics.extend(raw.shared_graphics.clone());
+        }
+        for (unit_num, unit) in &raw.units {
+            merged.units.insert(*unit_num, unit.clone());
+        }
+        merged
+    } else {
+        let mut units = raw.units.clone();
+        // If a single-unit symbol declared pins in unit 0 (e.g., some simple/power symbols),
+        // normalize them into unit 1 so every Component instantiates at least Unit 1.
+        if !raw.shared_pins.is_empty() {
+            if units.is_empty() {
+                units.insert(
+                    1,
+                    SymbolUnit {
+                        unit_number: 1,
+                        body_style: 1,
+                        graphics: Vec::new(),
+                        pins: raw.shared_pins.clone(),
+                    },
+                );
+            } else {
+                for u in units.values_mut() {
+                    u.pins.extend(raw.shared_pins.clone());
+                }
+            }
+        }
+        // Ensure symbols with only shared graphics (no explicit numbered units) still have unit 1.
+        if units.is_empty() {
+            units.insert(
+                1,
+                SymbolUnit {
+                    unit_number: 1,
+                    body_style: 1,
+                    graphics: Vec::new(),
+                    pins: Vec::new(),
+                },
+            );
+        }
+
+        SymbolDefinition {
+            symbol_id: raw.name.clone(),
+            is_power: raw.is_power,
+            in_bom: raw.in_bom.unwrap_or(!raw.is_power),
+            on_board: raw.on_board.unwrap_or(!raw.is_power),
+            pin_names_offset: raw.pin_names_offset,
+            pin_names_hide: raw.pin_names_hide,
+            pin_numbers_hide: raw.pin_numbers_hide,
+            properties: raw.properties.clone(),
+            shared_graphics: raw.shared_graphics.clone(),
+            units,
+        }
+    };
+
+    visiting.remove(name);
+    resolved.insert(name.to_owned(), def.clone());
+    Ok(def)
+}
+
+fn parse_raw_symbol(expr: &SExpr) -> Result<RawSymbol, CoreError> {
+    let items = expr
+        .as_list()
+        .ok_or_else(|| CoreError::Validation("expected list for symbol".into()))?;
+    let name = items
+        .get(1)
+        .and_then(SExpr::as_str)
+        .ok_or_else(|| CoreError::Validation("symbol missing name".into()))?
+        .to_owned();
+
+    let mut raw = RawSymbol {
+        name,
+        extends: None,
+        is_power: false,
+        in_bom: None,
+        on_board: None,
+        pin_names_offset: None,
+        pin_names_hide: false,
+        pin_numbers_hide: false,
+        properties: BTreeMap::new(),
+        shared_graphics: Vec::new(),
+        shared_pins: Vec::new(),
+        units: BTreeMap::new(),
+    };
+
+    for child in &items[2..] {
+        match child.tag() {
+            Some("extends") => {
+                if let Some(parent) = child
+                    .as_list()
+                    .and_then(|l| l.get(1))
+                    .and_then(SExpr::as_str)
+                {
+                    raw.extends = Some(parent.to_owned());
+                }
+            }
+            Some("power") => raw.is_power = true,
+            Some("in_bom") => raw.in_bom = parse_bool_field(child),
+            Some("on_board") => raw.on_board = parse_bool_field(child),
+            Some("pin_names") => parse_pin_names_flags(child, &mut raw),
+            Some("pin_numbers") => {
+                if has_hide_flag(child) {
+                    raw.pin_numbers_hide = true;
+                }
+            }
+            Some("property") => {
+                let prop = parse_property(child)?;
+                raw.properties.insert(prop.name.clone(), prop);
+            }
+            Some("symbol") => parse_sub_symbol(child, &mut raw)?,
+            _ => {}
+        }
+    }
+
+    Ok(raw)
+}
+
+fn parse_pin_names_flags(expr: &SExpr, raw: &mut RawSymbol) {
+    let Some(items) = expr.as_list() else {
+        return;
+    };
+    for child in &items[1..] {
+        if child.as_str() == Some("hide") {
+            raw.pin_names_hide = true;
+        } else if child.tag() == Some("hide") {
+            if parse_bool_field(child) != Some(false) {
+                raw.pin_names_hide = true;
+            }
+        } else if child.tag() == Some("offset")
+            && let Some(val) = child
+                .as_list()
+                .and_then(|l| l.get(1))
+                .and_then(SExpr::as_str)
+                .and_then(|s| s.parse::<f64>().ok())
+        {
+            raw.pin_names_offset = Some(val);
+        }
+    }
+}
+
+fn has_hide_flag(expr: &SExpr) -> bool {
+    let Some(items) = expr.as_list() else {
+        return false;
+    };
+    for child in &items[1..] {
+        if child.as_str() == Some("hide") {
+            return true;
+        }
+        if child.tag() == Some("hide") && parse_bool_field(child) != Some(false) {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_bool_field(expr: &SExpr) -> Option<bool> {
+    match expr.as_list()?.get(1)?.as_str()? {
+        "yes" | "true" => Some(true),
+        "no" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_property(expr: &SExpr) -> Result<SymbolProperty, CoreError> {
+    let items = expr
+        .as_list()
+        .ok_or_else(|| CoreError::Validation("expected list for property".into()))?;
+    let name = items
+        .get(1)
+        .and_then(SExpr::as_str)
+        .ok_or_else(|| CoreError::Validation("property missing name".into()))?
+        .to_owned();
+    let value = items
+        .get(2)
+        .and_then(SExpr::as_str)
+        .unwrap_or("")
+        .to_owned();
+
+    let mut at = Point { x: 0.0, y: 0.0 };
+    let mut angle = 0.0;
+    let mut hide = false;
+
+    for child in &items[3..] {
+        match child.tag() {
+            Some("at") => {
+                let (pt, ang) = parse_at(child);
+                at = pt;
+                angle = ang;
+            }
+            Some("hide") if parse_bool_field(child) != Some(false) => {
+                hide = true;
+            }
+            Some("effects") if has_hide_flag(child) => {
+                hide = true;
+            }
+            _ => {}
+        }
+    }
+
+    Ok(SymbolProperty {
+        name,
+        value,
+        at,
+        angle,
+        hide,
+    })
+}
+
+fn parse_sub_symbol(expr: &SExpr, raw: &mut RawSymbol) -> Result<(), CoreError> {
+    let items = expr
+        .as_list()
+        .ok_or_else(|| CoreError::Validation("expected list for sub-symbol".into()))?;
+    let sub_name = items
+        .get(1)
+        .and_then(SExpr::as_str)
+        .ok_or_else(|| CoreError::Validation("sub-symbol missing name".into()))?;
+
+    let (unit_num, body_style) = parse_sub_symbol_suffix(sub_name)?;
+
+    // Ignore alternate De Morgan body styles (style > 1) when standard style (0 or 1) is used.
+    if body_style > 1 {
+        return Ok(());
+    }
+
+    let mut graphics = Vec::new();
+    let mut pins = Vec::new();
+
+    for child in &items[2..] {
+        match child.tag() {
+            Some("polyline") => graphics.push(parse_polyline(child)?),
+            Some("rectangle") => graphics.push(parse_rectangle(child)?),
+            Some("circle") => graphics.push(parse_circle(child)?),
+            Some("arc") => graphics.push(parse_arc(child)?),
+            Some("bezier") => graphics.push(parse_bezier(child)?),
+            Some("text") => graphics.push(parse_text(child)?),
+            Some("pin") => pins.push(parse_pin(child)?),
+            _ => {}
+        }
+    }
+
+    if unit_num == 0 {
+        raw.shared_graphics.extend(graphics);
+        raw.shared_pins.extend(pins);
+    } else {
+        let entry = raw.units.entry(unit_num).or_insert_with(|| SymbolUnit {
+            unit_number: unit_num,
+            body_style: 1,
+            graphics: Vec::new(),
+            pins: Vec::new(),
+        });
+        entry.graphics.extend(graphics);
+        entry.pins.extend(pins);
+    }
+
+    Ok(())
+}
+
+fn parse_sub_symbol_suffix(sub_name: &str) -> Result<(u32, u32), CoreError> {
+    let mut parts = sub_name.rsplitn(3, '_');
+    let style_str = parts
+        .next()
+        .ok_or_else(|| CoreError::Validation(format!("invalid sub-symbol name '{sub_name}'")))?;
+    let unit_str = parts
+        .next()
+        .ok_or_else(|| CoreError::Validation(format!("invalid sub-symbol name '{sub_name}'")))?;
+    let unit_num = unit_str.parse::<u32>().map_err(|_| {
+        CoreError::Validation(format!(
+            "invalid unit number in sub-symbol name '{sub_name}'"
+        ))
+    })?;
+    let body_style = style_str.parse::<u32>().map_err(|_| {
+        CoreError::Validation(format!(
+            "invalid body style in sub-symbol name '{sub_name}'"
+        ))
+    })?;
+    Ok((unit_num, body_style))
+}
+
+fn parse_pin(expr: &SExpr) -> Result<SymbolPin, CoreError> {
+    let items = expr
+        .as_list()
+        .ok_or_else(|| CoreError::Validation("expected list for pin".into()))?;
+    let elec_str = items
+        .get(1)
+        .and_then(SExpr::as_str)
+        .ok_or_else(|| CoreError::Validation("pin missing electrical type".into()))?;
+    let electrical_type = parse_electrical_type(elec_str)?;
+    let graphic_style = PinGraphicStyle(
+        items
+            .get(2)
+            .and_then(SExpr::as_str)
+            .unwrap_or("line")
+            .to_owned(),
+    );
+
+    let mut at = Point { x: 0.0, y: 0.0 };
+    let mut angle = 0.0;
+    let mut length = 2.54;
+    let mut name = String::new();
+    let mut number = String::new();
+    let mut hide = false;
+
+    for child in &items[3..] {
+        if child.as_str() == Some("hide") {
+            hide = true;
+            continue;
+        }
+        match child.tag() {
+            Some("at") => {
+                let (pt, ang) = parse_at(child);
+                at = pt;
+                angle = ang;
+            }
+            Some("length") => {
+                if let Some(len) = child
+                    .as_list()
+                    .and_then(|l| l.get(1))
+                    .and_then(SExpr::as_str)
+                    .and_then(|s| s.parse::<f64>().ok())
+                {
+                    length = len;
+                }
+            }
+            Some("name") => {
+                if let Some(s) = child
+                    .as_list()
+                    .and_then(|l| l.get(1))
+                    .and_then(SExpr::as_str)
+                {
+                    s.clone_into(&mut name);
+                }
+            }
+            Some("number") => {
+                if let Some(s) = child
+                    .as_list()
+                    .and_then(|l| l.get(1))
+                    .and_then(SExpr::as_str)
+                {
+                    s.clone_into(&mut number);
+                }
+            }
+            Some("hide") if parse_bool_field(child) != Some(false) => {
+                hide = true;
+            }
+            _ => {}
+        }
+    }
+
+    if number.is_empty() {
+        return Err(CoreError::Validation("pin missing number".into()));
+    }
+
+    Ok(SymbolPin {
+        number,
+        name,
+        electrical_type,
+        graphic_style,
+        at,
+        angle,
+        length,
+        hide,
+    })
+}
+
+fn parse_electrical_type(token: &str) -> Result<PinElectricalType, CoreError> {
+    match token {
+        "input" => Ok(PinElectricalType::Input),
+        "output" => Ok(PinElectricalType::Output),
+        "bidirectional" => Ok(PinElectricalType::Bidirectional),
+        "tri_state" => Ok(PinElectricalType::TriState),
+        "passive" => Ok(PinElectricalType::Passive),
+        "free" => Ok(PinElectricalType::Free),
+        "unspecified" => Ok(PinElectricalType::Unspecified),
+        "power_in" => Ok(PinElectricalType::PowerIn),
+        "power_out" => Ok(PinElectricalType::PowerOut),
+        "open_collector" => Ok(PinElectricalType::OpenCollector),
+        "open_emitter" => Ok(PinElectricalType::OpenEmitter),
+        "no_connect" => Ok(PinElectricalType::NoConnect),
+        other => Err(CoreError::Validation(format!(
+            "unknown KiCad pin electrical type '{other}'"
+        ))),
+    }
+}
+
+const fn electrical_type_to_kicad_str(ty: PinElectricalType) -> &'static str {
+    match ty {
+        PinElectricalType::Input => "input",
+        PinElectricalType::Output => "output",
+        PinElectricalType::Bidirectional => "bidirectional",
+        PinElectricalType::TriState => "tri_state",
+        PinElectricalType::Passive => "passive",
+        PinElectricalType::Free => "free",
+        PinElectricalType::Unspecified => "unspecified",
+        PinElectricalType::PowerIn => "power_in",
+        PinElectricalType::PowerOut => "power_out",
+        PinElectricalType::OpenCollector => "open_collector",
+        PinElectricalType::OpenEmitter => "open_emitter",
+        PinElectricalType::NoConnect => "no_connect",
+    }
+}
+
+fn parse_at(expr: &SExpr) -> (Point, f64) {
+    let Some(items) = expr.as_list() else {
+        return (Point { x: 0.0, y: 0.0 }, 0.0);
+    };
+    let x = parse_f64_at(items, 1).unwrap_or(0.0);
+    let y = parse_f64_at(items, 2).unwrap_or(0.0);
+    let angle = parse_f64_at(items, 3).unwrap_or(0.0);
+    (Point { x, y }, angle)
+}
+
+fn parse_xy(expr: &SExpr) -> Option<Point> {
+    let items = expr.as_list()?;
+    let x = parse_f64_at(items, 1)?;
+    let y = parse_f64_at(items, 2)?;
+    Some(Point { x, y })
+}
+
+fn parse_f64_at(items: &[SExpr], index: usize) -> Option<f64> {
+    items.get(index)?.as_str()?.parse::<f64>().ok()
+}
+
+fn parse_stroke_and_fill(items: &[SExpr]) -> (Stroke, FillType) {
+    let mut stroke = Stroke::default();
+    let mut fill = FillType::None;
+    for child in items {
+        match child.tag() {
+            Some("stroke") => {
+                if let Some(sub) = child.as_list() {
+                    for s_item in &sub[1..] {
+                        match s_item.tag() {
+                            Some("width") => {
+                                if let Some(w) = s_item.as_list().and_then(|l| parse_f64_at(l, 1)) {
+                                    stroke.width = w;
+                                }
+                            }
+                            Some("type") => {
+                                if let Some(t) = s_item
+                                    .as_list()
+                                    .and_then(|l| l.get(1))
+                                    .and_then(SExpr::as_str)
+                                {
+                                    t.clone_into(&mut stroke.stroke_type);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Some("fill") => {
+                if let Some(sub) = child.as_list() {
+                    for f_item in &sub[1..] {
+                        if f_item.tag() == Some("type")
+                            && let Some(t) = f_item
+                                .as_list()
+                                .and_then(|l| l.get(1))
+                                .and_then(SExpr::as_str)
+                        {
+                            fill = FillType::parse(t);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (stroke, fill)
+}
+
+fn parse_pts(items: &[SExpr]) -> Vec<Point> {
+    let mut points = Vec::new();
+    for child in items {
+        if child.tag() == Some("pts")
+            && let Some(pts) = child.as_list()
+        {
+            for p in &pts[1..] {
+                if p.tag() == Some("xy")
+                    && let Some(pt) = parse_xy(p)
+                {
+                    points.push(pt);
+                }
+            }
+        }
+    }
+    points
+}
+
+fn parse_polyline(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
+    let items = expr
+        .as_list()
+        .ok_or_else(|| CoreError::Validation("expected list for polyline".into()))?;
+    let points = parse_pts(&items[1..]);
+    let (stroke, fill) = parse_stroke_and_fill(&items[1..]);
+    Ok(SymbolGraphic::Polyline {
+        points,
+        stroke,
+        fill,
+    })
+}
+
+fn parse_bezier(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
+    let items = expr
+        .as_list()
+        .ok_or_else(|| CoreError::Validation("expected list for bezier".into()))?;
+    let points = parse_pts(&items[1..]);
+    let (stroke, fill) = parse_stroke_and_fill(&items[1..]);
+    Ok(SymbolGraphic::Bezier {
+        points,
+        stroke,
+        fill,
+    })
+}
+
+fn parse_rectangle(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
+    let items = expr
+        .as_list()
+        .ok_or_else(|| CoreError::Validation("expected list for rectangle".into()))?;
+    let mut start = Point { x: 0.0, y: 0.0 };
+    let mut end = Point { x: 0.0, y: 0.0 };
+    for child in &items[1..] {
+        match child.tag() {
+            Some("start") => {
+                if let Some(pt) = parse_xy(child) {
+                    start = pt;
+                }
+            }
+            Some("end") => {
+                if let Some(pt) = parse_xy(child) {
+                    end = pt;
+                }
+            }
+            _ => {}
+        }
+    }
+    let (stroke, fill) = parse_stroke_and_fill(&items[1..]);
+    Ok(SymbolGraphic::Rectangle {
+        start,
+        end,
+        stroke,
+        fill,
+    })
+}
+
+fn parse_circle(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
+    let items = expr
+        .as_list()
+        .ok_or_else(|| CoreError::Validation("expected list for circle".into()))?;
+    let mut center = Point { x: 0.0, y: 0.0 };
+    let mut radius = 0.0;
+    for child in &items[1..] {
+        match child.tag() {
+            Some("center") => {
+                if let Some(pt) = parse_xy(child) {
+                    center = pt;
+                }
+            }
+            Some("radius") => {
+                if let Some(r) = child.as_list().and_then(|l| parse_f64_at(l, 1)) {
+                    radius = r;
+                }
+            }
+            _ => {}
+        }
+    }
+    let (stroke, fill) = parse_stroke_and_fill(&items[1..]);
+    Ok(SymbolGraphic::Circle {
+        center,
+        radius,
+        stroke,
+        fill,
+    })
+}
+
+fn parse_arc(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
+    let items = expr
+        .as_list()
+        .ok_or_else(|| CoreError::Validation("expected list for arc".into()))?;
+    let mut start = Point { x: 0.0, y: 0.0 };
+    let mut mid = Point { x: 0.0, y: 0.0 };
+    let mut end = Point { x: 0.0, y: 0.0 };
+    for child in &items[1..] {
+        match child.tag() {
+            Some("start") => {
+                if let Some(pt) = parse_xy(child) {
+                    start = pt;
+                }
+            }
+            Some("mid") => {
+                if let Some(pt) = parse_xy(child) {
+                    mid = pt;
+                }
+            }
+            Some("end") => {
+                if let Some(pt) = parse_xy(child) {
+                    end = pt;
+                }
+            }
+            _ => {}
+        }
+    }
+    let (stroke, fill) = parse_stroke_and_fill(&items[1..]);
+    Ok(SymbolGraphic::Arc {
+        start,
+        mid,
+        end,
+        stroke,
+        fill,
+    })
+}
+
+fn parse_text(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
+    let items = expr
+        .as_list()
+        .ok_or_else(|| CoreError::Validation("expected list for text".into()))?;
+    let text = items
+        .get(1)
+        .and_then(SExpr::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let mut at = Point { x: 0.0, y: 0.0 };
+    let mut angle = 0.0;
+    let mut font_size = (1.27, 1.27);
+    for child in &items[2..] {
+        match child.tag() {
+            Some("at") => {
+                let (pt, ang) = parse_at(child);
+                at = pt;
+                angle = ang;
+            }
+            Some("effects") => {
+                if let Some(eff) = child.as_list() {
+                    for e in &eff[1..] {
+                        if e.tag() == Some("font")
+                            && let Some(font) = e.as_list()
+                        {
+                            for f in &font[1..] {
+                                if f.tag() == Some("size")
+                                    && let Some(sz) = f.as_list()
+                                    && let (Some(w), Some(h)) =
+                                        (parse_f64_at(sz, 1), parse_f64_at(sz, 2))
+                                {
+                                    font_size = (w, h);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(SymbolGraphic::Text {
+        text,
+        at,
+        angle,
+        font_size,
+    })
+}
+
+fn property_to_sexpr(prop: &SymbolProperty) -> SExpr {
+    let mut effects = vec![
+        SExpr::Atom("effects".into()),
+        SExpr::List(vec![
+            SExpr::Atom("font".into()),
+            SExpr::List(vec![
+                SExpr::Atom("size".into()),
+                SExpr::Atom("1.27".into()),
+                SExpr::Atom("1.27".into()),
+            ]),
+        ]),
+    ];
+    if prop.hide {
+        effects.push(SExpr::List(vec![
+            SExpr::Atom("hide".into()),
+            SExpr::Atom("yes".into()),
+        ]));
+    }
+    SExpr::List(vec![
+        SExpr::Atom("property".into()),
+        SExpr::Quoted(prop.name.clone()),
+        SExpr::Quoted(prop.value.clone()),
+        SExpr::List(vec![
+            SExpr::Atom("at".into()),
+            SExpr::Atom(fmt_f64(prop.at.x)),
+            SExpr::Atom(fmt_f64(prop.at.y)),
+            SExpr::Atom(fmt_f64(prop.angle)),
+        ]),
+        SExpr::List(effects),
+    ])
+}
+
+fn stroke_to_sexpr(stroke: &Stroke) -> SExpr {
+    SExpr::List(vec![
+        SExpr::Atom("stroke".into()),
+        SExpr::List(vec![
+            SExpr::Atom("width".into()),
+            SExpr::Atom(fmt_f64(stroke.width)),
+        ]),
+        SExpr::List(vec![
+            SExpr::Atom("type".into()),
+            SExpr::Atom(stroke.stroke_type.clone()),
+        ]),
+    ])
+}
+
+fn fill_to_sexpr(fill: FillType) -> SExpr {
+    SExpr::List(vec![
+        SExpr::Atom("fill".into()),
+        SExpr::List(vec![
+            SExpr::Atom("type".into()),
+            SExpr::Atom(fill.as_kicad_str().into()),
+        ]),
+    ])
+}
+
+fn pts_to_sexpr(points: &[Point]) -> SExpr {
+    let mut items = Vec::with_capacity(points.len() + 1);
+    items.push(SExpr::Atom("pts".into()));
+    for pt in points {
+        items.push(SExpr::List(vec![
+            SExpr::Atom("xy".into()),
+            SExpr::Atom(fmt_f64(pt.x)),
+            SExpr::Atom(fmt_f64(pt.y)),
+        ]));
+    }
+    SExpr::List(items)
+}
+
+fn xy_node(tag: &str, pt: Point) -> SExpr {
+    SExpr::List(vec![
+        SExpr::Atom(tag.into()),
+        SExpr::Atom(fmt_f64(pt.x)),
+        SExpr::Atom(fmt_f64(pt.y)),
+    ])
+}
+
+fn graphic_to_sexpr(graphic: &SymbolGraphic) -> SExpr {
+    match graphic {
+        SymbolGraphic::Polyline {
+            points,
+            stroke,
+            fill,
+        } => SExpr::List(vec![
+            SExpr::Atom("polyline".into()),
+            pts_to_sexpr(points),
+            stroke_to_sexpr(stroke),
+            fill_to_sexpr(*fill),
+        ]),
+        SymbolGraphic::Rectangle {
+            start,
+            end,
+            stroke,
+            fill,
+        } => SExpr::List(vec![
+            SExpr::Atom("rectangle".into()),
+            xy_node("start", *start),
+            xy_node("end", *end),
+            stroke_to_sexpr(stroke),
+            fill_to_sexpr(*fill),
+        ]),
+        SymbolGraphic::Circle {
+            center,
+            radius,
+            stroke,
+            fill,
+        } => SExpr::List(vec![
+            SExpr::Atom("circle".into()),
+            xy_node("center", *center),
+            SExpr::List(vec![
+                SExpr::Atom("radius".into()),
+                SExpr::Atom(fmt_f64(*radius)),
+            ]),
+            stroke_to_sexpr(stroke),
+            fill_to_sexpr(*fill),
+        ]),
+        SymbolGraphic::Arc {
+            start,
+            mid,
+            end,
+            stroke,
+            fill,
+        } => SExpr::List(vec![
+            SExpr::Atom("arc".into()),
+            xy_node("start", *start),
+            xy_node("mid", *mid),
+            xy_node("end", *end),
+            stroke_to_sexpr(stroke),
+            fill_to_sexpr(*fill),
+        ]),
+        SymbolGraphic::Bezier {
+            points,
+            stroke,
+            fill,
+        } => SExpr::List(vec![
+            SExpr::Atom("bezier".into()),
+            pts_to_sexpr(points),
+            stroke_to_sexpr(stroke),
+            fill_to_sexpr(*fill),
+        ]),
+        SymbolGraphic::Text {
+            text,
+            at,
+            angle,
+            font_size,
+        } => SExpr::List(vec![
+            SExpr::Atom("text".into()),
+            SExpr::Quoted(text.clone()),
+            SExpr::List(vec![
+                SExpr::Atom("at".into()),
+                SExpr::Atom(fmt_f64(at.x)),
+                SExpr::Atom(fmt_f64(at.y)),
+                SExpr::Atom(fmt_f64(*angle)),
+            ]),
+            SExpr::List(vec![
+                SExpr::Atom("effects".into()),
+                SExpr::List(vec![
+                    SExpr::Atom("font".into()),
+                    SExpr::List(vec![
+                        SExpr::Atom("size".into()),
+                        SExpr::Atom(fmt_f64(font_size.0)),
+                        SExpr::Atom(fmt_f64(font_size.1)),
+                    ]),
+                ]),
+            ]),
+        ]),
+    }
+}
+
+fn pin_to_sexpr(pin: &SymbolPin) -> SExpr {
+    let mut items = vec![
+        SExpr::Atom("pin".into()),
+        SExpr::Atom(electrical_type_to_kicad_str(pin.electrical_type).into()),
+        SExpr::Atom(pin.graphic_style.0.clone()),
+        SExpr::List(vec![
+            SExpr::Atom("at".into()),
+            SExpr::Atom(fmt_f64(pin.at.x)),
+            SExpr::Atom(fmt_f64(pin.at.y)),
+            SExpr::Atom(fmt_f64(pin.angle)),
+        ]),
+        SExpr::List(vec![
+            SExpr::Atom("length".into()),
+            SExpr::Atom(fmt_f64(pin.length)),
+        ]),
+        SExpr::List(vec![
+            SExpr::Atom("name".into()),
+            SExpr::Quoted(pin.name.clone()),
+            SExpr::List(vec![
+                SExpr::Atom("effects".into()),
+                SExpr::List(vec![
+                    SExpr::Atom("font".into()),
+                    SExpr::List(vec![
+                        SExpr::Atom("size".into()),
+                        SExpr::Atom("1.27".into()),
+                        SExpr::Atom("1.27".into()),
+                    ]),
+                ]),
+            ]),
+        ]),
+        SExpr::List(vec![
+            SExpr::Atom("number".into()),
+            SExpr::Quoted(pin.number.clone()),
+            SExpr::List(vec![
+                SExpr::Atom("effects".into()),
+                SExpr::List(vec![
+                    SExpr::Atom("font".into()),
+                    SExpr::List(vec![
+                        SExpr::Atom("size".into()),
+                        SExpr::Atom("1.27".into()),
+                        SExpr::Atom("1.27".into()),
+                    ]),
+                ]),
+            ]),
+        ]),
+    ];
+    if pin.hide {
+        items.push(SExpr::List(vec![
+            SExpr::Atom("hide".into()),
+            SExpr::Atom("yes".into()),
+        ]));
+    }
+    SExpr::List(items)
+}
