@@ -1,0 +1,1292 @@
+schema_version: 1
+name: envelope_follower_u1
+revision: 3
+blocks:
+- id: blk_01ma3edbqkmbesgp4yxpsvjab2
+  name: power_supply
+  description: Eurorack +/-12V shrouded header, Schottky polarity protection, RC filter & decoupling
+- id: blk_01ma3edbqkdxn8mgdt0q62y6s2
+  name: input_preamp
+  description: AC-coupled Eurorack input attenuator and x2.00 preamp (U1A)
+- id: blk_01ma3edbqkbmj5cv6azdk1qbzp
+  name: precision_fwr
+  description: Precision full-wave rectifier (U1B HWR + BAT54S + U1C unity summing amp)
+- id: blk_01ma3edbqk64rbqetxa3v6g650
+  name: rect_output
+  description: U1D unity-gain output buffer, 1k protection resistor, RECT OUT jack
+- id: blk_01ma3edbqk59yz5xmcpramq0rc
+  name: test_points
+  description: DNP bring-up test points (GND, +12V, -12V, PRE, RECT)
+components:
+- id: cmp_01ma3edbr1evz1ap7w0cqxxr7c
+  refdes: U1
+  symbol_id: Amplifier_Operational:TL074
+  value: TL074HIDR
+  footprint: Package_SO:SOIC-14_3.9x8.7mm_P1.27mm
+  assembly_bucket: extended_smd
+  sourcing:
+    lcsc: C2878713
+    mpn: TL074HIDR
+    manufacturer: Texas Instruments
+    vendor: LCSC
+    vendor_sku: C2878713
+    product_url: https://www.lcsc.com/product-detail/C2878713.html
+    notes: Extended SKU 1/3; Quad JFET-input op-amp, 5/5 units utilized
+  units:
+  - id: unt_01ma3edbr15eeetxmvzbha7m8t
+    unit_number: 1
+    name: A
+    block: input_preamp
+    pins:
+    - number: '1'
+      name: ''
+      electrical_type: output
+      state:
+        kind: connected
+        net: NET_PREAMP_OUT
+    - number: '2'
+      name: '-'
+      electrical_type: input
+      state:
+        kind: connected
+        net: NET_U1A_INV
+    - number: '3'
+      name: +
+      electrical_type: input
+      state:
+        kind: connected
+        net: NET_U1A_POS
+  - id: unt_01ma3edbr1hrd3h8an3dybh3hv
+    unit_number: 2
+    name: B
+    block: precision_fwr
+    pins:
+    - number: '5'
+      name: +
+      electrical_type: input
+      state:
+        kind: connected
+        net: GND
+    - number: '6'
+      name: '-'
+      electrical_type: input
+      state:
+        kind: connected
+        net: NET_U1B_INV
+    - number: '7'
+      name: ''
+      electrical_type: output
+      state:
+        kind: connected
+        net: NET_U1B_OUT
+  - id: unt_01ma3edbr1qwqvvdhg7spxx8kf
+    unit_number: 3
+    name: C
+    block: precision_fwr
+    pins:
+    - number: '8'
+      name: ''
+      electrical_type: output
+      state:
+        kind: connected
+        net: NET_RECT_OUT
+    - number: '9'
+      name: '-'
+      electrical_type: input
+      state:
+        kind: connected
+        net: NET_RECT_SUM
+    - number: '10'
+      name: +
+      electrical_type: input
+      state:
+        kind: connected
+        net: GND
+  - id: unt_01ma3edbr1hzwt4m45871ez5tr
+    unit_number: 4
+    name: D
+    block: rect_output
+    pins:
+    - number: '12'
+      name: +
+      electrical_type: input
+      state:
+        kind: connected
+        net: NET_RECT_OUT
+    - number: '13'
+      name: '-'
+      electrical_type: input
+      state:
+        kind: connected
+        net: NET_RECT_BUF
+    - number: '14'
+      name: ''
+      electrical_type: output
+      state:
+        kind: connected
+        net: NET_RECT_BUF
+  - id: unt_01ma3edbr183z5bxfmwss8hyhh
+    unit_number: 5
+    name: E
+    block: power_supply
+    pins:
+    - number: '4'
+      name: V+
+      electrical_type: power_in
+      state:
+        kind: connected
+        net: +12V
+    - number: '11'
+      name: V-
+      electrical_type: power_in
+      state:
+        kind: connected
+        net: -12V
+- id: cmp_01ma3edbr1tgf8jq60nryzxyq3
+  refdes: J_PWR
+  symbol_id: Connector_Generic:Conn_02x05_Odd_Even
+  value: EURORACK_PWR
+  footprint: Connector_IDC:IDC-Header_2x05_P2.54mm_Vertical
+  assembly_bucket: manual_tht
+  sourcing:
+    mpn: IDC 2x5P 2.54mm Shrouded
+    manufacturer: Tayda
+    vendor: Tayda
+    vendor_sku: A-2939
+    product_url: https://www.taydaelectronics.com/connectors-sockets/box-headers/10-pin-box-header-connector-2-54mm.html
+    notes: 1-2=-12V, 3-8=GND, 9-10=+12V
+  units:
+  - id: unt_01ma3edbr1mfdvv3ywj74thajd
+    unit_number: 1
+    block: power_supply
+    pins:
+    - number: '1'
+      name: Pin_1
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_PWR_NEG_RAW
+    - number: '2'
+      name: Pin_2
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_PWR_NEG_RAW
+    - number: '3'
+      name: Pin_3
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+    - number: '4'
+      name: Pin_4
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+    - number: '5'
+      name: Pin_5
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+    - number: '6'
+      name: Pin_6
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+    - number: '7'
+      name: Pin_7
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+    - number: '8'
+      name: Pin_8
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+    - number: '9'
+      name: Pin_9
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_PWR_POS_RAW
+    - number: '10'
+      name: Pin_10
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_PWR_POS_RAW
+- id: cmp_01ma3edbr1ra707mdhb2j3tfg1
+  refdes: D1
+  symbol_id: Device:D_Schottky
+  value: B5819W
+  footprint: Diode_SMD:D_SOD-123
+  assembly_bucket: basic_smd
+  sourcing:
+    lcsc: C8598
+    mpn: B5819W SL
+    manufacturer: CJ
+    vendor: LCSC
+    vendor_sku: C8598
+    product_url: https://www.lcsc.com/product-detail/C8598.html
+    notes: 1=K, 2=A; +12V reverse polarity
+  units:
+  - id: unt_01ma3edbr1bsm8rm3kj9rwj393
+    unit_number: 1
+    block: power_supply
+    pins:
+    - number: '1'
+      name: K
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_POS_PROT
+    - number: '2'
+      name: A
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_PWR_POS_RAW
+- id: cmp_01ma3edbr1s160jqxtpczfa6dk
+  refdes: D2
+  symbol_id: Device:D_Schottky
+  value: B5819W
+  footprint: Diode_SMD:D_SOD-123
+  assembly_bucket: basic_smd
+  sourcing:
+    lcsc: C8598
+    mpn: B5819W SL
+    manufacturer: CJ
+    vendor: LCSC
+    vendor_sku: C8598
+    product_url: https://www.lcsc.com/product-detail/C8598.html
+    notes: 1=K, 2=A; -12V reverse polarity
+  units:
+  - id: unt_01ma3edbr1ysd2xfnypf2eqzem
+    unit_number: 1
+    block: power_supply
+    pins:
+    - number: '1'
+      name: K
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_PWR_NEG_RAW
+    - number: '2'
+      name: A
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_NEG_PROT
+- id: cmp_01ma3edbr1w3k70yk70wqqvr34
+  refdes: R1
+  symbol_id: Device:R
+  value: 10R
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: basic_smd
+  sourcing:
+    lcsc: C22859
+    mpn: 0603WAF100JT5E
+    manufacturer: UNI-ROYAL
+    vendor: LCSC
+    vendor_sku: C22859
+    product_url: https://www.lcsc.com/product-detail/C22859.html
+    notes: +12V rail RC filter resistor
+  units:
+  - id: unt_01ma3edbr12m5hh8xn932h8n3s
+    unit_number: 1
+    block: power_supply
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_POS_PROT
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: +12V
+- id: cmp_01ma3edbr1h8tazwf1g6rq35d8
+  refdes: R2
+  symbol_id: Device:R
+  value: 10R
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: basic_smd
+  sourcing:
+    lcsc: C22859
+    mpn: 0603WAF100JT5E
+    manufacturer: UNI-ROYAL
+    vendor: LCSC
+    vendor_sku: C22859
+    product_url: https://www.lcsc.com/product-detail/C22859.html
+    notes: -12V rail RC filter resistor
+  units:
+  - id: unt_01ma3edbr1hr340pxg9jgpw6tp
+    unit_number: 1
+    block: power_supply
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_NEG_PROT
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: -12V
+- id: cmp_01ma3edbr1bc43vxsnc4k2503t
+  refdes: C1
+  symbol_id: Device:C_Polarized
+  value: 47uF 35V
+  footprint: Capacitor_THT:CP_Radial_D6.3mm_P2.50mm
+  assembly_bucket: manual_tht
+  sourcing:
+    mpn: A-7257
+    manufacturer: Tayda
+    vendor: Tayda
+    vendor_sku: A-7257
+    product_url: https://www.taydaelectronics.com/47uf-35v-105c-radial-electrolytic-capacitor-6x11mm.html
+    notes: +12V bulk electrolytic (C1.1=+12V, C1.2=GND)
+  units:
+  - id: unt_01ma3edbr1d6d953vn3ttwm5h0
+    unit_number: 1
+    block: power_supply
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: +12V
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+- id: cmp_01ma3edbr1p2y5m142t1fbdqrp
+  refdes: C2
+  symbol_id: Device:C_Polarized
+  value: 47uF 35V
+  footprint: Capacitor_THT:CP_Radial_D6.3mm_P2.50mm
+  assembly_bucket: manual_tht
+  sourcing:
+    mpn: A-7257
+    manufacturer: Tayda
+    vendor: Tayda
+    vendor_sku: A-7257
+    product_url: https://www.taydaelectronics.com/47uf-35v-105c-radial-electrolytic-capacitor-6x11mm.html
+    notes: '-12V bulk electrolytic (inverted: C2.1=GND, C2.2=-12V)'
+  units:
+  - id: unt_01ma3edbr1zab2mpkfkg3bkzg8
+    unit_number: 1
+    block: power_supply
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: -12V
+- id: cmp_01ma3edbr1857djh593f003n53
+  refdes: C3
+  symbol_id: Device:C
+  value: 100nF
+  footprint: Capacitor_SMD:C_0603_1608Metric
+  assembly_bucket: basic_smd
+  sourcing:
+    lcsc: C14663
+    mpn: CC0603KRX7R9BB104
+    manufacturer: YAGEO
+    vendor: LCSC
+    vendor_sku: C14663
+    product_url: https://www.lcsc.com/product-detail/C14663.html
+    notes: 50V X7R U1 +12V local decoupling
+  units:
+  - id: unt_01ma3edbr1mmfgfh3e5hf9nbpw
+    unit_number: 1
+    block: power_supply
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: +12V
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+- id: cmp_01ma3edbr176d7xp1470az1t6c
+  refdes: C4
+  symbol_id: Device:C
+  value: 100nF
+  footprint: Capacitor_SMD:C_0603_1608Metric
+  assembly_bucket: basic_smd
+  sourcing:
+    lcsc: C14663
+    mpn: CC0603KRX7R9BB104
+    manufacturer: YAGEO
+    vendor: LCSC
+    vendor_sku: C14663
+    product_url: https://www.lcsc.com/product-detail/C14663.html
+    notes: 50V X7R U1 -12V local decoupling
+  units:
+  - id: unt_01ma3edbr1ab276y3rmjsq1x8w
+    unit_number: 1
+    block: power_supply
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: -12V
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+- id: cmp_01ma3edbr1xz89ea0t3c9fw29m
+  refdes: J1
+  symbol_id: Connector_Audio:AudioJack2_SwitchT
+  value: IN
+  footprint: Connector_Audio:Jack_3.5mm_QingPu_WQP-PJ398SM_Vertical_CircularHoles
+  assembly_bucket: manual_tht
+  sourcing:
+    mpn: WQP-PJ398SM
+    manufacturer: QingPu
+    vendor: Thonk
+    vendor_sku: PJ398SM
+    product_url: https://www.thonk.co.uk/shop/3-5mm-jacks/
+    notes: Switched 3.5mm Thonkiconn input normaled to GND
+  units:
+  - id: unt_01ma3edbr17q8xmypshws3mgqj
+    unit_number: 1
+    block: input_preamp
+    pins:
+    - number: T
+      name: T
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_IN_JACK
+    - number: TN
+      name: TN
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+    - number: S
+      name: S
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+- id: cmp_01ma3edbr1cver1e6v9v99fwz7
+  refdes: RV1
+  symbol_id: Device:R_Potentiometer
+  value: A100K
+  footprint: Potentiometer_THT:Potentiometer_Alpha_RD901F-40-00D_Single_Vertical
+  assembly_bucket: manual_tht
+  sourcing:
+    mpn: RD901F-40-15R1-A100K
+    manufacturer: Alpha
+    vendor: Tayda
+    vendor_sku: A-1855
+    product_url: https://www.taydaelectronics.com/100k-ohm-logarithmic-taper-potentiometer-round-knurled-plastic-shaft-pcb-9mm.html
+    notes: Audio-taper input attenuator (.1 CCW=GND, .2 wiper, .3 CW=in)
+  units:
+  - id: unt_01ma3edbr112tpadfp8jyhtmkj
+    unit_number: 1
+    block: input_preamp
+    pins:
+    - number: '1'
+      name: '1'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+    - number: '2'
+      name: '2'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_GAIN_WIPER
+    - number: '3'
+      name: '3'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_IN_AC
+- id: cmp_01ma3edbr1x9qskfevqsv4s743
+  refdes: C7
+  symbol_id: Device:C
+  value: 470nF
+  footprint: Capacitor_THT:C_Rect_L7.2mm_W4.5mm_P5.00mm_FKS2_FKP2_MKS2_MKP2
+  assembly_bucket: manual_tht
+  sourcing:
+    mpn: MKS2C034701C00KSSD
+    manufacturer: WIMA
+    vendor: Mouser
+    vendor_sku: 505-MKS2C034701CKS
+    product_url: https://www.mouser.com/ProductDetail/WIMA/MKS2C034701C00KSSD
+    notes: 5mm box film AC coupling (fc = 3.72 Hz)
+  units:
+  - id: unt_01ma3edbr1hehxzt2xj7rqn15q
+    unit_number: 1
+    block: input_preamp
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_IN_JACK
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_IN_AC
+- id: cmp_01ma3edbr1kz9xgb9kn203tbeg
+  refdes: C8
+  symbol_id: Device:C
+  value: 33pF
+  footprint: Capacitor_SMD:C_0603_1608Metric
+  assembly_bucket: basic_smd
+  sourcing:
+    lcsc: C1663
+    mpn: CL10C330JB8NNNC
+    manufacturer: Samsung
+    vendor: LCSC
+    vendor_sku: C1663
+    product_url: https://www.lcsc.com/product-detail/C1663.html
+    notes: 50V C0G U1A feedback stabilization
+  units:
+  - id: unt_01ma3edbr1fdy3866t8ex43bdj
+    unit_number: 1
+    block: input_preamp
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_U1A_INV
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_PREAMP_OUT
+- id: cmp_01ma3edbr1pc6meckwy44q1e4h
+  refdes: C9
+  symbol_id: Device:C
+  value: 10uF
+  footprint: Capacitor_SMD:C_1206_3216Metric
+  assembly_bucket: basic_smd
+  sourcing:
+    lcsc: C13585
+    mpn: CL31A106KBHNNNE
+    manufacturer: Samsung
+    vendor: LCSC
+    vendor_sku: C13585
+    product_url: https://www.lcsc.com/product-detail/C13585.html
+    notes: 50V X5R 1206 AC gain-ground cap
+  units:
+  - id: unt_01ma3edbr1h16b719w6nere19r
+    unit_number: 1
+    block: input_preamp
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_U1A_CG
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+- id: cmp_01ma3edbr1fdznk5x1by7zmqpg
+  refdes: R3
+  symbol_id: Device:R
+  value: 1M
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: basic_smd
+  sourcing:
+    lcsc: C22935
+    mpn: 0603WAF1004T5E
+    manufacturer: UNI-ROYAL
+    vendor: LCSC
+    vendor_sku: C22935
+    product_url: https://www.lcsc.com/product-detail/C22935.html
+    notes: J1 jack anti-pop bleed
+  units:
+  - id: unt_01ma3edbr1xwzxn1qygzzx3df0
+    unit_number: 1
+    block: input_preamp
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_IN_JACK
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+- id: cmp_01ma3edbr1jsdapsp553brxzzh
+  refdes: R4
+  symbol_id: Device:R
+  value: 10k 0.1%
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: extended_smd
+  sourcing:
+    lcsc: C95204
+    mpn: RT0603BRD0710KL
+    manufacturer: YAGEO
+    vendor: LCSC
+    vendor_sku: C95204
+    product_url: https://www.lcsc.com/product-detail/C95204.html
+    notes: Extended SKU 3/3; +/-0.1% +/-25ppm/C thin film
+  units:
+  - id: unt_01ma3edbr1qsgdkawds4wnee3c
+    unit_number: 1
+    block: input_preamp
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_GAIN_WIPER
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_U1A_POS
+- id: cmp_01ma3edbr1y9h8sz23ehpznjfk
+  refdes: R5
+  symbol_id: Device:R
+  value: 1M
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: basic_smd
+  sourcing:
+    lcsc: C22935
+    mpn: 0603WAF1004T5E
+    manufacturer: UNI-ROYAL
+    vendor: LCSC
+    vendor_sku: C22935
+    product_url: https://www.lcsc.com/product-detail/C22935.html
+    notes: U1A.+ wiper-lift safety
+  units:
+  - id: unt_01ma3edbr1ntsw6skw0bd14n6k
+    unit_number: 1
+    block: input_preamp
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_U1A_POS
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+- id: cmp_01ma3edbr1qzhm1v2exjc3tq13
+  refdes: R6
+  symbol_id: Device:R
+  value: 10k 0.1%
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: extended_smd
+  sourcing:
+    lcsc: C95204
+    mpn: RT0603BRD0710KL
+    manufacturer: YAGEO
+    vendor: LCSC
+    vendor_sku: C95204
+    product_url: https://www.lcsc.com/product-detail/C95204.html
+    notes: Extended SKU 3/3; +/-0.1% +/-25ppm/C thin film
+  units:
+  - id: unt_01ma3edbr1q3ej72fdjvegaqct
+    unit_number: 1
+    block: input_preamp
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_U1A_INV
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_PREAMP_OUT
+- id: cmp_01ma3edbr1fc7hk389yctn0fh9
+  refdes: R7
+  symbol_id: Device:R
+  value: 10k 0.1%
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: extended_smd
+  sourcing:
+    lcsc: C95204
+    mpn: RT0603BRD0710KL
+    manufacturer: YAGEO
+    vendor: LCSC
+    vendor_sku: C95204
+    product_url: https://www.lcsc.com/product-detail/C95204.html
+    notes: Extended SKU 3/3; +/-0.1% +/-25ppm/C thin film
+  units:
+  - id: unt_01ma3edbr18awve1w71dp0cs9s
+    unit_number: 1
+    block: input_preamp
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_U1A_INV
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_U1A_CG
+- id: cmp_01ma3edbr10ym8kcb7fakxj6s0
+  refdes: D3
+  symbol_id: Diode:BAT54S
+  value: BAT54S
+  footprint: Package_TO_SOT_SMD:SOT-23
+  assembly_bucket: extended_smd
+  sourcing:
+    lcsc: C83935
+    mpn: BAT54S
+    manufacturer: ST(Semtech)
+    vendor: LCSC
+    vendor_sku: C83935
+    product_url: https://www.lcsc.com/product-detail/C83935.html
+    notes: Extended SKU 2/3; Pin1=A1, Pin2=K2, Pin3=K1/A2
+  units:
+  - id: unt_01ma3edbr104jemtvdyzma20jh
+    unit_number: 1
+    block: precision_fwr
+    pins:
+    - number: '1'
+      name: A1
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_RECT_HALF
+    - number: '2'
+      name: K2
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_U1B_INV
+    - number: '3'
+      name: K1/A2
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_U1B_OUT
+- id: cmp_01ma3edbr1nt5tgv2v8fj8ydhy
+  refdes: R8
+  symbol_id: Device:R
+  value: 10k 0.1%
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: extended_smd
+  sourcing:
+    lcsc: C95204
+    mpn: RT0603BRD0710KL
+    manufacturer: YAGEO
+    vendor: LCSC
+    vendor_sku: C95204
+    product_url: https://www.lcsc.com/product-detail/C95204.html
+    notes: Extended SKU 3/3; +/-0.1% +/-25ppm/C thin film
+  units:
+  - id: unt_01ma3edbr1m1cxvy8stsnmffnd
+    unit_number: 1
+    block: precision_fwr
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_PREAMP_OUT
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_U1B_INV
+- id: cmp_01ma3edbr1qxnb0kcn05d9d2xh
+  refdes: R9
+  symbol_id: Device:R
+  value: 10k 0.1%
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: extended_smd
+  sourcing:
+    lcsc: C95204
+    mpn: RT0603BRD0710KL
+    manufacturer: YAGEO
+    vendor: LCSC
+    vendor_sku: C95204
+    product_url: https://www.lcsc.com/product-detail/C95204.html
+    notes: Extended SKU 3/3; +/-0.1% +/-25ppm/C thin film
+  units:
+  - id: unt_01ma3edbr1zyg19h4ngzyvd1tt
+    unit_number: 1
+    block: precision_fwr
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_U1B_INV
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_RECT_HALF
+- id: cmp_01ma3edbr1hfdhytk345var4c1
+  refdes: R10
+  symbol_id: Device:R
+  value: 10k 0.1%
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: extended_smd
+  sourcing:
+    lcsc: C95204
+    mpn: RT0603BRD0710KL
+    manufacturer: YAGEO
+    vendor: LCSC
+    vendor_sku: C95204
+    product_url: https://www.lcsc.com/product-detail/C95204.html
+    notes: Extended SKU 3/3; +/-0.1% +/-25ppm/C thin film
+  units:
+  - id: unt_01ma3edbr1vp2pj064rvg1sxn8
+    unit_number: 1
+    block: precision_fwr
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_RECT_HALF
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_RECT_SUM
+- id: cmp_01ma3edbr1sebe2jv3hsyd7v1h
+  refdes: R11
+  symbol_id: Device:R
+  value: 10k 0.1%
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: extended_smd
+  sourcing:
+    lcsc: C95204
+    mpn: RT0603BRD0710KL
+    manufacturer: YAGEO
+    vendor: LCSC
+    vendor_sku: C95204
+    product_url: https://www.lcsc.com/product-detail/C95204.html
+    notes: Extended SKU 3/3; +/-0.1% +/-25ppm/C thin film
+  units:
+  - id: unt_01ma3edbr1dzxvxnc0q6v335e8
+    unit_number: 1
+    block: precision_fwr
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_PREAMP_OUT
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_FF_MID
+- id: cmp_01ma3edbr1v1p2bqbfbx86srj8
+  refdes: R12
+  symbol_id: Device:R
+  value: 10k 0.1%
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: extended_smd
+  sourcing:
+    lcsc: C95204
+    mpn: RT0603BRD0710KL
+    manufacturer: YAGEO
+    vendor: LCSC
+    vendor_sku: C95204
+    product_url: https://www.lcsc.com/product-detail/C95204.html
+    notes: Extended SKU 3/3; +/-0.1% +/-25ppm/C thin film
+  units:
+  - id: unt_01ma3edbr1e2bj6tg4kkp9rvt4
+    unit_number: 1
+    block: precision_fwr
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_FF_MID
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_RECT_SUM
+- id: cmp_01ma3edbr11233fwb9fwswnw8e
+  refdes: R13
+  symbol_id: Device:R
+  value: 10k 0.1%
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: extended_smd
+  sourcing:
+    lcsc: C95204
+    mpn: RT0603BRD0710KL
+    manufacturer: YAGEO
+    vendor: LCSC
+    vendor_sku: C95204
+    product_url: https://www.lcsc.com/product-detail/C95204.html
+    notes: Extended SKU 3/3; +/-0.1% +/-25ppm/C thin film
+  units:
+  - id: unt_01ma3edbr1mp0nm0b6q2n38acs
+    unit_number: 1
+    block: precision_fwr
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_RECT_SUM
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_FWR_FB_MID
+- id: cmp_01ma3edbr1anwy469n43dsd37p
+  refdes: R14
+  symbol_id: Device:R
+  value: 10k 0.1%
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: extended_smd
+  sourcing:
+    lcsc: C95204
+    mpn: RT0603BRD0710KL
+    manufacturer: YAGEO
+    vendor: LCSC
+    vendor_sku: C95204
+    product_url: https://www.lcsc.com/product-detail/C95204.html
+    notes: Extended SKU 3/3; +/-0.1% +/-25ppm/C thin film
+  units:
+  - id: unt_01ma3edbr1108rxdacjthvge3d
+    unit_number: 1
+    block: precision_fwr
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_FWR_FB_MID
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_RECT_OUT
+- id: cmp_01ma3edbr1217gwsfv2j3r7q8m
+  refdes: R15
+  symbol_id: Device:R
+  value: 1k
+  footprint: Resistor_SMD:R_0603_1608Metric
+  assembly_bucket: basic_smd
+  sourcing:
+    lcsc: C21190
+    mpn: 0603WAF1001T5E
+    manufacturer: UNI-ROYAL
+    vendor: LCSC
+    vendor_sku: C21190
+    product_url: https://www.lcsc.com/product-detail/C21190.html
+    notes: RECT OUT 1k output protection
+  units:
+  - id: unt_01ma3edbr1jr7c3ye2fzhbj20t
+    unit_number: 1
+    block: rect_output
+    pins:
+    - number: '1'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_RECT_BUF
+    - number: '2'
+      name: '~'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_RECT_OUT_JACK
+- id: cmp_01ma3edbr1e0wjqej8p6hktvvx
+  refdes: J2
+  symbol_id: Connector_Audio:AudioJack2_SwitchT
+  value: RECT OUT
+  footprint: Connector_Audio:Jack_3.5mm_QingPu_WQP-PJ398SM_Vertical_CircularHoles
+  assembly_bucket: manual_tht
+  sourcing:
+    mpn: WQP-PJ398SM
+    manufacturer: QingPu
+    vendor: Thonk
+    vendor_sku: PJ398SM
+    product_url: https://www.thonk.co.uk/shop/3-5mm-jacks/
+    notes: Rectifier output jack; TN pin explicitly marked No-Connect
+  units:
+  - id: unt_01ma3edbr1xdv964brnaxz3hwb
+    unit_number: 1
+    block: rect_output
+    pins:
+    - number: T
+      name: T
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_RECT_OUT_JACK
+    - number: TN
+      name: TN
+      electrical_type: passive
+      state:
+        kind: no_connect
+    - number: S
+      name: S
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+- id: cmp_01ma3edbr1h73d6mrs0kje1tm9
+  refdes: TP1
+  symbol_id: Connector:TestPoint
+  value: GND
+  footprint: TestPoint:TestPoint_Keystone_5000-5004_Miniature
+  assembly_bucket: dnp
+  sourcing:
+    lcsc: C5199801
+    mpn: RH-5001
+    manufacturer: Ronghe
+    vendor: LCSC
+    vendor_sku: C5199801
+    product_url: https://www.lcsc.com/product-detail/C5199801.html
+    notes: DNP B.Cu bring-up test point
+  units:
+  - id: unt_01ma3edbr15wxyrcpayscr1tv3
+    unit_number: 1
+    block: test_points
+    pins:
+    - number: '1'
+      name: '1'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: GND
+- id: cmp_01ma3edbr17m50dshdv9p3z45b
+  refdes: TP2
+  symbol_id: Connector:TestPoint
+  value: +12V
+  footprint: TestPoint:TestPoint_Keystone_5000-5004_Miniature
+  assembly_bucket: dnp
+  sourcing:
+    lcsc: C5199801
+    mpn: RH-5001
+    manufacturer: Ronghe
+    vendor: LCSC
+    vendor_sku: C5199801
+    product_url: https://www.lcsc.com/product-detail/C5199801.html
+    notes: DNP B.Cu bring-up test point
+  units:
+  - id: unt_01ma3edbr1mgsn111p2xzw3gcd
+    unit_number: 1
+    block: test_points
+    pins:
+    - number: '1'
+      name: '1'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: +12V
+- id: cmp_01ma3edbr1aj9zdqn61gzhmp7f
+  refdes: TP3
+  symbol_id: Connector:TestPoint
+  value: -12V
+  footprint: TestPoint:TestPoint_Keystone_5000-5004_Miniature
+  assembly_bucket: dnp
+  sourcing:
+    lcsc: C5199801
+    mpn: RH-5001
+    manufacturer: Ronghe
+    vendor: LCSC
+    vendor_sku: C5199801
+    product_url: https://www.lcsc.com/product-detail/C5199801.html
+    notes: DNP B.Cu bring-up test point
+  units:
+  - id: unt_01ma3edbr157t3j7c5fkw8tkxe
+    unit_number: 1
+    block: test_points
+    pins:
+    - number: '1'
+      name: '1'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: -12V
+- id: cmp_01ma3edbr1701e7qvzjx3x7sxk
+  refdes: TP4
+  symbol_id: Connector:TestPoint
+  value: PRE
+  footprint: TestPoint:TestPoint_Keystone_5000-5004_Miniature
+  assembly_bucket: dnp
+  sourcing:
+    lcsc: C5199801
+    mpn: RH-5001
+    manufacturer: Ronghe
+    vendor: LCSC
+    vendor_sku: C5199801
+    product_url: https://www.lcsc.com/product-detail/C5199801.html
+    notes: DNP B.Cu bring-up test point
+  units:
+  - id: unt_01ma3edbr1w24fyb9fsc3j5jhc
+    unit_number: 1
+    block: test_points
+    pins:
+    - number: '1'
+      name: '1'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_PREAMP_OUT
+- id: cmp_01ma3edbr11ejz9nr6xj418xy6
+  refdes: TP5
+  symbol_id: Connector:TestPoint
+  value: RECT
+  footprint: TestPoint:TestPoint_Keystone_5000-5004_Miniature
+  assembly_bucket: dnp
+  sourcing:
+    lcsc: C5199801
+    mpn: RH-5001
+    manufacturer: Ronghe
+    vendor: LCSC
+    vendor_sku: C5199801
+    product_url: https://www.lcsc.com/product-detail/C5199801.html
+    notes: DNP B.Cu bring-up test point
+  units:
+  - id: unt_01ma3edbr1vecbjcs92ykfqg87
+    unit_number: 1
+    block: test_points
+    pins:
+    - number: '1'
+      name: '1'
+      electrical_type: passive
+      state:
+        kind: connected
+        net: NET_RECT_OUT
+nets:
+- id: net_01ma3edbqk5eqsdebpqevnq5fn
+  name: +12V
+  net_class: Power
+  power_rail:
+    externally_driven: true
+- id: net_01ma3edbqkn3p4czj32mmj5m3q
+  name: -12V
+  net_class: Power
+  power_rail:
+    externally_driven: true
+- id: net_01ma3edbqk224emb2nmh927tx2
+  name: GND
+  net_class: Power
+  power_rail:
+    externally_driven: true
+- id: net_01ma3edbqk1heprm7p24t5ngth
+  name: NET_PWR_POS_RAW
+  net_class: Power
+- id: net_01ma3edbqkx1pqt0v917rkqgnk
+  name: NET_PWR_NEG_RAW
+  net_class: Power
+- id: net_01ma3edbqkhwhpbpq8fcy46316
+  name: NET_POS_PROT
+  net_class: Power
+- id: net_01ma3edbqk204x0a53px5s00wv
+  name: NET_NEG_PROT
+  net_class: Power
+- id: net_01ma3edbqkfr3mqm4tm8nf02j5
+  name: NET_IN_JACK
+- id: net_01ma3edbqkfx7qa96tjzxc2ad7
+  name: NET_IN_AC
+- id: net_01ma3edbqk12zad4a3tek77xxc
+  name: NET_GAIN_WIPER
+- id: net_01ma3edbqkdx3pbzsxnzq1zf8y
+  name: NET_U1A_POS
+- id: net_01ma3edbqkbp3ndhw8h5mrrv9f
+  name: NET_U1A_INV
+- id: net_01ma3edbqknpk3h2z3mk2axn33
+  name: NET_U1A_CG
+- id: net_01ma3edbqkf3nppqfysy230373
+  name: NET_PREAMP_OUT
+- id: net_01ma3edbqkvxteyaypactdyb0p
+  name: NET_FF_MID
+- id: net_01ma3edbqkkwzgwmyhjd82ahjd
+  name: NET_U1B_INV
+- id: net_01ma3edbqkrn1bzxp7mjcdqhag
+  name: NET_U1B_OUT
+- id: net_01ma3edbqkxjcv5zahvqc9xnqe
+  name: NET_RECT_HALF
+- id: net_01ma3edbqkzx592jfqfb49xg2t
+  name: NET_RECT_SUM
+- id: net_01ma3edbqkrex0drtb4a3zv9nx
+  name: NET_FWR_FB_MID
+- id: net_01ma3edbqk2h45eq5f9bdpbar1
+  name: NET_RECT_OUT
+- id: net_01ma3edbqkxx3p3d6bhsjff5k7
+  name: NET_RECT_BUF
+- id: net_01ma3edbqk2ps3t3f1y6zb5xz5
+  name: NET_RECT_OUT_JACK
