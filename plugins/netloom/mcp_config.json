@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "netloom": {
+      "command": "netloom",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}
