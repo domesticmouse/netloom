@@ -91,6 +91,8 @@ pub enum Command {
     Check(CheckArgs),
     /// Progressive-discovery summary of the Circuit, optionally filtered by `--search`.
     Describe(DescribeArgs),
+    /// Start the stdio MCP server (`rmcp`) exposing all 13 dual-mode Netloom tools.
+    Mcp,
     /// Search the JLCPCB/LCSC SMD parts catalog and cache datasheets locally.
     Parts(PartsArgs),
     /// Execute a read-only SQL query against the derived `:memory:` SQLite projection.
