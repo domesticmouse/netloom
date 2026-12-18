@@ -294,6 +294,19 @@ fn dispatch_headless_export(
             );
         }
     };
+    let layout = match store.load_layout() {
+        Ok(l) => l,
+        Err(err) => {
+            return Response::failure(
+                ResponseMeta {
+                    mode: ExecutionMode::Headless,
+                    revision: circuit.revision,
+                    dirty: false,
+                },
+                &err,
+            );
+        }
+    };
     let target_dir = resolve_export_out_dir(out_dir, store);
     let meta = ResponseMeta {
         mode: ExecutionMode::Headless,
@@ -303,6 +316,7 @@ fn dispatch_headless_export(
     match export_to_dir(
         &circuit,
         &symbols,
+        layout.as_ref(),
         &store.paths().board_name(),
         &target_dir,
         ExportOptions { net, sch, bom },

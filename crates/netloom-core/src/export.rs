@@ -1,9 +1,14 @@
-//! Deterministic KiCad 10 `.net` (version E) S-expression netlist exporter and
-//! 4-column JLCPCB SMD assembly BOM CSV exporter derived strictly from the layout-free
-//! `Circuit` model (ADR-0001).
+//! Deterministic KiCad 10 `.net` (version E) S-expression netlist exporter,
+//! flattened `.kicad_sch` schematic exporter, and 4-column JLCPCB SMD assembly BOM CSV exporter
+//! (ADR-0001).
 //!
 //! Deleting or mutating `<board>.layout.yaml` never changes netlist connectivity or BOM output,
+//! `.kicad_sch` honors `<board>.layout.yaml` with a deterministic grid/block auto-layout fallback,
 //! and non-electrical **Review Pins** are strictly excluded from all exports.
+
+mod schematic;
+
+pub use schematic::{KICAD_SCH_VERSION, SchematicStats, render_kicad_schematic};
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
@@ -11,7 +16,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::error::CoreError;
-use crate::model::{AssemblyBucket, Circuit, Component, PinElectricalType, PinState};
+use crate::model::{AssemblyBucket, Circuit, Component, PinElectricalType, PinState, SheetLayout};
 use crate::persistence::atomic_write;
 use crate::protocol::{ExportArtifactKind, ExportResult, ExportedArtifact};
 use crate::symbol::sexpr::SExpr;
@@ -34,11 +39,11 @@ pub struct ExportOptions {
 impl ExportOptions {
     /// Resolves effective export targets.
     ///
-    /// When all three flags are `false`, defaults to exporting `.net` and JLCPCB BOM CSV
-    /// (all currently implemented handoff formats).
+    /// When all three flags are `false`, defaults to exporting all three handoff formats:
+    /// `.net`, `.kicad_sch`, and JLCPCB BOM CSV.
     pub const fn resolve(self) -> (bool, bool, bool) {
         if !self.net && !self.sch && !self.bom {
-            (true, false, true)
+            (true, true, true)
         } else {
             (self.net, self.sch, self.bom)
         }
@@ -65,24 +70,19 @@ pub struct BomStats {
 
 /// Exports requested KiCad 10 handoff artifacts atomically into `out_dir`.
 ///
-/// Outputs are derived strictly from the layout-free `circuit` (and optional `symbols`
-/// lockfile metadata for `.net` `libparts`). Requesting `sch: true` returns a clean
-/// `CoreError::Validation` error without writing partial files until schematic export (#16)
-/// is implemented.
+/// - `.net` and JLCPCB BOM CSV are derived strictly from the layout-free `circuit` (and `symbols`
+///   lockfile metadata for `.net` `libparts`).
+/// - `.kicad_sch` embeds flattened `lib_symbols` from `symbols` and places Units using `layout`
+///   when present, falling back to a deterministic grid/block auto-layout when absent or incomplete.
 pub fn export_to_dir(
     circuit: &Circuit,
     symbols: &SymbolLibrary,
+    layout: Option<&SheetLayout>,
     board_stem: &str,
     out_dir: &Path,
     options: ExportOptions,
 ) -> Result<ExportResult, CoreError> {
     let (want_net, want_sch, want_bom) = options.resolve();
-
-    if want_sch {
-        return Err(CoreError::Validation(
-            "KiCad 10 schematic (.kicad_sch) export is not yet implemented (tracked in #16); use --net and/or --bom".to_owned(),
-        ));
-    }
 
     let stem = normalize_board_stem(board_stem, &circuit.name);
     let source_name = format!("{stem}.circuit.yaml");
@@ -90,6 +90,9 @@ pub fn export_to_dir(
     let mut artifacts = Vec::new();
     let mut netlist_components = None;
     let mut netlist_nets = None;
+    let mut schematic_units = None;
+    let mut schematic_pwr_flags = None;
+    let mut schematic_no_connects = None;
     let mut bom_rows = None;
     let mut bom_placements = None;
 
@@ -104,6 +107,20 @@ pub fn export_to_dir(
         });
         netlist_components = Some(stats.component_count);
         netlist_nets = Some(stats.net_count);
+    }
+
+    if want_sch {
+        let (sch_text, stats) = render_kicad_schematic(circuit, symbols, layout, &stem);
+        let sch_path = out_dir.join(format!("{stem}.kicad_sch"));
+        atomic_write(&sch_path, sch_text.as_bytes())?;
+        artifacts.push(ExportedArtifact {
+            kind: ExportArtifactKind::Schematic,
+            path: sch_path.to_string_lossy().into_owned(),
+            bytes: sch_text.len(),
+        });
+        schematic_units = Some(stats.unit_count);
+        schematic_pwr_flags = Some(stats.pwr_flag_count);
+        schematic_no_connects = Some(stats.no_connect_count);
     }
 
     if want_bom {
@@ -124,6 +141,9 @@ pub fn export_to_dir(
         artifacts,
         netlist_components,
         netlist_nets,
+        schematic_units,
+        schematic_pwr_flags,
+        schematic_no_connects,
         bom_rows,
         bom_placements,
     })
@@ -768,8 +788,8 @@ mod tests {
     use crate::model::{Net, Pin, ReviewPin, ReviewTarget, Sourcing, Unit};
 
     #[test]
-    fn export_options_resolve_defaults_to_net_and_bom() {
-        assert_eq!(ExportOptions::default().resolve(), (true, false, true));
+    fn export_options_resolve_defaults_to_all_three_formats() {
+        assert_eq!(ExportOptions::default().resolve(), (true, true, true));
         assert_eq!(
             ExportOptions {
                 net: true,
@@ -1049,39 +1069,37 @@ mod tests {
         assert!(!bom.contains("#PWR01"));
         assert!(!bom.contains("SECRET_REVIEW_PIN_NOTE"));
 
-        // Verify export_to_dir rejects --sch cleanly without writing partial files
+        // Verify export_to_dir writes all three artifacts (.net, .kicad_sch, BOM CSV) by default
         let dir = tempfile::tempdir().unwrap();
-        let sch_err = export_to_dir(
-            &circuit,
-            &symbols,
-            "mini_board",
-            dir.path(),
-            ExportOptions {
-                net: true,
-                sch: true,
-                bom: true,
-            },
-        )
-        .unwrap_err();
-        assert!(matches!(sch_err, CoreError::Validation(_)));
-        assert!(!dir.path().join("mini_board.net").exists());
-        assert!(!dir.path().join("mini_board_jlcpcb_bom.csv").exists());
-
-        // Verify export_to_dir writes both artifacts cleanly by default
         let result = export_to_dir(
             &circuit,
             &symbols,
+            None,
             "mini_board",
             dir.path(),
             ExportOptions::default(),
         )
         .unwrap();
-        assert_eq!(result.artifacts.len(), 2);
+        assert_eq!(result.artifacts.len(), 3);
         assert_eq!(result.netlist_components, Some(6));
         assert_eq!(result.netlist_nets, Some(2));
+        assert_eq!(result.schematic_units, Some(6));
+        assert_eq!(result.schematic_pwr_flags, Some(1));
+        assert_eq!(result.schematic_no_connects, Some(1));
         assert_eq!(result.bom_rows, Some(2));
         assert_eq!(result.bom_placements, Some(3));
         assert!(dir.path().join("mini_board.net").exists());
+        assert!(dir.path().join("mini_board.kicad_sch").exists());
         assert!(dir.path().join("mini_board_jlcpcb_bom.csv").exists());
+
+        let sch_text = std::fs::read_to_string(dir.path().join("mini_board.kicad_sch")).unwrap();
+        assert!(SExpr::parse(&sch_text).is_ok());
+        assert!(sch_text.contains("power:PWR_FLAG"));
+        assert!(sch_text.contains("#FLG01"));
+        assert!(sch_text.contains("(no_connect"));
+        assert!(sch_text.contains("(dnp yes)"));
+        assert!(sch_text.contains("(in_bom no)"));
+        assert!(!sch_text.contains("SECRET_REVIEW_PIN_NOTE"));
+        assert!(!sch_text.contains("#PWR01"));
     }
 }

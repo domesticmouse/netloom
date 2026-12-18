@@ -142,6 +142,9 @@ fn append_jsonl_data(lines: &mut Vec<String>, data: &ResponseData) -> Result<()>
                 "artifact_count": export.artifacts.len(),
                 "netlist_components": export.netlist_components,
                 "netlist_nets": export.netlist_nets,
+                "schematic_units": export.schematic_units,
+                "schematic_pwr_flags": export.schematic_pwr_flags,
+                "schematic_no_connects": export.schematic_no_connects,
                 "bom_rows": export.bom_rows,
                 "bom_placements": export.bom_placements,
             }))?);
@@ -1062,6 +1065,16 @@ fn format_export_human(export: &ExportResult) -> String {
     if let (Some(comps), Some(nets)) = (export.netlist_components, export.netlist_nets) {
         let _ = writeln!(out, "Netlist: {comps} components, {nets} connected nets");
     }
+    if let (Some(units), Some(flags), Some(ncs)) = (
+        export.schematic_units,
+        export.schematic_pwr_flags,
+        export.schematic_no_connects,
+    ) {
+        let _ = writeln!(
+            out,
+            "Schematic: {units} units, {flags} PWR_FLAG(s), {ncs} no-connect(s)"
+        );
+    }
     if let (Some(rows), Some(placements)) = (export.bom_rows, export.bom_placements) {
         let _ = writeln!(
             out,
@@ -1084,6 +1097,16 @@ fn format_export_agent(export: &ExportResult) -> String {
     );
     if let (Some(comps), Some(nets)) = (export.netlist_components, export.netlist_nets) {
         let _ = write!(out, " netlist_components={comps} netlist_nets={nets}");
+    }
+    if let (Some(units), Some(flags), Some(ncs)) = (
+        export.schematic_units,
+        export.schematic_pwr_flags,
+        export.schematic_no_connects,
+    ) {
+        let _ = write!(
+            out,
+            " schematic_units={units} schematic_pwr_flags={flags} schematic_no_connects={ncs}"
+        );
     }
     if let (Some(rows), Some(placements)) = (export.bom_rows, export.bom_placements) {
         let _ = write!(out, " bom_rows={rows} bom_placements={placements}");
@@ -1113,6 +1136,11 @@ mod tests {
                         bytes: 512,
                     },
                     ExportedArtifact {
+                        kind: ExportArtifactKind::Schematic,
+                        path: "/tmp/out/board.kicad_sch".to_owned(),
+                        bytes: 2048,
+                    },
+                    ExportedArtifact {
                         kind: ExportArtifactKind::JlcpcbBom,
                         path: "/tmp/out/board_jlcpcb_bom.csv".to_owned(),
                         bytes: 128,
@@ -1120,23 +1148,30 @@ mod tests {
                 ],
                 netlist_components: Some(35),
                 netlist_nets: Some(21),
+                schematic_units: Some(39),
+                schematic_pwr_flags: Some(3),
+                schematic_no_connects: Some(1),
                 bom_rows: Some(9),
                 bom_placements: Some(23),
             }),
         );
 
         let human = format_response(&resp, ResolvedPreset::Human, OutputFormat::Text).unwrap();
-        assert!(human.contains("Exported 2 artifact(s) to /tmp/out:"));
+        assert!(human.contains("Exported 3 artifact(s) to /tmp/out:"));
         assert!(human.contains("[netlist] /tmp/out/board.net (512 bytes)"));
+        assert!(human.contains("[schematic] /tmp/out/board.kicad_sch (2048 bytes)"));
         assert!(human.contains("[jlcpcb_bom] /tmp/out/board_jlcpcb_bom.csv (128 bytes)"));
         assert!(human.contains("Netlist: 35 components, 21 connected nets"));
+        assert!(human.contains("Schematic: 39 units, 3 PWR_FLAG(s), 1 no-connect(s)"));
         assert!(human.contains("JLCPCB BOM: 9 unique lines, 23 SMD placements"));
 
         let agent = format_response(&resp, ResolvedPreset::Agent, OutputFormat::Text).unwrap();
         assert!(agent.contains("out_dir=/tmp/out"));
         assert!(agent.contains("netlist:/tmp/out/board.net"));
+        assert!(agent.contains("schematic:/tmp/out/board.kicad_sch"));
         assert!(agent.contains("jlcpcb_bom:/tmp/out/board_jlcpcb_bom.csv"));
         assert!(agent.contains("netlist_components=35 netlist_nets=21"));
+        assert!(agent.contains("schematic_units=39 schematic_pwr_flags=3 schematic_no_connects=1"));
         assert!(agent.contains("bom_rows=9 bom_placements=23"));
 
         let jsonl = format_response(&resp, ResolvedPreset::Agent, OutputFormat::Jsonl).unwrap();
@@ -1144,11 +1179,15 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 5);
         assert_eq!(lines[1]["kind"], "export");
-        assert_eq!(lines[1]["artifact_count"], 2);
+        assert_eq!(lines[1]["artifact_count"], 3);
+        assert_eq!(lines[1]["schematic_units"], 39);
+        assert_eq!(lines[1]["schematic_pwr_flags"], 3);
+        assert_eq!(lines[1]["schematic_no_connects"], 1);
         assert_eq!(lines[2]["kind"], "artifact");
         assert_eq!(lines[3]["kind"], "artifact");
+        assert_eq!(lines[4]["kind"], "artifact");
     }
 
     fn meta(mode: ExecutionMode) -> ResponseMeta {

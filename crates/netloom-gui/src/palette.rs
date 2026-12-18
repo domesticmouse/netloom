@@ -77,7 +77,7 @@ pub enum PaletteAction {
     FitView,
     /// Persist unsaved Sheet Layout / Circuit changes to disk.
     SaveAll,
-    /// Export deterministic KiCad 10 `.net` netlist and 4-column JLCPCB BOM CSV (`Cmd+E`).
+    /// Export deterministic KiCad 10 `.net`, `.kicad_sch`, and 4-column JLCPCB BOM CSV (`Cmd+E`).
     ExportHandoff,
 }
 
@@ -281,12 +281,15 @@ fn action_entries() -> Vec<PaletteEntry> {
         },
         PaletteEntry {
             group: PaletteGroup::Actions,
-            label: "Export KiCad Netlist & JLCPCB BOM".to_owned(),
-            detail: "Export deterministic .net (version E) and 4-column JLCPCB BOM CSV (Cmd+E)"
+            label: "Export KiCad Schematic, Netlist & JLCPCB BOM".to_owned(),
+            detail: "Export deterministic .net, .kicad_sch, and 4-column JLCPCB BOM CSV (Cmd+E)"
                 .to_owned(),
             keywords: vec![
                 "export".to_owned(),
                 "kicad".to_owned(),
+                "schematic".to_owned(),
+                "sch".to_owned(),
+                "kicad_sch".to_owned(),
                 "netlist".to_owned(),
                 "net".to_owned(),
                 "bom".to_owned(),

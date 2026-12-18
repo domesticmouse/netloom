@@ -312,11 +312,11 @@ impl NetloomMcpServer {
         self.dispatch(params.board.as_deref(), Request::Save).await
     }
 
-    /// Exports deterministic KiCad 10 handoff artifacts (`.net` netlist and 4-column JLCPCB BOM CSV;
-    /// `.kicad_sch` schematic export is tracked in #16).
+    /// Exports deterministic KiCad 10 handoff artifacts (`.net` netlist, flattened `.kicad_sch`
+    /// schematic, and 4-column JLCPCB BOM CSV).
     #[tool(
         name = "export",
-        description = "Export deterministic KiCad 10 handoff artifacts (.net version E netlist and 4-column JLCPCB SMD BOM CSV) directly from the layout-free Circuit model. Defaults to net + bom when no format flags are specified; sch returns a domain error until #16.",
+        description = "Export deterministic KiCad 10 handoff artifacts (.net version E netlist, flattened .kicad_sch schematic with embedded lib_symbols and PWR_FLAG generation, and 4-column JLCPCB SMD BOM CSV). Defaults to all three formats (net + sch + bom) when no format flags are specified.",
         output_schema = schema_for_output::<Response>(),
         annotations(read_only_hint = false, idempotent_hint = true)
     )]

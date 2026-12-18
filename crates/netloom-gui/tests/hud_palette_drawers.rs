@@ -537,8 +537,8 @@ fn palette_indexes_export_action_and_session_exports_live_state() {
     let (board, _scene) = load_u1_fixture();
     let palette = PaletteIndex::build(&board.circuit);
 
-    // Verify Cmd+K palette exposes Export KiCad Netlist & JLCPCB BOM (Cmd+E).
-    for query in ["export", "netlist", "jlcpcb", "bom"] {
+    // Verify Cmd+K palette exposes Export KiCad Schematic, Netlist & JLCPCB BOM (Cmd+E).
+    for query in ["export", "schematic", "sch", "netlist", "jlcpcb", "bom"] {
         let hits = palette.search(query);
         assert!(
             hits.iter()
@@ -567,21 +567,41 @@ fn palette_indexes_export_action_and_session_exports_live_state() {
 
     let mut session = DocumentSession::open(&circuit_path).unwrap();
 
-    // Direct Cmd+E export writes both .net and JLCPCB BOM CSV into the board directory.
-    let direct_res = session.export_handoff(true, false, true, None).unwrap();
-    assert_eq!(direct_res.artifacts.len(), 2);
+    // Direct Cmd+E export writes .net, .kicad_sch, and JLCPCB BOM CSV into the board directory.
+    let direct_res = session.export_handoff(true, true, true, None).unwrap();
+    assert_eq!(direct_res.artifacts.len(), 3);
     assert_eq!(direct_res.netlist_components, Some(35));
     assert_eq!(direct_res.netlist_nets, Some(23));
+    assert_eq!(direct_res.schematic_units, Some(39));
+    assert_eq!(direct_res.schematic_pwr_flags, Some(3));
+    assert_eq!(direct_res.schematic_no_connects, Some(1));
     assert_eq!(direct_res.bom_rows, Some(10));
     assert_eq!(direct_res.bom_placements, Some(23));
     assert!(tmp.path().join("envelope_follower_u1.net").exists());
+    assert!(tmp.path().join("envelope_follower_u1.kicad_sch").exists());
     assert!(
         tmp.path()
             .join("envelope_follower_u1_jlcpcb_bom.csv")
             .exists()
     );
 
-    // Apply an unsaved live IPC mutation, then export via live IPC -> reflects unsaved edit!
+    // Move a Unit in live in-memory SheetLayout without saving, apply a live IPC Circuit mutation,
+    // then export via live IPC -> reflects BOTH unsaved Circuit and unsaved SheetLayout edits!
+    let r15_unit_id = session
+        .circuit
+        .components
+        .iter()
+        .find(|c| c.refdes == "R15")
+        .unwrap()
+        .units[0]
+        .id
+        .clone();
+    assert!(session.layout_state.set_unit_positions_snapped(&[(
+        r15_unit_id.clone(),
+        254.0,
+        127.0
+    )]));
+
     let batch_resp = session.handle_ipc_request(Request::Batch {
         expected_revision: None,
         ops: vec![BatchOp::UpdateComponent {
@@ -599,7 +619,7 @@ fn palette_indexes_export_action_and_session_exports_live_state() {
     let ipc_out = tmp.path().join("ipc_out");
     let ipc_resp = session.handle_ipc_request(Request::Export {
         net: true,
-        sch: false,
+        sch: true,
         bom: true,
         out_dir: Some(ipc_out.to_string_lossy().into_owned()),
     });
@@ -611,4 +631,8 @@ fn palette_indexes_export_action_and_session_exports_live_state() {
     let live_bom =
         std::fs::read_to_string(ipc_out.join("envelope_follower_u1_jlcpcb_bom.csv")).unwrap();
     assert!(live_bom.contains("2.2k,R15,"));
+
+    let live_sch = std::fs::read_to_string(ipc_out.join("envelope_follower_u1.kicad_sch")).unwrap();
+    assert!(live_sch.contains("(at 254 127 0)"));
+    assert!(live_sch.contains("\"2.2k\""));
 }

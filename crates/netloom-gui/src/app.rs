@@ -702,7 +702,7 @@ impl SchematicView {
     }
 
     fn handle_export(&mut self, cx: &mut Context<Self>) {
-        match self.session.export_handoff(true, false, true, None) {
+        match self.session.export_handoff(true, true, true, None) {
             Ok(result) => {
                 let files: Vec<String> = result
                     .artifacts

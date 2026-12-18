@@ -32,12 +32,12 @@ fn copy_u1_board(dest_dir: &Path) -> PathBuf {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn cli_export_headless_net_bom_default_and_sch_error() {
+fn cli_export_headless_default_and_individual_formats() {
     let dir = tempfile::tempdir().unwrap();
     let board = copy_u1_board(dir.path());
     let out_default = dir.path().join("out_default");
 
-    // 1. Default (no --net/--bom flags) exports both .net and JLCPCB BOM CSV in JSON mode.
+    // 1. Default (no --net/--sch/--bom flags) exports .net, .kicad_sch, and JLCPCB BOM CSV in JSON mode.
     let output = Command::new(netloom_bin())
         .args([
             "--headless",
@@ -62,15 +62,19 @@ fn cli_export_headless_net_bom_default_and_sch_error() {
     assert_eq!(resp["data"]["kind"], "export");
     assert_eq!(resp["data"]["netlist_components"], 35);
     assert_eq!(resp["data"]["netlist_nets"], 23);
+    assert_eq!(resp["data"]["schematic_units"], 39);
+    assert_eq!(resp["data"]["schematic_pwr_flags"], 3);
+    assert_eq!(resp["data"]["schematic_no_connects"], 1);
     assert_eq!(resp["data"]["bom_rows"], 10);
     assert_eq!(resp["data"]["bom_placements"], 23);
-    assert_eq!(resp["data"]["artifacts"].as_array().unwrap().len(), 2);
+    assert_eq!(resp["data"]["artifacts"].as_array().unwrap().len(), 3);
 
     let golden_dir = u1_fixture_dir().join("golden");
     assert_eq!(
         fs::read(out_default.join("envelope_follower_u1.net")).unwrap(),
         fs::read(golden_dir.join("envelope_follower_u1.net")).unwrap()
     );
+    assert!(out_default.join("envelope_follower_u1.kicad_sch").exists());
     assert_eq!(
         fs::read(out_default.join("envelope_follower_u1_jlcpcb_bom.csv")).unwrap(),
         fs::read(golden_dir.join("envelope_follower_u1_jlcpcb_bom.csv")).unwrap()
@@ -120,7 +124,7 @@ fn cli_export_headless_net_bom_default_and_sch_error() {
     assert!(!out_bom.join("envelope_follower_u1.net").exists());
     assert!(out_bom.join("envelope_follower_u1_jlcpcb_bom.csv").exists());
 
-    // 4. --sch returns non-zero exit + clean VALIDATION domain error without writing partial files
+    // 4. --sch only writes only .kicad_sch
     let out_sch = dir.path().join("out_sch");
     let sch_out = Command::new(netloom_bin())
         .args([
@@ -130,25 +134,27 @@ fn cli_export_headless_net_bom_default_and_sch_error() {
             "--output-format",
             "json",
             "export",
-            "--net",
             "--sch",
-            "--bom",
             "--out-dir",
             out_sch.to_str().unwrap(),
         ])
         .output()
         .expect("run netloom export --sch");
-    assert!(!sch_out.status.success());
-    let sch_resp: Value = serde_json::from_slice(&sch_out.stdout).expect("parse sch JSON");
-    assert_eq!(sch_resp["ok"], false);
-    assert_eq!(sch_resp["error"]["code"], "VALIDATION");
     assert!(
-        sch_resp["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("#16")
+        sch_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&sch_out.stderr)
     );
-    assert!(!out_sch.exists());
+    let sch_resp: Value = serde_json::from_slice(&sch_out.stdout).expect("parse sch JSON");
+    assert_eq!(sch_resp["ok"], true);
+    assert_eq!(sch_resp["data"]["artifacts"].as_array().unwrap().len(), 1);
+    assert_eq!(sch_resp["data"]["artifacts"][0]["kind"], "schematic");
+    assert_eq!(sch_resp["data"]["schematic_units"], 39);
+    assert_eq!(sch_resp["data"]["schematic_pwr_flags"], 3);
+    assert_eq!(sch_resp["data"]["schematic_no_connects"], 1);
+    assert!(out_sch.join("envelope_follower_u1.kicad_sch").exists());
+    assert!(!out_sch.join("envelope_follower_u1.net").exists());
+    assert!(!out_sch.join("envelope_follower_u1_jlcpcb_bom.csv").exists());
 }
 
 #[test]

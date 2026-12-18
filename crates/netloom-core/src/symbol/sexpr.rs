@@ -90,6 +90,14 @@ impl SExpr {
                         items.first().and_then(Self::as_str),
                         Some(
                             "kicad_symbol_lib"
+                                | "kicad_sch"
+                                | "lib_symbols"
+                                | "sheet_instances"
+                                | "instances"
+                                | "wire"
+                                | "label"
+                                | "global_label"
+                                | "no_connect"
                                 | "symbol"
                                 | "property"
                                 | "pin"

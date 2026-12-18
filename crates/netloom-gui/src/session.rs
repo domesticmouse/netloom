@@ -695,8 +695,8 @@ impl DocumentSession {
         })
     }
 
-    /// Exports KiCad 10 handoff artifacts directly from the live in-memory `Circuit`
-    /// and `SymbolLibrary` (defaulting `out_dir` to the board's parent directory).
+    /// Exports KiCad 10 handoff artifacts directly from the live in-memory `Circuit`,
+    /// `SymbolLibrary`, and `SheetLayout` (defaulting `out_dir` to the board's parent directory).
     pub fn export_handoff(
         &self,
         net: bool,
@@ -715,6 +715,7 @@ impl DocumentSession {
         export_to_dir(
             &self.circuit,
             &self.symbols,
+            Some(self.layout_state.layout()),
             &self.store.paths().board_name(),
             target_dir,
             ExportOptions { net, sch, bom },
