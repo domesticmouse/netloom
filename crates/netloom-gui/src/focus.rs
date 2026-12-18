@@ -339,3 +339,369 @@ fn union_rect(rects: impl IntoIterator<Item = WorldRect>) -> Option<WorldRect> {
     }
     Some(acc)
 }
+
+#[cfg(test)]
+mod tests {
+    use netloom_core::erc::{ErcDiagnostic, ErcSeverity};
+    use netloom_core::model::{
+        AssemblyBucket, Block, Net, Pin, PinElectricalType, SheetLayout, Sourcing, UnitPlacement,
+    };
+    use netloom_core::symbol::SymbolLibrary;
+
+    use super::*;
+
+    #[allow(clippy::too_many_lines)]
+    fn sample_circuit_and_scene() -> (Circuit, SceneCache) {
+        let mut circuit = Circuit::new("focus_test");
+        let mut b1 = Block::new("B1", None, None);
+        b1.id = "blk_1".into();
+        let mut b2 = Block::new("B2", None, None);
+        b2.id = "blk_2".into();
+        circuit.blocks.push(b1);
+        circuit.blocks.push(b2);
+
+        let mut u1_a = Unit::new(
+            1,
+            Some("A"),
+            Some("B1"),
+            vec![
+                Pin::new("1", "IN", PinElectricalType::Input),
+                Pin::new("2", "OUT", PinElectricalType::Output),
+            ],
+        );
+        u1_a.id = "unt_1a".into();
+        let mut u1_b = Unit::new(
+            2,
+            Some("B"),
+            Some("B1"),
+            vec![Pin::new("3", "AUX", PinElectricalType::Passive)],
+        );
+        u1_b.id = "unt_1b".into();
+        circuit.components.push(Component {
+            id: "cmp_1".into(),
+            refdes: "U1".into(),
+            symbol_id: "Lib:Dual".into(),
+            value: "TL072".into(),
+            footprint: None,
+            sourcing: Sourcing::default(),
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            units: vec![u1_a, u1_b],
+        });
+
+        let mut u2_a = Unit::new(
+            1,
+            None,
+            Some("B2"),
+            vec![Pin::new("1", "P1", PinElectricalType::Passive)],
+        );
+        u2_a.id = "unt_2a".into();
+        circuit.components.push(Component {
+            id: "cmp_2".into(),
+            refdes: "R1".into(),
+            symbol_id: "Lib:R".into(),
+            value: "10k".into(),
+            footprint: None,
+            sourcing: Sourcing::default(),
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            units: vec![u2_a],
+        });
+
+        let mut n1 = Net::new("VCC", None);
+        n1.id = "net_1".into();
+        let mut n2 = Net::new("GND", None);
+        n2.id = "net_2".into();
+        circuit.nets.push(n1);
+        circuit.nets.push(n2);
+
+        let mut layout = SheetLayout::default();
+        layout.units.insert(
+            "unt_1a".into(),
+            UnitPlacement {
+                x: 0.0,
+                y: 0.0,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+        );
+        layout.units.insert(
+            "unt_1b".into(),
+            UnitPlacement {
+                x: 40.0,
+                y: 0.0,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+        );
+        layout.units.insert(
+            "unt_2a".into(),
+            UnitPlacement {
+                x: 200.0,
+                y: 200.0,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+        );
+
+        let symbols = SymbolLibrary::parse(
+            r#"(kicad_symbol_lib (version 20241209) (generator netloom)
+                (symbol "Lib:Dual"
+                    (symbol "Dual_1_1"
+                        (pin input line (at -5.08 2.54 0) (length 2.54)
+                            (name "IN" (effects (font (size 1.27 1.27))))
+                            (number "1" (effects (font (size 1.27 1.27))))
+                        )
+                        (pin output line (at 5.08 -2.54 180) (length 2.54)
+                            (name "OUT" (effects (font (size 1.27 1.27))))
+                            (number "2" (effects (font (size 1.27 1.27))))
+                        )
+                    )
+                )
+            )"#,
+        )
+        .unwrap();
+        let scene = SceneCache::build(&circuit, &symbols, &layout, 1);
+        (circuit, scene)
+    }
+
+    #[test]
+    fn resolve_review_pin_target_handles_id_name_and_missing_for_all_variants() {
+        let (circuit, _) = sample_circuit_and_scene();
+        let mk = |target| ReviewPin::new(target, "a", "m", None);
+
+        // Block by id, by name, missing
+        assert_eq!(
+            resolve_review_pin_target(&circuit, &mk(ReviewTarget::Block { id: "blk_2".into() })),
+            Some(FocusTarget::Block("B2".into()))
+        );
+        assert_eq!(
+            resolve_review_pin_target(&circuit, &mk(ReviewTarget::Block { id: "B2".into() })),
+            Some(FocusTarget::Block("B2".into()))
+        );
+        assert_eq!(
+            resolve_review_pin_target(&circuit, &mk(ReviewTarget::Block { id: "NOPE".into() })),
+            None
+        );
+
+        // Component by id, by refdes, missing
+        assert_eq!(
+            resolve_review_pin_target(
+                &circuit,
+                &mk(ReviewTarget::Component { id: "cmp_2".into() })
+            ),
+            Some(FocusTarget::Component("cmp_2".into()))
+        );
+        assert_eq!(
+            resolve_review_pin_target(&circuit, &mk(ReviewTarget::Component { id: "R1".into() })),
+            Some(FocusTarget::Component("cmp_2".into()))
+        );
+        assert_eq!(
+            resolve_review_pin_target(&circuit, &mk(ReviewTarget::Component { id: "NOPE".into() })),
+            None
+        );
+
+        // Pin by component id, by refdes, specific pin on second unit, missing
+        assert_eq!(
+            resolve_review_pin_target(
+                &circuit,
+                &mk(ReviewTarget::Pin {
+                    component_id: "cmp_1".into(),
+                    pin_number: "3".into(),
+                })
+            ),
+            Some(FocusTarget::Pin {
+                unit_id: "unt_1b".into(),
+                component_id: "cmp_1".into(),
+                pin_number: "3".into(),
+            })
+        );
+        assert_eq!(
+            resolve_review_pin_target(
+                &circuit,
+                &mk(ReviewTarget::Pin {
+                    component_id: "U1".into(),
+                    pin_number: "2".into(),
+                })
+            ),
+            Some(FocusTarget::Pin {
+                unit_id: "unt_1a".into(),
+                component_id: "cmp_1".into(),
+                pin_number: "2".into(),
+            })
+        );
+        assert_eq!(
+            resolve_review_pin_target(
+                &circuit,
+                &mk(ReviewTarget::Pin {
+                    component_id: "U1".into(),
+                    pin_number: "99".into(),
+                })
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_review_pin_target(
+                &circuit,
+                &mk(ReviewTarget::Pin {
+                    component_id: "NOPE".into(),
+                    pin_number: "1".into(),
+                })
+            ),
+            None
+        );
+
+        // Net by id, by name, missing
+        assert_eq!(
+            resolve_review_pin_target(&circuit, &mk(ReviewTarget::Net { id: "net_2".into() })),
+            Some(FocusTarget::Net("GND".into()))
+        );
+        assert_eq!(
+            resolve_review_pin_target(&circuit, &mk(ReviewTarget::Net { id: "GND".into() })),
+            Some(FocusTarget::Net("GND".into()))
+        );
+        assert_eq!(
+            resolve_review_pin_target(&circuit, &mk(ReviewTarget::Net { id: "NOPE".into() })),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_erc_diagnostic_target_covers_net_pin_and_unit_addresses() {
+        let (circuit, _) = sample_circuit_and_scene();
+        let diag = |rule, target: &str| ErcDiagnostic {
+            rule,
+            severity: ErcSeverity::Error,
+            target: target.into(),
+            message: String::new(),
+            waived: false,
+            waiver_id: None,
+            waiver_rationale: None,
+        };
+
+        // UndrivenPowerRail: by net name, by net id, missing
+        assert_eq!(
+            resolve_erc_diagnostic_target(&circuit, &diag(ErcRule::UndrivenPowerRail, "GND")),
+            Some(FocusTarget::Net("GND".into()))
+        );
+        assert_eq!(
+            resolve_erc_diagnostic_target(&circuit, &diag(ErcRule::UndrivenPowerRail, "net_2")),
+            Some(FocusTarget::Net("GND".into()))
+        );
+        assert_eq!(
+            resolve_erc_diagnostic_target(&circuit, &diag(ErcRule::UndrivenPowerRail, "NOPE")),
+            None
+        );
+
+        // FloatingPin: specific pin on unit 2, missing pin
+        assert_eq!(
+            resolve_erc_diagnostic_target(&circuit, &diag(ErcRule::FloatingPin, "U1.3")),
+            Some(FocusTarget::Pin {
+                unit_id: "unt_1b".into(),
+                component_id: "cmp_1".into(),
+                pin_number: "3".into(),
+            })
+        );
+        assert_eq!(
+            resolve_erc_diagnostic_target(&circuit, &diag(ErcRule::FloatingPin, "U1.99")),
+            None
+        );
+
+        // UnusedMultiUnit: by unit id, by refdes.unit_number, missing
+        assert_eq!(
+            resolve_erc_diagnostic_target(&circuit, &diag(ErcRule::UnusedMultiUnit, "unt_1b")),
+            Some(FocusTarget::Unit("unt_1b".into()))
+        );
+        assert_eq!(
+            resolve_erc_diagnostic_target(&circuit, &diag(ErcRule::UnusedMultiUnit, "U1.2")),
+            Some(FocusTarget::Unit("unt_1b".into()))
+        );
+        assert_eq!(
+            resolve_erc_diagnostic_target(&circuit, &diag(ErcRule::UnusedMultiUnit, "U1.9")),
+            None
+        );
+    }
+
+    #[test]
+    fn focus_target_bounds_and_apply_focus_target_distinguish_components_pins_and_blocks() {
+        let (circuit, scene) = sample_circuit_and_scene();
+
+        // Component bounds pick only the matching component
+        let comp1_bounds =
+            focus_target_bounds(&scene, &FocusTarget::Component("cmp_1".into())).unwrap();
+        let comp2_bounds =
+            focus_target_bounds(&scene, &FocusTarget::Component("cmp_2".into())).unwrap();
+        assert_ne!(comp1_bounds, comp2_bounds);
+        assert!(comp2_bounds.min_x > 100.0);
+
+        // Block bounds pick only the matching block
+        let block1_bounds = focus_target_bounds(&scene, &FocusTarget::Block("B1".into())).unwrap();
+        let block2_bounds = focus_target_bounds(&scene, &FocusTarget::Block("B2".into())).unwrap();
+        assert_ne!(block1_bounds, block2_bounds);
+        assert!(block2_bounds.min_x > 100.0);
+
+        // Pin bounds distinguish pins 1 and 2 on the same unit
+        let pin1_bounds = focus_target_bounds(
+            &scene,
+            &FocusTarget::Pin {
+                unit_id: "unt_1a".into(),
+                component_id: "cmp_1".into(),
+                pin_number: "1".into(),
+            },
+        )
+        .unwrap();
+        let pin2_bounds = focus_target_bounds(
+            &scene,
+            &FocusTarget::Pin {
+                unit_id: "unt_1a".into(),
+                component_id: "cmp_1".into(),
+                pin_number: "2".into(),
+            },
+        )
+        .unwrap();
+        assert_ne!(pin1_bounds, pin2_bounds);
+        // Pin 1 is on the left (-5.08 mm) and Pin 2 is on the right (+5.08 mm), so swapping fails.
+        assert!(
+            pin1_bounds.min_x < pin2_bounds.min_x,
+            "expected pin 1 ({pin1_bounds:?}) left of pin 2 ({pin2_bounds:?})"
+        );
+
+        // apply_focus_target on Pin selects exact pin number
+        let mut selection = SelectionState::default();
+        let mut camera = Camera::default();
+        assert!(apply_focus_target(
+            &circuit,
+            &scene,
+            &mut selection,
+            &mut camera,
+            800.0,
+            600.0,
+            &FocusTarget::Pin {
+                unit_id: "unt_1a".into(),
+                component_id: "cmp_1".into(),
+                pin_number: "2".into(),
+            },
+        ));
+        assert_eq!(
+            selection
+                .selected_pin
+                .as_ref()
+                .map(|p| p.pin_number.as_str()),
+            Some("2")
+        );
+
+        // apply_focus_target on Block selects only units in that block
+        assert!(apply_focus_target(
+            &circuit,
+            &scene,
+            &mut selection,
+            &mut camera,
+            800.0,
+            600.0,
+            &FocusTarget::Block("B2".into()),
+        ));
+        assert!(selection.selected_units.contains("unt_2a"));
+        assert!(!selection.selected_units.contains("unt_1a"));
+    }
+}
