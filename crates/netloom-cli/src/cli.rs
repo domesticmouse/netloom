@@ -81,6 +81,8 @@ pub enum Command {
     Batch(BatchArgs),
     /// Progressive-discovery summary of the Circuit, optionally filtered by `--search`.
     Describe(DescribeArgs),
+    /// Execute a read-only SQL query against the derived `:memory:` SQLite projection.
+    Query(QueryArgs),
     /// Manage the flattened `<board>.symbols.kicad_sym` Symbol Definition lockfile.
     Symbol(SymbolArgs),
 }
@@ -107,6 +109,13 @@ pub struct DescribeArgs {
     /// Case-insensitive substring filter across Blocks, Components, Sourcing, and Nets.
     #[arg(long)]
     pub search: Option<String>,
+}
+
+/// Arguments for `netloom query`.
+#[derive(Debug, Args)]
+pub struct QueryArgs {
+    /// Read-only SQL query (`SELECT`, `WITH`, `VALUES`, `EXPLAIN`) to run against the Circuit projection.
+    pub sql: String,
 }
 
 /// Arguments for `netloom symbol`.

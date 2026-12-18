@@ -8,6 +8,7 @@ use crate::error::CoreError;
 use crate::model::{
     AssemblyBucket, Block, Circuit, Component, Net, Pin, PinState, ReviewTarget, Sourcing, Unit,
 };
+use crate::projection::CircuitProjection;
 use crate::protocol::{
     BatchOp, BatchResult, BlockSummary, ComponentSummary, DescribeResult, DescribeSummary,
     ExecutionMode, NetSummary, Request, Response, ResponseData, ResponseMeta, UnitSpec,
@@ -22,6 +23,70 @@ pub fn execute(circuit: &mut Circuit, request: Request, mode: ExecutionMode) -> 
     execute_with_symbols(circuit, &mut empty_symbols, request, mode)
 }
 
+/// Executes a `Request` against a `Circuit`, its flattened `SymbolLibrary` lockfile, and a
+/// persistent `:memory:` `CircuitProjection`, keeping the projection atomically synchronized
+/// after every successful `Request::Batch` mutation and serving `Request::Query` from it.
+pub fn execute_with_projection(
+    circuit: &mut Circuit,
+    symbols: &mut SymbolLibrary,
+    projection: &mut CircuitProjection,
+    request: Request,
+    mode: ExecutionMode,
+) -> Response {
+    match request {
+        Request::Query { sql } => {
+            if projection.synced_revision() != Some(circuit.revision)
+                && let Err(err) = projection.sync(circuit)
+            {
+                return Response::failure(
+                    ResponseMeta {
+                        mode,
+                        revision: circuit.revision,
+                        dirty: false,
+                    },
+                    &err,
+                );
+            }
+            match projection.query(&sql) {
+                Ok(result) => Response::success(
+                    ResponseMeta {
+                        mode,
+                        revision: circuit.revision,
+                        dirty: false,
+                    },
+                    ResponseData::Query(result),
+                ),
+                Err(err) => Response::failure(
+                    ResponseMeta {
+                        mode,
+                        revision: circuit.revision,
+                        dirty: false,
+                    },
+                    &err,
+                ),
+            }
+        }
+        other => {
+            let is_batch = matches!(other, Request::Batch { .. });
+            let resp = execute_with_symbols(circuit, symbols, other, mode);
+            if is_batch
+                && resp.ok
+                && let Err(err) = projection.sync(circuit)
+            {
+                return Response::failure(
+                    ResponseMeta {
+                        mode,
+                        revision: circuit.revision,
+                        dirty: mode == ExecutionMode::Ipc,
+                    },
+                    &err,
+                );
+            }
+            resp
+        }
+    }
+}
+
 /// Executes a `Request` against a `Circuit` and its flattened `SymbolLibrary` lockfile in memory,
 /// returning a uniform `Response`.
 ///
@@ -31,6 +96,8 @@ pub fn execute(circuit: &mut Circuit, request: Request, mode: ExecutionMode) -> 
 ///   In `ExecutionMode::Ipc`, marks `meta.dirty = true` on mutation; in `ExecutionMode::Headless`,
 ///   `meta.dirty = false` because callers persist immediately.
 /// - For `Request::Describe`: reads the Circuit without mutating it.
+/// - For `Request::Query`: builds a derived `:memory:` SQLite projection from the Circuit and
+///   executes a read-only SQL query against it.
 /// - For `Request::SymbolRefresh`: resolves and flattens Symbol Definitions into `symbols`.
 pub fn execute_with_symbols(
     circuit: &mut Circuit,
@@ -51,6 +118,18 @@ pub fn execute_with_symbols(
                 dirty: false,
             };
             Response::success(meta, ResponseData::Describe(result))
+        }
+        Request::Query { sql } => {
+            let outcome = CircuitProjection::from_circuit(circuit).and_then(|p| p.query(&sql));
+            let meta = ResponseMeta {
+                mode,
+                revision: circuit.revision,
+                dirty: false,
+            };
+            match outcome {
+                Ok(result) => Response::success(meta, ResponseData::Query(result)),
+                Err(err) => Response::failure(meta, &err),
+            }
         }
         Request::SymbolRefresh {
             kicad_lib_dirs,
@@ -154,6 +233,7 @@ fn apply_op(circuit: &mut Circuit, symbols: &SymbolLibrary, op: &BatchOp) -> Res
             parent_block.as_deref(),
             description.as_deref(),
         ),
+        BatchOp::RenameBlock { block, new_name } => apply_rename_block(circuit, block, new_name),
         BatchOp::RemoveBlock { block } => apply_remove_block(circuit, block),
         BatchOp::AddComponent {
             refdes,
@@ -176,6 +256,7 @@ fn apply_op(circuit: &mut Circuit, symbols: &SymbolLibrary, op: &BatchOp) -> Res
         ),
         BatchOp::UpdateComponent {
             component,
+            refdes,
             value,
             footprint,
             assembly_bucket,
@@ -183,6 +264,7 @@ fn apply_op(circuit: &mut Circuit, symbols: &SymbolLibrary, op: &BatchOp) -> Res
         } => apply_update_component(
             circuit,
             component,
+            refdes.as_deref(),
             value.as_deref(),
             footprint.as_ref(),
             *assembly_bucket,
@@ -197,6 +279,7 @@ fn apply_op(circuit: &mut Circuit, symbols: &SymbolLibrary, op: &BatchOp) -> Res
             net_class,
             power_rail,
         } => apply_add_net(circuit, name, net_class.as_deref(), *power_rail),
+        BatchOp::RenameNet { net, new_name } => apply_rename_net(circuit, net, new_name),
         BatchOp::RemoveNet { net } => apply_remove_net(circuit, net),
         BatchOp::ConnectPin { pin, net } => {
             let net_idx = resolve_net_index(circuit, net)?;
@@ -242,6 +325,36 @@ fn apply_add_block(
     circuit
         .blocks
         .push(Block::new(name, resolved_parent.as_deref(), description));
+    Ok(())
+}
+
+fn apply_rename_block(circuit: &mut Circuit, block: &str, new_name: &str) -> Result<(), CoreError> {
+    if new_name.trim().is_empty() {
+        return Err(CoreError::Validation("block name cannot be empty".into()));
+    }
+    let idx = resolve_block_index(circuit, block)?;
+    let old_name = circuit.blocks[idx].name.clone();
+    if old_name == new_name {
+        return Ok(());
+    }
+    if circuit.blocks.iter().any(|b| b.name == new_name) {
+        return Err(CoreError::Validation(format!(
+            "duplicate block name: {new_name}"
+        )));
+    }
+    new_name.clone_into(&mut circuit.blocks[idx].name);
+    for child in &mut circuit.blocks {
+        if child.parent_block.as_deref() == Some(old_name.as_str()) {
+            child.parent_block = Some(new_name.to_owned());
+        }
+    }
+    for comp in &mut circuit.components {
+        for unit in &mut comp.units {
+            if unit.block.as_deref() == Some(old_name.as_str()) {
+                unit.block = Some(new_name.to_owned());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -410,12 +523,28 @@ fn instantiate_units_from_specs(
 fn apply_update_component(
     circuit: &mut Circuit,
     component: &str,
+    refdes: Option<&str>,
     value: Option<&str>,
     footprint: Option<&Option<String>>,
     assembly_bucket: Option<AssemblyBucket>,
     sourcing: Option<&Sourcing>,
 ) -> Result<(), CoreError> {
     let idx = resolve_component_index(circuit, component)?;
+    if let Some(new_refdes) = refdes {
+        if new_refdes.trim().is_empty() {
+            return Err(CoreError::Validation(
+                "component refdes cannot be empty".into(),
+            ));
+        }
+        if circuit.components[idx].refdes != new_refdes
+            && circuit.components.iter().any(|c| c.refdes == new_refdes)
+        {
+            return Err(CoreError::Validation(format!(
+                "duplicate component refdes: {new_refdes}"
+            )));
+        }
+        new_refdes.clone_into(&mut circuit.components[idx].refdes);
+    }
     let comp = &mut circuit.components[idx];
     if let Some(v) = value {
         v.clone_into(&mut comp.value);
@@ -485,6 +614,35 @@ fn apply_add_net(
         None => Net::new(name, net_class),
     };
     circuit.nets.push(net);
+    Ok(())
+}
+
+fn apply_rename_net(circuit: &mut Circuit, net: &str, new_name: &str) -> Result<(), CoreError> {
+    if new_name.trim().is_empty() {
+        return Err(CoreError::Validation("net name cannot be empty".into()));
+    }
+    let idx = resolve_net_index(circuit, net)?;
+    let old_name = circuit.nets[idx].name.clone();
+    if old_name == new_name {
+        return Ok(());
+    }
+    if circuit.nets.iter().any(|n| n.name == new_name) {
+        return Err(CoreError::Validation(format!(
+            "duplicate net name: {new_name}"
+        )));
+    }
+    new_name.clone_into(&mut circuit.nets[idx].name);
+    for comp in &mut circuit.components {
+        for unit in &mut comp.units {
+            for pin in &mut unit.pins {
+                if matches!(&pin.state, PinState::Connected { net } if *net == old_name) {
+                    pin.state = PinState::Connected {
+                        net: new_name.to_owned(),
+                    };
+                }
+            }
+        }
+    }
     Ok(())
 }
 

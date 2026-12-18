@@ -37,6 +37,9 @@ fn run() -> Result<bool> {
         Command::Describe(describe_args) => Request::Describe {
             search: describe_args.search,
         },
+        Command::Query(query_args) => Request::Query {
+            sql: query_args.sql,
+        },
         Command::Symbol(symbol_args) => match symbol_args.command {
             SymbolSubcommand::Refresh(refresh_args) => parse_symbol_refresh_request(&refresh_args)?,
         },

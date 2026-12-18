@@ -106,6 +106,13 @@ pub enum BatchOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
     },
+    /// Renames a Block by name or UUID, updating child Block parent links and Unit assignments.
+    RenameBlock {
+        /// Existing Block name or UUID.
+        block: String,
+        /// New unique Block name.
+        new_name: String,
+    },
     /// Removes a Block by name or UUID (unassigning its Units).
     RemoveBlock {
         /// Block name or UUID.
@@ -138,6 +145,9 @@ pub enum BatchOp {
     UpdateComponent {
         /// Component refdes or UUID.
         component: String,
+        /// New unique reference designator, if renaming.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refdes: Option<String>,
         /// New value, if changing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<String>,
@@ -174,6 +184,13 @@ pub enum BatchOp {
         /// Present if this Net is a Power Rail.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         power_rail: Option<PowerRail>,
+    },
+    /// Renames a Net by name or UUID, updating all connected Pins referencing it.
+    RenameNet {
+        /// Existing Net name or UUID.
+        net: String,
+        /// New unique Net name.
+        new_name: String,
     },
     /// Removes a Net by name or UUID, resetting any connected Pins to floating.
     RemoveNet {
@@ -216,6 +233,11 @@ pub enum Request {
         /// Optional case-insensitive substring filter across Blocks, Components, Sourcing, and Nets.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         search: Option<String>,
+    },
+    /// Executes a read-only SQL query against the derived `:memory:` SQLite read projection.
+    Query {
+        /// Read-only SQL query string (`SELECT`, `WITH`, `VALUES`, `EXPLAIN`).
+        sql: String,
     },
     /// Refreshes the flattened `<board>.symbols.kicad_sym` lockfile from KiCad libraries,
     /// project-local `.kicad_sym` files, and/or inline pin-only custom Symbol Definitions.
@@ -368,20 +390,49 @@ pub struct DescribeResult {
     pub review_pins: Vec<ReviewPin>,
 }
 
+/// A typed scalar value returned in a SQL query result cell.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum QueryValue {
+    /// SQL `NULL`.
+    Null,
+    /// SQL `INTEGER` (64-bit signed).
+    Integer(i64),
+    /// SQL `REAL` (64-bit IEEE 754 float).
+    Real(f64),
+    /// SQL `TEXT` (UTF-8 string).
+    Text(String),
+    /// SQL `BLOB` (raw bytes).
+    Blob(Vec<u8>),
+}
+
+/// Result payload returned by `Request::Query`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct QueryResult {
+    /// Column names in result order.
+    pub columns: Vec<String>,
+    /// Result rows, each containing `columns.len()` values.
+    pub rows: Vec<Vec<QueryValue>>,
+    /// Total number of rows returned.
+    pub row_count: usize,
+}
+
 /// Typed payload carried inside a successful `Response`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ResponseData {
     /// Result of `Request::Batch`.
     Batch(BatchResult),
     /// Result of `Request::Describe`.
     Describe(DescribeResult),
+    /// Result of `Request::Query`.
+    Query(QueryResult),
     /// Result of `Request::SymbolRefresh`.
     SymbolRefresh(SymbolRefreshReport),
 }
 
 /// Uniform protocol response envelope returned by every command and query.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Response {
     /// Whether the request succeeded.
     pub ok: bool,

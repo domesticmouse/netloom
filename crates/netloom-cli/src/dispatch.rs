@@ -46,7 +46,7 @@ pub fn dispatch_headless(board_path: &Path, request: Request) -> Response {
                 ),
             }
         }
-        Request::Describe { .. } => match store.load_circuit() {
+        Request::Describe { .. } | Request::Query { .. } => match store.load_circuit() {
             Ok(mut circuit) => execute(&mut circuit, request, ExecutionMode::Headless),
             Err(err) => Response::failure(
                 ResponseMeta {
