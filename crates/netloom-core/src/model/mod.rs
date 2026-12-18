@@ -520,3 +520,30 @@ impl ReviewPin {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn circuit_defaults_schema_version_sourcing_is_empty_and_pin_types_as_str() {
+        let c: Circuit = serde_yaml_ng::from_str("name: demo\n").unwrap();
+        assert_eq!(c.schema_version, CIRCUIT_SCHEMA_VERSION);
+
+        assert!(Sourcing::default().is_empty());
+        assert!(
+            !(Sourcing {
+                lcsc: Some("C123".into()),
+                ..Sourcing::default()
+            })
+            .is_empty()
+        );
+
+        assert_eq!(PinElectricalType::Input.as_str(), "input");
+        assert_eq!(PinElectricalType::Output.as_str(), "output");
+        assert_eq!(PinElectricalType::Passive.as_str(), "passive");
+        assert_eq!(PinElectricalType::PowerIn.as_str(), "power_in");
+        assert_eq!(PinElectricalType::PowerOut.as_str(), "power_out");
+        assert_eq!(PinElectricalType::NoConnect.as_str(), "no_connect");
+    }
+}

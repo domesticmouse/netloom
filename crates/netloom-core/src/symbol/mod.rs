@@ -1468,3 +1468,256 @@ fn pin_to_sexpr(pin: &SymbolPin) -> SExpr {
     }
     SExpr::List(items)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-9, "expected {b}, got {a}");
+    }
+
+    #[test]
+    fn fill_type_parse_and_kicad_str_roundtrip() {
+        for (tok, expected) in [
+            ("none", FillType::None),
+            ("outline", FillType::Outline),
+            ("background", FillType::Background),
+        ] {
+            assert_eq!(FillType::parse(tok), expected);
+            assert_eq!(expected.as_kicad_str(), tok);
+        }
+        assert_eq!(FillType::parse("unknown"), FillType::None);
+    }
+
+    #[test]
+    fn parse_bool_field_and_has_hide_flag_cover_all_forms() {
+        let parse = |s: &str| SExpr::parse(s).unwrap();
+        assert_eq!(parse_bool_field(&parse("(in_bom yes)")), Some(true));
+        assert_eq!(parse_bool_field(&parse("(in_bom true)")), Some(true));
+        assert_eq!(parse_bool_field(&parse("(in_bom no)")), Some(false));
+        assert_eq!(parse_bool_field(&parse("(in_bom false)")), Some(false));
+        assert_eq!(parse_bool_field(&parse("(in_bom maybe)")), None);
+        assert_eq!(parse_bool_field(&parse("(in_bom)")), None);
+
+        assert!(has_hide_flag(&parse("(pin_numbers hide)")));
+        assert!(has_hide_flag(&parse("(pin_numbers (hide yes))")));
+        assert!(has_hide_flag(&parse("(pin_numbers (hide))")));
+        assert!(!has_hide_flag(&parse("(pin_numbers (hide no))")));
+        assert!(!has_hide_flag(&parse("(pin_numbers (other yes))")));
+        assert!(!has_hide_flag(&parse("(pin_numbers)")));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn parse_library_flags_prefix_inheritance_and_to_sexpr_roundtrip() {
+        let src = r##"
+(kicad_symbol_lib
+  (version 20231120)
+  (generator "kicad_symbol_editor")
+  (symbol "Other:AlreadyPrefixed"
+    (power)
+    (pin_numbers (hide yes))
+    (pin_names (offset 0.508) (hide no))
+    (property "Reference" "#PWR" (at 1.27 2.54 90) (hide no) (effects (font (size 1.27 1.27))))
+    (property "Value" "GND" (at 0 -1.27 0) (hide yes))
+    (property "Datasheet" "~" (at 0 0 0) (effects (hide yes)))
+    (property "CustomProp" "hello" (at 0 0 0))
+    (symbol "AlreadyPrefixed_0_1"
+      (polyline
+        (pts (xy 1.0 2.0) (xy 3.0 4.0))
+        (stroke (width 0.508) (type dash))
+        (fill (type outline))
+      )
+      (rectangle
+        (start -2.0 3.0) (end 4.0 -5.0)
+        (stroke (width 0.254) (type solid))
+        (fill (type background))
+      )
+      (circle
+        (center 1.5 -2.5) (radius 3.5)
+        (stroke (width 0.127) (type dot))
+        (fill (type none))
+      )
+      (arc
+        (start 0.0 1.0) (mid 1.0 2.0) (end 2.0 1.0)
+        (stroke (width 0.254) (type default))
+        (fill (type outline))
+      )
+      (text "LBL" (at 1.27 -2.54 90) (effects (font (size 2.54 3.81))))
+      (pin power_in line (at 2.54 5.08 180) (length 3.81) (name "GND") (number "1") (hide no))
+    )
+    (symbol "AlreadyPrefixed_1_2"
+      (pin passive line (at 0 0 0) (length 2.54) (name "DEMORGAN") (number "99"))
+    )
+  )
+  (symbol "BasePart"
+    (in_bom no)
+    (on_board no)
+    (pin_names (hide yes))
+    (property "Reference" "U" (at 0 0 0))
+    (property "Value" "Base" (at 0 0 0))
+    (symbol "BasePart_1_1"
+      (pin passive line (at -5.08 0 0) (length 2.54) (name "IN") (number "1") (hide yes))
+    )
+  )
+  (symbol "ChildPart"
+    (extends "BasePart")
+    (property "Value" "Child" (at 0 0 0))
+    (symbol "ChildPart_0_1"
+      (circle (center 0.5 0.5) (radius 1.0))
+    )
+  )
+  (symbol "DefaultFlags"
+    (property "Reference" "R" (at 0 0 0))
+    (symbol "DefaultFlags_1_1"
+      (pin passive line (at 0 0 0) (length 2.54) (name "A") (number "1"))
+    )
+  )
+)
+"##;
+
+        let lib = SymbolLibrary::parse_with_lib_prefix(src, "MyLib").unwrap();
+        assert_eq!(lib.version, 20_231_120);
+        assert_eq!(lib.generator, "kicad_symbol_editor");
+
+        // Already-qualified symbol keeps its prefix; unqualified gets "MyLib:"
+        let pwr = lib.symbols.get("Other:AlreadyPrefixed").unwrap();
+        assert!(pwr.is_power);
+        assert!(!pwr.in_bom);
+        assert!(!pwr.on_board);
+        assert!(pwr.pin_numbers_hide);
+        assert_eq!(pwr.pin_names_offset, Some(0.508));
+        assert!(!pwr.pin_names_hide);
+
+        // Properties: at, angle, hide (explicit yes/no and effects hide)
+        let ref_prop = pwr.properties.get("Reference").unwrap();
+        approx(ref_prop.at.x, 1.27);
+        approx(ref_prop.at.y, 2.54);
+        approx(ref_prop.angle, 90.0);
+        assert!(!ref_prop.hide);
+        assert!(pwr.properties.get("Value").unwrap().hide);
+        assert!(pwr.properties.get("Datasheet").unwrap().hide);
+
+        // Graphics in unit 0
+        assert_eq!(pwr.shared_graphics.len(), 5);
+        match &pwr.shared_graphics[0] {
+            SymbolGraphic::Polyline {
+                points,
+                stroke,
+                fill,
+            } => {
+                assert_eq!(points.len(), 2);
+                approx(points[0].x, 1.0);
+                approx(points[1].y, 4.0);
+                approx(stroke.width, 0.508);
+                assert_eq!(stroke.stroke_type, "dash");
+                assert_eq!(*fill, FillType::Outline);
+            }
+            other => panic!("expected polyline, got {other:?}"),
+        }
+        match &pwr.shared_graphics[1] {
+            SymbolGraphic::Rectangle {
+                start, end, fill, ..
+            } => {
+                approx(start.x, -2.0);
+                approx(start.y, 3.0);
+                approx(end.x, 4.0);
+                approx(end.y, -5.0);
+                assert_eq!(*fill, FillType::Background);
+            }
+            other => panic!("expected rectangle, got {other:?}"),
+        }
+        match &pwr.shared_graphics[2] {
+            SymbolGraphic::Circle {
+                center,
+                radius,
+                stroke,
+                fill,
+            } => {
+                approx(center.x, 1.5);
+                approx(center.y, -2.5);
+                approx(*radius, 3.5);
+                approx(stroke.width, 0.127);
+                assert_eq!(stroke.stroke_type, "dot");
+                assert_eq!(*fill, FillType::None);
+            }
+            other => panic!("expected circle, got {other:?}"),
+        }
+        match &pwr.shared_graphics[3] {
+            SymbolGraphic::Arc {
+                start, mid, end, ..
+            } => {
+                approx(start.y, 1.0);
+                approx(mid.x, 1.0);
+                approx(mid.y, 2.0);
+                approx(end.x, 2.0);
+            }
+            other => panic!("expected arc, got {other:?}"),
+        }
+        match &pwr.shared_graphics[4] {
+            SymbolGraphic::Text {
+                text,
+                at,
+                angle,
+                font_size,
+            } => {
+                assert_eq!(text, "LBL");
+                approx(at.x, 1.27);
+                approx(at.y, -2.54);
+                approx(*angle, 90.0);
+                approx(font_size.0, 2.54);
+                approx(font_size.1, 3.81);
+            }
+            other => panic!("expected text, got {other:?}"),
+        }
+
+        // Unit 0 pin normalized to unit 1; style 2 (De Morgan) ignored
+        let u1 = pwr.units.get(&1).unwrap();
+        assert_eq!(u1.pins.len(), 1);
+        let pin = &u1.pins[0];
+        assert_eq!(pin.number, "1");
+        approx(pin.at.x, 2.54);
+        approx(pin.at.y, 5.08);
+        approx(pin.angle, 180.0);
+        approx(pin.length, 3.81);
+        assert!(!pin.hide);
+
+        // Single-unit instantiate_units leaves unit name as None
+        let inst = pwr.instantiate_units();
+        assert_eq!(inst.len(), 1);
+        assert_eq!(inst[0].name, None);
+
+        // to_sexpr emits custom property once, emits _0_1 when shared_graphics non-empty,
+        // and emits pin_names when only offset is set
+        let pwr_rendered = pwr.to_sexpr().to_kicad_string();
+        assert!(pwr_rendered.contains("\"CustomProp\""));
+        assert!(pwr_rendered.contains("_0_1"));
+        assert!(pwr_rendered.contains("(pin_names"));
+        assert!(pwr_rendered.contains("(fill (type outline))"));
+        assert!(pwr_rendered.contains("(fill (type background))"));
+
+        // BasePart: explicit in_bom=no, on_board=no, pin_names hide=yes, empty shared_graphics
+        let base = lib.symbols.get("MyLib:BasePart").unwrap();
+        assert!(!base.in_bom);
+        assert!(!base.on_board);
+        assert!(base.pin_names_hide);
+        assert_eq!(base.pin_names_offset, None);
+        assert!(base.units.get(&1).unwrap().pins[0].hide);
+        let base_rendered = base.to_sexpr().to_kicad_string();
+        assert!(!base_rendered.contains("_0_1"));
+        assert!(base_rendered.contains("(pin_names"));
+
+        // ChildPart extends BasePart and adds shared_graphics
+        let child = lib.symbols.get("MyLib:ChildPart").unwrap();
+        assert_eq!(child.shared_graphics.len(), 1);
+        assert_eq!(child.units.get(&1).unwrap().pins.len(), 1);
+
+        // DefaultFlags: non-power defaults to in_bom=true, on_board=true
+        let def = lib.symbols.get("MyLib:DefaultFlags").unwrap();
+        assert!(!def.is_power);
+        assert!(def.in_bom);
+        assert!(def.on_board);
+        assert_eq!(def.units.get(&1).unwrap().pins.len(), 1);
+    }
+}

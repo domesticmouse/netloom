@@ -78,3 +78,14 @@ pub struct WireHint {
     /// Ordered polyline waypoints.
     pub waypoints: Vec<Point2D>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sheet_layout_defaults_schema_version_on_deserialize() {
+        let layout: SheetLayout = serde_yaml_ng::from_str("{}\n").unwrap();
+        assert_eq!(layout.schema_version, LAYOUT_SCHEMA_VERSION);
+    }
+}

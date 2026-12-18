@@ -287,3 +287,154 @@ fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), CoreError> {
         .map_err(|err| CoreError::Io(err.error))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::PinElectricalType;
+    use crate::protocol::PinSpec;
+    use crate::symbol::custom::{CustomSymbolSpec, CustomUnitSpec, materialize_custom_symbol};
+
+    fn sample_library() -> SymbolLibrary {
+        let mut lib = SymbolLibrary::new();
+        let def = materialize_custom_symbol(&CustomSymbolSpec {
+            symbol_id: "Custom:TestPart".into(),
+            reference_prefix: "U".into(),
+            value: Some("TestPart".into()),
+            footprint: None,
+            datasheet: None,
+            description: None,
+            units: vec![CustomUnitSpec {
+                unit_number: 1,
+                pins: vec![PinSpec {
+                    number: "1".into(),
+                    name: "A".into(),
+                    electrical_type: PinElectricalType::Passive,
+                }],
+            }],
+        })
+        .unwrap();
+        lib.insert(def);
+        lib
+    }
+
+    #[test]
+    fn load_layout_and_symbols_distinguish_not_found_from_other_io_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BoardStore::new(dir.path().join("board"));
+
+        // Missing files return Ok(None) / empty library
+        assert!(store.load_layout().unwrap().is_none());
+        assert!(store.load_symbols().unwrap().is_none());
+        assert!(store.load_symbol_library().unwrap().symbols.is_empty());
+
+        // Non-NotFound IO errors (directory at file path) must surface CoreError::Io
+        fs::create_dir(&store.paths().layout_yaml).unwrap();
+        fs::create_dir(&store.paths().symbols_kicad_sym).unwrap();
+        assert!(matches!(store.load_layout(), Err(CoreError::Io(_))));
+        assert!(matches!(store.load_symbols(), Err(CoreError::Io(_))));
+        assert!(matches!(store.load_symbol_library(), Err(CoreError::Io(_))));
+    }
+
+    #[test]
+    fn save_and_load_symbol_library_roundtrips_and_creates_nested_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BoardStore::new(dir.path().join("nested/sub/board"));
+        let lib = sample_library();
+
+        store.save_symbol_library(&lib).unwrap();
+        let loaded = store.load_symbol_library().unwrap();
+        assert!(loaded.symbols.contains_key("Custom:TestPart"));
+    }
+
+    #[test]
+    fn transact_board_initializes_preserves_symbols_and_propagates_io_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BoardStore::new(dir.path().join("nested_tx/board"));
+
+        // 1. Missing circuit initializes empty circuit + EMPTY_SYMBOL_LIB when saving circuit only
+        let name = store
+            .transact_board(|circuit, _syms| Ok((circuit.name.clone(), true, false)))
+            .unwrap();
+        assert_eq!(name, "board");
+        assert_eq!(
+            store.load_symbols().unwrap().as_deref(),
+            Some(EMPTY_SYMBOL_LIB)
+        );
+
+        // 2. Save a real symbol library, then transact_board(save_circuit=true, save_symbols=false)
+        //    must NOT clobber the existing symbol library with EMPTY_SYMBOL_LIB.
+        store.save_symbol_library(&sample_library()).unwrap();
+        store
+            .transact_board(|circuit, _syms| {
+                circuit.revision += 1;
+                Ok(((), true, false))
+            })
+            .unwrap();
+        assert!(
+            store
+                .load_symbol_library()
+                .unwrap()
+                .symbols
+                .contains_key("Custom:TestPart")
+        );
+
+        // 3. Non-NotFound IO error on circuit_yaml must propagate
+        let bad_store = BoardStore::new(dir.path().join("bad_board"));
+        fs::create_dir(&bad_store.paths().circuit_yaml).unwrap();
+        assert!(matches!(
+            bad_store.transact_board(|_, _| Ok(((), false, false))),
+            Err(CoreError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn transact_circuit_initializes_preserves_existing_symbols_and_propagates_io_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BoardStore::new(dir.path().join("tx_circuit/board"));
+
+        // Missing circuit initializes circuit + EMPTY_SYMBOL_LIB
+        store
+            .transact_circuit(|circuit| {
+                circuit.revision = 1;
+                Ok(((), true))
+            })
+            .unwrap();
+        assert_eq!(
+            store.load_symbols().unwrap().as_deref(),
+            Some(EMPTY_SYMBOL_LIB)
+        );
+
+        // Existing custom symbols must not be overwritten on subsequent transact_circuit
+        store.save_symbol_library(&sample_library()).unwrap();
+        store
+            .transact_circuit(|circuit| {
+                circuit.revision = 2;
+                Ok(((), true))
+            })
+            .unwrap();
+        assert!(
+            store
+                .load_symbol_library()
+                .unwrap()
+                .symbols
+                .contains_key("Custom:TestPart")
+        );
+
+        // Non-NotFound IO error on circuit_yaml must propagate
+        let bad_store = BoardStore::new(dir.path().join("bad_tx_circuit"));
+        fs::create_dir(&bad_store.paths().circuit_yaml).unwrap();
+        assert!(matches!(
+            bad_store.transact_circuit(|_| Ok(((), false))),
+            Err(CoreError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn atomic_write_creates_missing_parent_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("deep/nested/file.yaml");
+        atomic_write(&target, b"hello").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"hello");
+    }
+}

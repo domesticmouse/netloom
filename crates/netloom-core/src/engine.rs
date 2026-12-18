@@ -1216,3 +1216,287 @@ fn sourcing_matches(s: &Sourcing, f: &impl Fn(&str) -> bool) -> bool {
     .flatten()
     .any(f)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        AssemblyBucket, Block, Component, Net, Pin, PinElectricalType, PinState, Sourcing, Unit,
+    };
+
+    fn make_pin(num: &str, state: PinState) -> Pin {
+        Pin {
+            number: num.into(),
+            name: format!("P{num}"),
+            electrical_type: PinElectricalType::Passive,
+            state,
+        }
+    }
+
+    #[test]
+    fn execute_with_projection_syncs_when_circuit_revision_advances_out_of_band() {
+        let mut circuit = Circuit::new("proj-sync");
+        let mut symbols = SymbolLibrary::new();
+        let mut projection = CircuitProjection::new().unwrap();
+        projection.sync(&circuit).unwrap();
+
+        // Advance circuit out-of-band so projection.synced_revision() != Some(circuit.revision)
+        circuit.blocks.push(Block::new("PWR", None, None));
+        circuit.revision = 1;
+
+        let resp = execute_with_projection(
+            &mut circuit,
+            &mut symbols,
+            &mut projection,
+            Request::Query {
+                sql: "SELECT name FROM blocks".into(),
+            },
+            ExecutionMode::Headless,
+        );
+        assert!(resp.ok);
+        match resp.data {
+            Some(ResponseData::Query(q)) => assert_eq!(q.rows.len(), 1),
+            other => panic!("expected query data, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn execute_review_pin_increments_revision_from_zero_and_sets_dirty_by_mode() {
+        let mut circuit = Circuit::new("rp-rev");
+        assert_eq!(circuit.revision, 0);
+
+        let resp_ipc = execute_review_pin(
+            &mut circuit,
+            ReviewPinAction::Add {
+                target: ReviewTargetSpec::Circuit,
+                author: "alice".into(),
+                body: "check rails".into(),
+                owner: Some("   ".into()),
+            },
+            ExecutionMode::Ipc,
+        );
+        assert!(resp_ipc.ok);
+        assert_eq!(circuit.revision, 1);
+        assert!(resp_ipc.meta.dirty);
+        assert_eq!(circuit.review_pins[0].owner, None);
+
+        let pin_id = circuit.review_pins[0].id.clone();
+        let resp_headless = execute_review_pin(
+            &mut circuit,
+            ReviewPinAction::Resolve {
+                id: pin_id,
+                resolved: true,
+                author: Some("   ".into()),
+                note: Some("looks good".into()),
+            },
+            ExecutionMode::Headless,
+        );
+        assert!(resp_headless.ok);
+        assert_eq!(circuit.revision, 2);
+        assert!(!resp_headless.meta.dirty);
+        assert_eq!(
+            circuit.review_pins[0].messages.last().unwrap().author,
+            "system"
+        );
+    }
+
+    #[test]
+    fn add_erc_waiver_checks_rule_and_target_uniqueness_and_trims_blank_author() {
+        let mut circuit = Circuit::new("waiver-uniq");
+
+        apply_add_erc_waiver(&mut circuit, "floating_pin", "R1.1", "ok", Some("   ")).unwrap();
+        assert_eq!(circuit.erc_waivers[0].author, None);
+
+        // Same rule, different target -> allowed
+        apply_add_erc_waiver(&mut circuit, "floating_pin", "R1.2", "ok", Some("alice")).unwrap();
+        assert_eq!(circuit.erc_waivers[1].author.as_deref(), Some("alice"));
+
+        // Different rule, same target -> allowed
+        apply_add_erc_waiver(&mut circuit, "missing_smd_lcsc", "R1.1", "ok", None).unwrap();
+
+        // Exact duplicate (same rule + same target) -> rejected
+        let dup = apply_add_erc_waiver(&mut circuit, "floating_pin", "R1.1", "again", None);
+        assert!(matches!(dup, Err(CoreError::Validation(_))));
+    }
+
+    #[test]
+    fn remove_block_only_clears_matching_block_and_update_component_allows_same_refdes() {
+        let mut circuit = Circuit::new("blk-upd");
+        circuit.blocks.push(Block::new("B1", None, None));
+        circuit.blocks.push(Block::new("B2", None, None));
+        circuit.components.push(Component {
+            id: "c1".into(),
+            refdes: "R1".into(),
+            symbol_id: "Device:R".into(),
+            value: "10k".into(),
+            footprint: None,
+            sourcing: Sourcing::default(),
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            units: vec![Unit::new(1, None, Some("B1"), vec![])],
+        });
+        circuit.components.push(Component {
+            id: "c2".into(),
+            refdes: "R2".into(),
+            symbol_id: "Device:R".into(),
+            value: "20k".into(),
+            footprint: None,
+            sourcing: Sourcing::default(),
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            units: vec![Unit::new(1, None, Some("B2"), vec![])],
+        });
+
+        apply_remove_block(&mut circuit, "B1").unwrap();
+        assert_eq!(circuit.components[0].units[0].block, None);
+        assert_eq!(circuit.components[1].units[0].block.as_deref(), Some("B2"));
+
+        // Updating R1 with its own refdes is a no-op, not a duplicate error
+        apply_update_component(
+            &mut circuit,
+            "R1",
+            Some("R1"),
+            Some("12k"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(circuit.components[0].value, "12k");
+
+        // Renaming R1 to existing R2 must fail
+        assert!(matches!(
+            apply_update_component(&mut circuit, "R1", Some("R2"), None, None, None, None),
+            Err(CoreError::Validation(_))
+        ));
+
+        // resolve_unit_indices resolves second component (index 1, unit 0)
+        let (ci, ui) = resolve_unit_indices(&circuit, "R2.1").unwrap();
+        assert_eq!((ci, ui), (1, 0));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn build_describe_counts_pin_states_and_filters_every_field() {
+        let mut circuit = Circuit::new("desc-search");
+        circuit
+            .blocks
+            .push(Block::new("B_PARENT", None, Some("desc_parent")));
+        circuit
+            .blocks
+            .push(Block::new("B_CHILD", Some("B_PARENT"), None));
+        circuit.nets.push(Net::new("NET_A", Some("CLASS_ALPHA")));
+        circuit.nets.push(Net::new("NET_B", None));
+
+        circuit.components.push(Component {
+            id: "c_u1".into(),
+            refdes: "U1".into(),
+            symbol_id: "Sym:First".into(),
+            value: "VAL_FIRST".into(),
+            footprint: None,
+            sourcing: Sourcing::default(),
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            units: vec![Unit::new(
+                1,
+                None,
+                Some("B_PARENT"),
+                vec![
+                    make_pin(
+                        "1",
+                        PinState::Connected {
+                            net: "NET_A".into(),
+                        },
+                    ),
+                    make_pin(
+                        "2",
+                        PinState::Connected {
+                            net: "NET_A".into(),
+                        },
+                    ),
+                    make_pin("3", PinState::Floating),
+                    make_pin("4", PinState::Floating),
+                    make_pin("5", PinState::NoConnect),
+                    make_pin("6", PinState::NoConnect),
+                ],
+            )],
+        });
+        circuit.components.push(Component {
+            id: "c_u2".into(),
+            refdes: "U2".into(),
+            symbol_id: "Sym:UniqueSym".into(),
+            value: "VAL_UNIQUE".into(),
+            footprint: Some("FP_UNIQUE".into()),
+            sourcing: Sourcing {
+                lcsc: Some("LCSC_UNIQUE".into()),
+                ..Sourcing::default()
+            },
+            assembly_bucket: AssemblyBucket::ExtendedSmd,
+            units: vec![Unit::new(1, None, Some("B_CHILD"), vec![])],
+        });
+
+        let mut rp1 = ReviewPin::new(ReviewTarget::Circuit, "AUTH_Y", "BODY_Z", Some("OWN_X"));
+        rp1.id = "rp_unique_1".into();
+        circuit.review_pins.push(rp1);
+        circuit.review_pins.push(ReviewPin::new(
+            ReviewTarget::Circuit,
+            "other_auth",
+            "other_body",
+            None,
+        ));
+
+        // Unfiltered describe checks all counts
+        let all = build_describe(&circuit, None);
+        assert_eq!(all.blocks.len(), 2);
+        assert_eq!(all.components.len(), 2);
+        assert_eq!(all.nets.len(), 2);
+        assert_eq!(all.review_pins.len(), 2);
+        let u1 = &all.components[0].units[0];
+        assert_eq!(u1.connected_pins, 2);
+        assert_eq!(u1.floating_pins, 2);
+        assert_eq!(u1.no_connect_pins, 2);
+        let child_blk = all.blocks.iter().find(|b| b.name == "B_CHILD").unwrap();
+        assert_eq!(child_blk.units, vec!["U2.1"]);
+
+        // Review pin search filters (id, owner, author, body)
+        for needle in ["rp_unique_1", "OWN_X", "AUTH_Y", "BODY_Z"] {
+            let d = build_describe(&circuit, Some(needle));
+            assert_eq!(d.review_pins.len(), 1, "review_pin needle={needle}");
+        }
+
+        // Block search filters (name, parent_block, description, assigned unit)
+        assert_eq!(
+            build_describe(&circuit, Some("desc_parent")).blocks.len(),
+            1
+        );
+        assert_eq!(build_describe(&circuit, Some("B_PARENT")).blocks.len(), 2);
+        assert_eq!(build_describe(&circuit, Some("U2.1")).blocks.len(), 1);
+
+        // Component search filters (id, refdes, value, symbol_id, assembly_bucket, footprint, sourcing, unit block)
+        for needle in [
+            "c_u2",
+            "U2",
+            "VAL_UNIQUE",
+            "Sym:UniqueSym",
+            "extended_smd",
+            "FP_UNIQUE",
+            "LCSC_UNIQUE",
+            "B_CHILD",
+        ] {
+            let d = build_describe(&circuit, Some(needle));
+            assert_eq!(d.components.len(), 1, "component needle={needle}");
+            assert_eq!(d.components[0].refdes, "U2", "component needle={needle}");
+        }
+
+        // Net search filters (name, net_class, connected pin)
+        for needle in ["NET_A", "CLASS_ALPHA", "U1.1"] {
+            let d = build_describe(&circuit, Some(needle));
+            assert_eq!(d.nets.len(), 1, "net needle={needle}");
+            assert_eq!(d.nets[0].name, "NET_A", "net needle={needle}");
+        }
+
+        // Non-matching needle returns empty across all collections (kills sourcing_matches -> true)
+        let none = build_describe(&circuit, Some("NOMATCH_ZZZ"));
+        assert_eq!(none.blocks.len(), 0);
+        assert_eq!(none.components.len(), 0);
+        assert_eq!(none.nets.len(), 0);
+        assert_eq!(none.review_pins.len(), 0);
+    }
+}
