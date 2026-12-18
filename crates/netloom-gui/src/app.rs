@@ -42,7 +42,8 @@ use crate::minimap::{
 };
 use crate::palette::{PaletteAction, ThemeChoice};
 use crate::selection::{HitTarget, SelectionState};
-use crate::session::DocumentSession;
+use crate::session::{DocumentSession, ExternalSyncAction};
+use crate::watcher::{DiskCheckOutcome, start_gpui_file_watcher};
 
 mod gui_actions {
     #![allow(missing_docs)]
@@ -272,6 +273,63 @@ impl SchematicView {
             }
         }
         resp
+    }
+
+    /// Reconciles an `FSEvents` background disk check on the GPUI main thread, auto-reloading
+    /// clean documents or surfacing the non-destructive conflict banner on dirty documents.
+    pub(crate) fn handle_disk_check_outcome(
+        &mut self,
+        outcome: DiskCheckOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        match self.session.apply_disk_check(outcome) {
+            ExternalSyncAction::Suppressed => {}
+            ExternalSyncAction::Reloaded { changed_files } => {
+                self.selection.prune_for_circuit(&self.session.circuit);
+                self.drawers.waiver_draft = None;
+                self.drawers.new_review_pin_draft = None;
+                self.drawers.reply_draft = None;
+                self.drawers.refresh_erc(&self.session.circuit);
+                self.status_message =
+                    Some(format!("Reloaded {} from disk", changed_files.join(", ")));
+                cx.notify();
+            }
+            ExternalSyncAction::ConflictDetected(conflict) => {
+                self.status_message = Some(format!("External conflict: {}", conflict.summary()));
+                cx.notify();
+            }
+            ExternalSyncAction::ReadError(err) => {
+                self.status_message = Some(format!("External reload skipped: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Discards local unsaved edits and reloads the latest board state from disk.
+    pub(crate) fn handle_conflict_reload(&mut self, cx: &mut Context<Self>) {
+        match self.session.resolve_conflict_reload() {
+            Ok(()) => {
+                self.selection.prune_for_circuit(&self.session.circuit);
+                self.drawers.waiver_draft = None;
+                self.drawers.new_review_pin_draft = None;
+                self.drawers.reply_draft = None;
+                self.drawers.refresh_erc(&self.session.circuit);
+                self.status_message = Some("Reloaded from disk".to_owned());
+            }
+            Err(err) => {
+                self.status_message = Some(format!("Reload failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Dismisses the conflict banner while preserving all unsaved local edits intact.
+    pub(crate) fn handle_conflict_keep_local(&mut self, cx: &mut Context<Self>) {
+        if self.session.resolve_conflict_keep_local() {
+            self.status_message =
+                Some("Kept local changes — press Cmd+S to overwrite disk".to_owned());
+            cx.notify();
+        }
     }
 
     fn rebuild_scene(&mut self) {
@@ -1275,6 +1333,7 @@ impl Render for SchematicView {
         let bounds_cell = Rc::clone(&self.canvas_bounds);
 
         let top_hud = self.render_top_hud(cx);
+        let conflict_banner = self.render_conflict_banner(cx);
         let bottom_hud = self.render_bottom_hud(cx);
         let minimap = self.render_minimap(window, cx);
         let part_details_hud = self.render_part_details_hud(cx);
@@ -1367,6 +1426,7 @@ impl Render for SchematicView {
                 .size_full(),
             )
             .child(top_hud)
+            .when_some(conflict_banner, gpui_kit::ParentElement::child)
             .when_some(part_details_hud, gpui_kit::ParentElement::child)
             .when_some(active_drawer, gpui_kit::ParentElement::child)
             .child(bottom_hud)
@@ -1443,6 +1503,16 @@ pub fn run_app_with_socket(board: LoadedBoard, ipc_socket: Option<PathBuf>) {
                     view.update(cx, |v, _| {
                         v.status_message = Some(format!("IPC disabled: {err}"));
                     });
+                }
+            }
+            let board_paths = view.read(cx).session.store.paths().clone();
+            let weak_view_watcher = view.downgrade();
+            match start_gpui_file_watcher(board_paths, weak_view_watcher, cx) {
+                Ok(watcher_runtime) => {
+                    cx.set_global(watcher_runtime);
+                }
+                Err(err) => {
+                    eprintln!("netloom-gui: file watcher unavailable: {err}");
                 }
             }
             view.update(cx, |v, cx| v.focus_handle.focus(window, cx));

@@ -18,3 +18,4 @@ pub mod router;
 pub mod scene;
 pub mod selection;
 pub mod session;
+pub mod watcher;

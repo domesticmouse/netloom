@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use netloom_core::model::PinState;
+use netloom_core::model::{Circuit, PinState};
 
 use crate::scene::UnitScene;
 
@@ -181,5 +181,43 @@ impl SelectionState {
         self.illuminated_net
             .as_deref()
             .is_some_and(|active| active != net_name)
+    }
+
+    /// Removes any selected Component, Unit, Pin, or illuminated Net that no longer exists in `circuit`.
+    pub fn prune_for_circuit(&mut self, circuit: &Circuit) {
+        let valid_components: HashSet<&str> =
+            circuit.components.iter().map(|c| c.id.as_str()).collect();
+        let valid_units: HashSet<&str> = circuit
+            .components
+            .iter()
+            .flat_map(|c| c.units.iter().map(|u| u.id.as_str()))
+            .collect();
+        let valid_nets: HashSet<&str> = circuit.nets.iter().map(|n| n.name.as_str()).collect();
+
+        self.selected_units
+            .retain(|unit_id| valid_units.contains(unit_id.as_str()));
+
+        if self
+            .selected_component
+            .as_deref()
+            .is_some_and(|id| !valid_components.contains(id))
+        {
+            self.selected_component = None;
+        }
+
+        if self.selected_pin.as_ref().is_some_and(|pin| {
+            !valid_units.contains(pin.unit_id.as_str())
+                || !valid_components.contains(pin.component_id.as_str())
+        }) {
+            self.selected_pin = None;
+        }
+
+        if self
+            .illuminated_net
+            .as_deref()
+            .is_some_and(|net| !valid_nets.contains(net))
+        {
+            self.illuminated_net = None;
+        }
     }
 }
