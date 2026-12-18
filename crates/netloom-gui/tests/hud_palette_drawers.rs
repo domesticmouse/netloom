@@ -528,3 +528,87 @@ fn escape_dismisses_inline_draft_then_drawer_then_canvas_selection() {
     selection.clear();
     assert!(selection.is_empty());
 }
+
+#[test]
+fn palette_indexes_export_action_and_session_exports_live_state() {
+    use netloom_core::protocol::{BatchOp, ExecutionMode, Request, ResponseData};
+    use netloom_gui::session::DocumentSession;
+
+    let (board, _scene) = load_u1_fixture();
+    let palette = PaletteIndex::build(&board.circuit);
+
+    // Verify Cmd+K palette exposes Export KiCad Netlist & JLCPCB BOM (Cmd+E).
+    for query in ["export", "netlist", "jlcpcb", "bom"] {
+        let hits = palette.search(query);
+        assert!(
+            hits.iter()
+                .any(|e| e.action == PaletteAction::ExportHandoff),
+            "palette search '{query}' should find PaletteAction::ExportHandoff"
+        );
+    }
+
+    // Copy U1 fixture to a temp dir and open a live DocumentSession.
+    let tmp = tempfile::tempdir().unwrap();
+    let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/envelope-follower-u1")
+        .canonicalize()
+        .unwrap();
+    let circuit_path = tmp.path().join("envelope_follower_u1.circuit.yaml");
+    std::fs::copy(
+        src_dir.join("envelope_follower_u1.circuit.yaml"),
+        &circuit_path,
+    )
+    .unwrap();
+    std::fs::copy(
+        src_dir.join("envelope_follower_u1.symbols.kicad_sym"),
+        tmp.path().join("envelope_follower_u1.symbols.kicad_sym"),
+    )
+    .unwrap();
+
+    let mut session = DocumentSession::open(&circuit_path).unwrap();
+
+    // Direct Cmd+E export writes both .net and JLCPCB BOM CSV into the board directory.
+    let direct_res = session.export_handoff(true, false, true, None).unwrap();
+    assert_eq!(direct_res.artifacts.len(), 2);
+    assert_eq!(direct_res.netlist_components, Some(35));
+    assert_eq!(direct_res.netlist_nets, Some(23));
+    assert_eq!(direct_res.bom_rows, Some(10));
+    assert_eq!(direct_res.bom_placements, Some(23));
+    assert!(tmp.path().join("envelope_follower_u1.net").exists());
+    assert!(
+        tmp.path()
+            .join("envelope_follower_u1_jlcpcb_bom.csv")
+            .exists()
+    );
+
+    // Apply an unsaved live IPC mutation, then export via live IPC -> reflects unsaved edit!
+    let batch_resp = session.handle_ipc_request(Request::Batch {
+        expected_revision: None,
+        ops: vec![BatchOp::UpdateComponent {
+            component: "R15".to_owned(),
+            refdes: None,
+            value: Some("2.2k".to_owned()),
+            footprint: None,
+            assembly_bucket: None,
+            sourcing: None,
+        }],
+    });
+    assert!(batch_resp.ok);
+    assert!(session.is_dirty());
+
+    let ipc_out = tmp.path().join("ipc_out");
+    let ipc_resp = session.handle_ipc_request(Request::Export {
+        net: true,
+        sch: false,
+        bom: true,
+        out_dir: Some(ipc_out.to_string_lossy().into_owned()),
+    });
+    assert!(ipc_resp.ok);
+    assert_eq!(ipc_resp.meta.mode, ExecutionMode::Ipc);
+    assert!(ipc_resp.meta.dirty);
+    assert!(matches!(ipc_resp.data, Some(ResponseData::Export(_))));
+
+    let live_bom =
+        std::fs::read_to_string(ipc_out.join("envelope_follower_u1_jlcpcb_bom.csv")).unwrap();
+    assert!(live_bom.contains("2.2k,R15,"));
+}

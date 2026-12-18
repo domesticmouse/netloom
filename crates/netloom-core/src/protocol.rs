@@ -365,6 +365,21 @@ pub enum Request {
     },
     /// Persists dirty in-memory state to disk in Live GUI mode (no-op `already_saved` in headless mode).
     Save,
+    /// Exports deterministic KiCad 10 handoff artifacts (`.net`, `.kicad_sch`, JLCPCB BOM CSV).
+    Export {
+        /// Export deterministic KiCad 10 netlist (`.net`, version E).
+        #[serde(default)]
+        net: bool,
+        /// Export flattened KiCad 10 schematic (`.kicad_sch`).
+        #[serde(default)]
+        sch: bool,
+        /// Export 4-column JLCPCB SMD assembly BOM CSV.
+        #[serde(default)]
+        bom: bool,
+        /// Optional output directory for generated handoff artifacts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        out_dir: Option<String>,
+    },
     /// Reads the live GUI viewport state (selection, illuminated Net, highlights, active Block/drawer,
     /// camera bounds, and open Review Pin). Returns `{ status: "gui_not_running" }` in headless mode.
     ViewportState,
@@ -948,6 +963,61 @@ impl ViewportHighlightResult {
     }
 }
 
+/// Kind of KiCad 10 handoff artifact produced by `Request::Export`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportArtifactKind {
+    /// Deterministic KiCad 10 S-expression netlist (`.net`, version E).
+    Netlist,
+    /// Flattened KiCad 10 schematic (`.kicad_sch`).
+    Schematic,
+    /// 4-column JLCPCB SMD assembly BOM CSV.
+    JlcpcbBom,
+}
+
+impl ExportArtifactKind {
+    /// Returns the canonical `snake_case` label for this artifact kind.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Netlist => "netlist",
+            Self::Schematic => "schematic",
+            Self::JlcpcbBom => "jlcpcb_bom",
+        }
+    }
+}
+
+/// Metadata for a single generated handoff artifact file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExportedArtifact {
+    /// Artifact kind (`netlist`, `schematic`, or `jlcpcb_bom`).
+    pub kind: ExportArtifactKind,
+    /// Path where the artifact was written atomically.
+    pub path: String,
+    /// Size of the written artifact in bytes.
+    pub bytes: usize,
+}
+
+/// Result payload returned by `Request::Export`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExportResult {
+    /// Directory where handoff artifacts were written.
+    pub out_dir: String,
+    /// Generated handoff artifacts in deterministic order.
+    pub artifacts: Vec<ExportedArtifact>,
+    /// Total physical Components emitted in `.net` (present when `.net` was exported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netlist_components: Option<usize>,
+    /// Total connected Nets emitted in `.net` (present when `.net` was exported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netlist_nets: Option<usize>,
+    /// Unique grouped SMD BOM rows emitted in JLCPCB BOM CSV (present when BOM was exported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bom_rows: Option<usize>,
+    /// Total SMD placements represented in JLCPCB BOM CSV (present when BOM was exported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bom_placements: Option<usize>,
+}
+
 /// Typed payload carried inside a successful `Response`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -970,6 +1040,8 @@ pub enum ResponseData {
     PartsDatasheet(PartsDatasheetResult),
     /// Result of `Request::Save`.
     Save(SaveResult),
+    /// Result of `Request::Export`.
+    Export(ExportResult),
     /// Result of `Request::ViewportState`.
     ViewportState(Box<ViewportStateResult>),
     /// Result of `Request::ViewportFocus`.
@@ -1056,6 +1128,9 @@ mod tests {
         assert_eq!(ViewportTargetKind::Net.as_str(), "net");
         assert_eq!(ViewportDrawer::Erc.as_str(), "erc");
         assert_eq!(ViewportDrawer::ReviewPins.as_str(), "review_pins");
+        assert_eq!(ExportArtifactKind::Netlist.as_str(), "netlist");
+        assert_eq!(ExportArtifactKind::Schematic.as_str(), "schematic");
+        assert_eq!(ExportArtifactKind::JlcpcbBom.as_str(), "jlcpcb_bom");
 
         let state_headless = ViewportStateResult::gui_not_running();
         let state_val = serde_json::to_value(&state_headless).unwrap();
@@ -1075,10 +1150,12 @@ mod tests {
         assert!(req_schema.contains("viewport_state"));
         assert!(req_schema.contains("viewport_focus"));
         assert!(req_schema.contains("viewport_highlight"));
+        assert!(req_schema.contains("export"));
 
         let resp_schema = serde_json::to_string(&schemars::schema_for!(Response)).unwrap();
         assert!(resp_schema.contains("viewport_state"));
         assert!(resp_schema.contains("viewport_focus"));
         assert!(resp_schema.contains("viewport_highlight"));
+        assert!(resp_schema.contains("export"));
     }
 }

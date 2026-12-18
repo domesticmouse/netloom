@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use crate::erc::{ErcRule, run_erc};
 use crate::error::CoreError;
+use crate::export::{ExportOptions, export_to_dir};
 use crate::model::{
     AssemblyBucket, Block, Circuit, Component, ErcWaiver, Net, Pin, PinState, ReviewMessage,
     ReviewPin, ReviewTarget, Sourcing, Unit,
@@ -189,6 +190,33 @@ pub fn execute_with_symbols(
                 saved_files: Vec::new(),
             }),
         ),
+        Request::Export {
+            net,
+            sch,
+            bom,
+            out_dir,
+        } => {
+            let meta = ResponseMeta {
+                mode,
+                revision: circuit.revision,
+                dirty: false,
+            };
+            let target_dir = out_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| PathBuf::from("."), PathBuf::from);
+            match export_to_dir(
+                circuit,
+                symbols,
+                &circuit.name,
+                &target_dir,
+                ExportOptions { net, sch, bom },
+            ) {
+                Ok(result) => Response::success(meta, ResponseData::Export(result)),
+                Err(err) => Response::failure(meta, &err),
+            }
+        }
         Request::ViewportState => {
             let meta = ResponseMeta {
                 mode,

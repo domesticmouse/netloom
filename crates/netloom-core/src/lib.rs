@@ -3,6 +3,7 @@
 pub mod engine;
 pub mod erc;
 pub mod error;
+pub mod export;
 pub mod id;
 pub mod ipc;
 pub mod model;

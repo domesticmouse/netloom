@@ -8,13 +8,15 @@ use std::rc::Rc;
 use anyhow::{Context as _, Result};
 use netloom_core::engine::execute_with_projection;
 use netloom_core::error::{CoreError, ErrorCode};
+use netloom_core::export::{ExportOptions, export_to_dir};
 use netloom_core::ipc::canonicalize_board_circuit_path;
 use netloom_core::model::{Circuit, SheetLayout};
 use netloom_core::persistence::BoardStore;
 use netloom_core::projection::CircuitProjection;
 use netloom_core::protocol::{
-    ErrorPayload, ExecutionMode, IpcEnvelope, Request, Response, ResponseData, ResponseMeta,
-    SaveResult, ViewportFocusResult, ViewportHighlightResult, ViewportStateResult, WireRequest,
+    ErrorPayload, ExecutionMode, ExportResult, IpcEnvelope, Request, Response, ResponseData,
+    ResponseMeta, SaveResult, ViewportFocusResult, ViewportHighlightResult, ViewportStateResult,
+    WireRequest,
 };
 use netloom_core::symbol::SymbolLibrary;
 
@@ -473,6 +475,7 @@ impl DocumentSession {
     ///   SQLite projection.
     /// - `SymbolRefresh`: refreshes `<board>.symbols.kicad_sym` and rebuilds the scene.
     /// - `Save`: atomically persists dirty files to disk and clears dirty flags.
+    #[allow(clippy::too_many_lines)]
     pub fn handle_ipc_request(&mut self, request: Request) -> Response {
         match request {
             Request::Batch { .. } => self.apply_live_circuit_mutation(request, "batch edit"),
@@ -533,6 +536,29 @@ impl DocumentSession {
                     &err,
                 ),
             },
+            Request::Export {
+                net,
+                sch,
+                bom,
+                out_dir,
+            } => {
+                let target_dir = out_dir
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from);
+                let meta = ResponseMeta {
+                    mode: ExecutionMode::Ipc,
+                    revision: self.circuit.revision,
+                    dirty: self.is_dirty(),
+                };
+                match self.export_handoff(net, sch, bom, target_dir.as_deref()) {
+                    Ok(export_result) => {
+                        Response::success(meta, ResponseData::Export(export_result))
+                    }
+                    Err(err) => Response::failure(meta, &err),
+                }
+            }
             Request::ViewportState => Response::success(
                 ResponseMeta {
                     mode: ExecutionMode::Ipc,
@@ -667,6 +693,32 @@ impl DocumentSession {
             already_saved: !saved,
             saved_files,
         })
+    }
+
+    /// Exports KiCad 10 handoff artifacts directly from the live in-memory `Circuit`
+    /// and `SymbolLibrary` (defaulting `out_dir` to the board's parent directory).
+    pub fn export_handoff(
+        &self,
+        net: bool,
+        sch: bool,
+        bom: bool,
+        out_dir: Option<&Path>,
+    ) -> Result<ExportResult, CoreError> {
+        let default_dir = self
+            .store
+            .paths()
+            .circuit_yaml
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let target_dir = out_dir.unwrap_or(default_dir);
+        export_to_dir(
+            &self.circuit,
+            &self.symbols,
+            &self.store.paths().board_name(),
+            target_dir,
+            ExportOptions { net, sch, bom },
+        )
     }
 
     fn record_saved_circuit_hash(&mut self) {
