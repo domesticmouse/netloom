@@ -645,3 +645,170 @@ fn percent_encode_query(input: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn max_datasheet_bytes_is_50_mib() {
+        assert_eq!(MAX_DATASHEET_BYTES, 52_428_800);
+    }
+
+    #[test]
+    fn download_pdf_maps_404_and_410_to_not_found() {
+        for status_line in ["404 Not Found", "410 Gone"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            });
+
+            let client = PartsClient::new(PartsConfig {
+                jlcpcb_api_url: format!("http://{addr}/jlc"),
+                jlcsearch_api_url: format!("http://{addr}/search"),
+            });
+            let err = client
+                .download_pdf("C6972", &format!("http://{addr}/ds.pdf"))
+                .unwrap_err();
+            handle.join().unwrap();
+            assert!(
+                matches!(err, PartsError::NotFound(_)),
+                "expected NotFound for {status_line}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn combine_provider_errors_preserves_rate_limit_from_either_provider() {
+        let rl_primary = PartsError::RateLimited {
+            provider: "jlcpcb",
+            detail: "429".into(),
+        };
+        let net = PartsError::Network("timeout".into());
+        assert!(matches!(
+            combine_provider_errors(rl_primary, net),
+            PartsError::RateLimited {
+                provider: "jlcpcb",
+                ..
+            }
+        ));
+
+        let net2 = PartsError::Network("down".into());
+        let rl_fallback = PartsError::RateLimited {
+            provider: "jlcsearch",
+            detail: "429".into(),
+        };
+        assert!(matches!(
+            combine_provider_errors(net2, rl_fallback),
+            PartsError::RateLimited {
+                provider: "jlcsearch",
+                ..
+            }
+        ));
+
+        assert!(matches!(
+            combine_provider_errors(
+                PartsError::Network("a".into()),
+                PartsError::Network("b".into())
+            ),
+            PartsError::Network(_)
+        ));
+    }
+
+    #[test]
+    fn jlcsearch_helpers_cover_array_string_object_and_datasheet_variants() {
+        // Top-level JSON array response
+        let arr_body = r#"[{"lcsc": 6972, "mfr": "RC0603", "price": "0.0025"}]"#;
+        let matches = parse_jlcsearch_response(arr_body).unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].lcsc, "C6972");
+        assert_eq!(matches[0].unit_price_usd, Some(0.0025));
+
+        // format_jlcsearch_lcsc string variants (uppercase C, lowercase c, bare digits, blank)
+        assert_eq!(
+            format_jlcsearch_lcsc(Some(&json!("C6972"))),
+            Some("C6972".into())
+        );
+        assert_eq!(
+            format_jlcsearch_lcsc(Some(&json!("c6972"))),
+            Some("C6972".into())
+        );
+        assert_eq!(
+            format_jlcsearch_lcsc(Some(&json!("6972"))),
+            Some("C6972".into())
+        );
+        assert_eq!(format_jlcsearch_lcsc(Some(&json!("   "))), None);
+        assert_eq!(format_jlcsearch_lcsc(Some(&json!(0))), None);
+
+        // parse_extra_object direct JSON object arm
+        let obj = json!({"package": "0603"});
+        let parsed = parse_extra_object(Some(&obj)).unwrap();
+        assert_eq!(parsed.get("package").and_then(Value::as_str), Some("0603"));
+
+        // extract_jlcsearch_datasheet string arm: non-empty vs blank falling back to item
+        let item_with_fallback = json!({"datasheet": "https://fallback.example/b.pdf"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let extra_non_empty = json!({"datasheet": "  https://extra.example/a.pdf  "})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            extract_jlcsearch_datasheet(&item_with_fallback, Some(&extra_non_empty)),
+            Some("https://extra.example/a.pdf".into())
+        );
+        let extra_blank = json!({"datasheet": "   "}).as_object().unwrap().clone();
+        assert_eq!(
+            extract_jlcsearch_datasheet(&item_with_fallback, Some(&extra_blank)),
+            Some("https://fallback.example/b.pdf".into())
+        );
+    }
+
+    #[test]
+    fn value_as_f64_value_is_truthy_and_percent_encode_query_cover_all_branches() {
+        // value_as_f64
+        assert_eq!(value_as_f64(&json!(0.0042)), Some(0.0042));
+        assert_eq!(value_as_f64(&json!(" 0.125 ")), Some(0.125));
+        assert_eq!(value_as_f64(&json!("not-a-number")), None);
+        assert_eq!(value_as_f64(&json!(true)), None);
+
+        // value_is_truthy
+        assert!(value_is_truthy(&json!(true)));
+        assert!(!value_is_truthy(&json!(false)));
+        assert!(!value_is_truthy(&json!(0)));
+        assert!(value_is_truthy(&json!(1)));
+        assert!(!value_is_truthy(&json!(0.0)));
+        assert!(value_is_truthy(&json!(0.5)));
+        assert!(!value_is_truthy(&json!("")));
+        assert!(!value_is_truthy(&json!("false")));
+        assert!(!value_is_truthy(&json!("FALSE")));
+        assert!(!value_is_truthy(&json!("0")));
+        assert!(value_is_truthy(&json!("1")));
+        assert!(value_is_truthy(&json!("true")));
+        assert!(!value_is_truthy(&json!([])));
+        assert!(value_is_truthy(&json!([1])));
+        assert!(!value_is_truthy(&json!({})));
+        assert!(value_is_truthy(&json!({"k": 1})));
+        assert!(!value_is_truthy(&json!(null)));
+
+        // percent_encode_query
+        assert_eq!(
+            percent_encode_query("ESP32-S3_1.0~a b/c"),
+            "ESP32-S3_1.0~a%20b%2Fc"
+        );
+    }
+}
