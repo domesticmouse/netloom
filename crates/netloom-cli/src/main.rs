@@ -11,10 +11,13 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use netloom_core::protocol::{BatchOp, Request, ResponseData};
+use netloom_core::protocol::{BatchOp, Request, ResponseData, ReviewPinAction, ReviewTargetSpec};
 use netloom_core::symbol::CustomSymbolSpec;
 
-use crate::cli::{BatchArgs, Cli, Command, PartsSubcommand, SymbolRefreshArgs, SymbolSubcommand};
+use crate::cli::{
+    BatchArgs, Cli, Command, DiagnosticFormat, OutputFormat, PartsSubcommand, ReviewPinAddArgs,
+    ReviewPinSubcommand, ReviewTargetKindArg, SymbolRefreshArgs, SymbolSubcommand,
+};
 use crate::dispatch::dispatch_headless;
 use crate::format::format_response;
 use crate::parts::{PartsClient, PartsConfig, into_response};
@@ -33,6 +36,8 @@ fn main() -> ExitCode {
 fn run() -> Result<bool> {
     let args = Cli::parse();
     let preset = args.output_preset.resolve();
+
+    let mut output_format = args.output_format;
 
     let response = match args.command {
         Command::Parts(parts_args) => {
@@ -55,12 +60,21 @@ fn run() -> Result<bool> {
         other => {
             let request = match other {
                 Command::Batch(batch_args) => parse_batch_request(&batch_args)?,
+                Command::Check(check_args) => {
+                    if check_args.diagnostic_format == DiagnosticFormat::Json
+                        && output_format == OutputFormat::Text
+                    {
+                        output_format = OutputFormat::Json;
+                    }
+                    Request::Check
+                }
                 Command::Describe(describe_args) => Request::Describe {
                     search: describe_args.search,
                 },
                 Command::Query(query_args) => Request::Query {
                     sql: query_args.sql,
                 },
+                Command::ReviewPin(rp_args) => parse_review_pin_request(rp_args.command)?,
                 Command::Symbol(symbol_args) => match symbol_args.command {
                     SymbolSubcommand::Refresh(refresh_args) => {
                         parse_symbol_refresh_request(&refresh_args)?
@@ -72,9 +86,14 @@ fn run() -> Result<bool> {
         }
     };
 
-    let rendered = format_response(&response, preset, args.output_format)?;
+    let rendered = format_response(&response, preset, output_format)?;
     println!("{rendered}");
-    Ok(response.ok)
+
+    let exit_ok = match &response.data {
+        Some(ResponseData::Check(report)) => response.ok && report.passed,
+        _ => response.ok,
+    };
+    Ok(exit_ok)
 }
 
 #[derive(serde::Deserialize)]
@@ -154,5 +173,61 @@ fn parse_symbol_refresh_request(args: &SymbolRefreshArgs) -> Result<Request> {
             .collect(),
         custom_symbols,
         requested_symbols: args.symbols.clone(),
+    })
+}
+
+fn parse_review_pin_request(subcommand: ReviewPinSubcommand) -> Result<Request> {
+    let action = match subcommand {
+        ReviewPinSubcommand::Add(add_args) => {
+            let target = build_review_target_spec(&add_args)?;
+            ReviewPinAction::Add {
+                target,
+                author: add_args.author,
+                body: add_args.body,
+                owner: add_args.owner,
+            }
+        }
+        ReviewPinSubcommand::Reply(reply_args) => ReviewPinAction::Reply {
+            id: reply_args.id,
+            author: reply_args.author,
+            body: reply_args.body,
+        },
+        ReviewPinSubcommand::Resolve(resolve_args) => ReviewPinAction::Resolve {
+            id: resolve_args.id,
+            resolved: !resolve_args.reopen,
+            author: resolve_args.author,
+            note: resolve_args.note,
+        },
+    };
+    Ok(Request::ReviewPin { action })
+}
+
+fn build_review_target_spec(args: &ReviewPinAddArgs) -> Result<ReviewTargetSpec> {
+    let require_target = |kind_label: &str| -> Result<String> {
+        args.target
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("--target is required when --target-kind is '{kind_label}'")
+            })
+    };
+
+    Ok(match args.target_kind {
+        ReviewTargetKindArg::Circuit => ReviewTargetSpec::Circuit,
+        ReviewTargetKindArg::Block => ReviewTargetSpec::Block {
+            target: require_target("block")?,
+        },
+        ReviewTargetKindArg::Component => ReviewTargetSpec::Component {
+            target: require_target("component")?,
+        },
+        ReviewTargetKindArg::Unit => ReviewTargetSpec::Unit {
+            target: require_target("unit")?,
+        },
+        ReviewTargetKindArg::Pin => ReviewTargetSpec::Pin {
+            target: require_target("pin")?,
+        },
+        ReviewTargetKindArg::Net => ReviewTargetSpec::Net {
+            target: require_target("net")?,
+        },
     })
 }

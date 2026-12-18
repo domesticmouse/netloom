@@ -79,12 +79,16 @@ pub enum OutputFormat {
 pub enum Command {
     /// Apply an atomic batch of Circuit mutations from JSON (`--file` or `--stdin`).
     Batch(BatchArgs),
+    /// Run deterministic Electrical Rules Check (ERC) against the Circuit.
+    Check(CheckArgs),
     /// Progressive-discovery summary of the Circuit, optionally filtered by `--search`.
     Describe(DescribeArgs),
     /// Search the JLCPCB/LCSC SMD parts catalog and cache datasheets locally.
     Parts(PartsArgs),
     /// Execute a read-only SQL query against the derived `:memory:` SQLite projection.
     Query(QueryArgs),
+    /// Manage persisted non-electrical Review Pins anchored to Circuit entities.
+    ReviewPin(ReviewPinArgs),
     /// Manage the flattened `<board>.symbols.kicad_sym` Symbol Definition lockfile.
     Symbol(SymbolArgs),
 }
@@ -196,4 +200,115 @@ pub struct PartsDatasheetArgs {
     /// Directory where `<lcsc-id>.pdf` will be cached atomically.
     #[arg(long = "out-dir", default_value = "datasheets")]
     pub out_dir: PathBuf,
+}
+
+/// Diagnostic encoding format for `netloom check`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DiagnosticFormat {
+    /// Compact human/agent text diagnostics (honoring `--output-preset` and `--output-format`).
+    Compact,
+    /// Structured JSON diagnostic report.
+    Json,
+}
+
+/// Arguments for `netloom check`.
+#[derive(Debug, Args)]
+pub struct CheckArgs {
+    /// ERC diagnostic presentation format (`compact` or `json`).
+    #[arg(long = "diagnostic-format", value_enum, default_value_t = DiagnosticFormat::Compact)]
+    pub diagnostic_format: DiagnosticFormat,
+}
+
+/// Semantic target kind for anchoring a Review Pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ReviewTargetKindArg {
+    /// Whole Circuit.
+    Circuit,
+    /// Functional Block.
+    Block,
+    /// Physical Component.
+    Component,
+    /// Component Unit.
+    Unit,
+    /// Component Pin.
+    Pin,
+    /// Electrical Net / Power Rail.
+    Net,
+}
+
+/// Arguments for `netloom review-pin`.
+#[derive(Debug, Args)]
+pub struct ReviewPinArgs {
+    /// Review Pin operation to execute.
+    #[command(subcommand)]
+    pub command: ReviewPinSubcommand,
+}
+
+/// Subcommands under `netloom review-pin`.
+#[derive(Debug, Subcommand)]
+pub enum ReviewPinSubcommand {
+    /// Create a new Review Pin anchored to a Circuit target.
+    Add(ReviewPinAddArgs),
+    /// Append a reply message to an existing Review Pin thread.
+    Reply(ReviewPinReplyArgs),
+    /// Mark an existing Review Pin thread as resolved (or reopen it).
+    Resolve(ReviewPinResolveArgs),
+}
+
+/// Arguments for `netloom review-pin add`.
+#[derive(Debug, Args)]
+pub struct ReviewPinAddArgs {
+    /// Kind of semantic Circuit entity to anchor this Review Pin to.
+    #[arg(long = "target-kind", value_enum)]
+    pub target_kind: ReviewTargetKindArg,
+
+    /// Target entity name, address, or UUID (required unless `--target-kind circuit`).
+    #[arg(long)]
+    pub target: Option<String>,
+
+    /// Author of the initial message.
+    #[arg(long, default_value = "human")]
+    pub author: String,
+
+    /// Initial discussion message body.
+    #[arg(long)]
+    pub body: String,
+
+    /// Optional owner assigned to the Review Pin thread.
+    #[arg(long)]
+    pub owner: Option<String>,
+}
+
+/// Arguments for `netloom review-pin reply`.
+#[derive(Debug, Args)]
+pub struct ReviewPinReplyArgs {
+    /// Review Pin ID (`rpn_...`).
+    pub id: String,
+
+    /// Author of the reply message.
+    #[arg(long, default_value = "human")]
+    pub author: String,
+
+    /// Reply message body.
+    #[arg(long)]
+    pub body: String,
+}
+
+/// Arguments for `netloom review-pin resolve`.
+#[derive(Debug, Args)]
+pub struct ReviewPinResolveArgs {
+    /// Review Pin ID (`rpn_...`).
+    pub id: String,
+
+    /// Reopen the Review Pin thread instead of resolving it.
+    #[arg(long)]
+    pub reopen: bool,
+
+    /// Optional author for the resolution note.
+    #[arg(long)]
+    pub author: Option<String>,
+
+    /// Optional note appended to the thread when resolving/reopening.
+    #[arg(long)]
+    pub note: Option<String>,
 }

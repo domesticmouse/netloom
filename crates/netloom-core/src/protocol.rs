@@ -4,6 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::erc::ErcReport;
 use crate::error::{CoreError, ErrorCode};
 use crate::model::{AssemblyBucket, PinElectricalType, PowerRail, ReviewPin, Sourcing};
 use crate::symbol::{CustomSymbolSpec, SymbolRefreshReport};
@@ -214,6 +215,101 @@ pub enum BatchOp {
         /// Pin address (e.g., `"U1.2"`).
         pin: String,
     },
+    /// Records a persisted ERC Waiver excusing a specific diagnostic with explicit rationale.
+    AddErcWaiver {
+        /// Canonical ERC rule identifier (e.g., `"floating_pin"`, `"undriven_power_rail"`).
+        rule: String,
+        /// Target entity address or identifier (e.g., `"U1.3"`, `"+12V"`, `"C1"`).
+        target: String,
+        /// Explicit human or agent rationale for waiving this diagnostic.
+        rationale: String,
+        /// Optional author who recorded the waiver.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+    },
+    /// Removes a persisted ERC Waiver by ID (`wvr_...`).
+    RemoveErcWaiver {
+        /// ERC Waiver ID (`wvr_...`).
+        waiver: String,
+    },
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// Semantic target specification for anchoring a new Review Pin (accepts UUID or name).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReviewTargetSpec {
+    /// Anchor to the whole Circuit.
+    Circuit,
+    /// Anchor to a Block by name or UUID.
+    Block {
+        /// Block name or UUID.
+        target: String,
+    },
+    /// Anchor to a Component by refdes or UUID.
+    Component {
+        /// Component refdes or UUID.
+        target: String,
+    },
+    /// Anchor to a Unit by UUID (`unt_...`) or `<refdes>.<unit_number>`.
+    Unit {
+        /// Unit address or UUID.
+        target: String,
+    },
+    /// Anchor to a Pin by `<refdes_or_cmp_id>.<pin_number>`.
+    Pin {
+        /// Pin address (e.g., `"U1.3"`).
+        target: String,
+    },
+    /// Anchor to a Net by name or UUID.
+    Net {
+        /// Net name or UUID.
+        target: String,
+    },
+}
+
+/// Collaboration action performed by `Request::ReviewPin`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ReviewPinAction {
+    /// Creates a new Review Pin anchored to a resolved semantic Circuit entity ID.
+    Add {
+        /// Semantic target to anchor this Review Pin to.
+        target: ReviewTargetSpec,
+        /// Author of the initial message (human or agent).
+        author: String,
+        /// Initial discussion message body.
+        body: String,
+        /// Optional human or agent owner responsible for the thread.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<String>,
+    },
+    /// Appends a reply message to an existing Review Pin thread.
+    Reply {
+        /// Review Pin ID (`rpn_...`).
+        id: String,
+        /// Author of the reply.
+        author: String,
+        /// Reply message body.
+        body: String,
+    },
+    /// Marks an existing Review Pin thread as resolved (or reopened when `resolved == false`).
+    Resolve {
+        /// Review Pin ID (`rpn_...`).
+        id: String,
+        /// Whether to mark the thread resolved (`true`) or reopen it (`false`).
+        #[serde(default = "default_true")]
+        resolved: bool,
+        /// Optional author for a resolution note.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+        /// Optional resolution note appended to the thread.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
 }
 
 /// Top-level command/query request envelope.
@@ -238,6 +334,14 @@ pub enum Request {
     Query {
         /// Read-only SQL query string (`SELECT`, `WITH`, `VALUES`, `EXPLAIN`).
         sql: String,
+    },
+    /// Evaluates deterministic ERC rules against the Circuit on demand.
+    Check,
+    /// Creates, replies to, or resolves a persisted Review Pin thread.
+    ReviewPin {
+        /// Review Pin collaboration action to execute.
+        #[serde(flatten)]
+        action: ReviewPinAction,
     },
     /// Refreshes the flattened `<board>.symbols.kicad_sym` lockfile from KiCad libraries,
     /// project-local `.kicad_sym` files, and/or inline pin-only custom Symbol Definitions.
@@ -520,6 +624,10 @@ pub enum ResponseData {
     Describe(DescribeResult),
     /// Result of `Request::Query`.
     Query(QueryResult),
+    /// Result of `Request::Check`.
+    Check(ErcReport),
+    /// Result of `Request::ReviewPin`.
+    ReviewPin(ReviewPin),
     /// Result of `Request::SymbolRefresh`.
     SymbolRefresh(SymbolRefreshReport),
     /// Result of `netloom parts search`.
