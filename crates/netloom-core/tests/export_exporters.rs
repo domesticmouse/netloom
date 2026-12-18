@@ -560,10 +560,13 @@ fn verify_with_kicad_cli(sch_path: &Path, direct_net_text: &str) {
                     let desc = v["description"].as_str().unwrap_or("");
                     if sev == "error" {
                         errors.push(format!("{vtype}: {desc}"));
-                    } else if !matches!(
-                        vtype,
-                        "lib_symbol_issues" | "footprint_link_issues" | "lib_symbol_mismatch"
-                    ) {
+                    } else if vtype == "lib_symbol_mismatch" {
+                        // U1 uses synthetic fixture symbols for circuit components, which may
+                        // differ from a host KiCad 10 library; PWR_FLAG must never mismatch.
+                        if desc.contains("PWR_FLAG") {
+                            non_lib_warnings.push(format!("{vtype}: {desc}"));
+                        }
+                    } else if !matches!(vtype, "lib_symbol_issues" | "footprint_link_issues") {
                         non_lib_warnings.push(format!("{vtype}: {desc}"));
                     }
                 }
@@ -710,4 +713,120 @@ fn u1_schematic_structure_layout_fallback_pwr_flags_and_kicad_cli_parity() {
 
     verify_with_kicad_cli(&sch_auto_path, &direct_net);
     verify_with_kicad_cli(&sch_full_path, &direct_net);
+}
+
+#[test]
+fn schematic_pwr_flag_uses_lockfile_first_falls_back_cleanly_guards_duplicates_and_isolates_exports()
+ {
+    use netloom_core::model::{
+        AssemblyBucket, Circuit, Component, Net, Pin, PinElectricalType, PinState, Sourcing, Unit,
+    };
+    use netloom_core::symbol::{PWR_FLAG_SYMBOL_ID, SymbolLibrary};
+
+    let mut circuit = Circuit::new("pwr_flag_modes");
+    circuit
+        .nets
+        .push(Net::power_rail("GND", Some("Power"), true));
+    let mut p1 = Pin::new("1", "1", PinElectricalType::Passive);
+    p1.state = PinState::Connected {
+        net: "GND".to_owned(),
+    };
+    circuit.components.push(Component::new(
+        "R1",
+        "Device:R",
+        "10k",
+        Some("Resistor_SMD:R_0603_1608Metric"),
+        AssemblyBucket::BasicSmd,
+        Sourcing {
+            lcsc: Some("C25804".to_owned()),
+            ..Sourcing::default()
+        },
+        vec![Unit::new(1, None, None, vec![p1])],
+    ));
+
+    // 1. Offline built-in fallback when power:PWR_FLAG is absent from SymbolLibrary.
+    let empty_symbols = SymbolLibrary::new();
+    let (sch_fallback, stats_fallback) =
+        render_kicad_schematic(&circuit, &empty_symbols, None, "pwr_flag_modes");
+    assert_eq!(stats_fallback.pwr_flag_count, 1);
+    assert!(SExpr::parse(&sch_fallback).is_ok());
+    assert!(sch_fallback.contains("(symbol \"power:PWR_FLAG\""));
+    assert!(sch_fallback.contains("(power global)"));
+    assert!(sch_fallback.contains("(property \"ki_keywords\" \"flag power\""));
+    assert!(sch_fallback.contains("(symbol \"PWR_FLAG_0_0\""));
+    assert!(sch_fallback.contains("(symbol \"PWR_FLAG_0_1\""));
+    assert!(!sch_fallback.contains("PWR_FLAG_1_1"));
+
+    // 2. Lockfile-first embedding when power:PWR_FLAG is present in SymbolLibrary.
+    let custom_pwr_flag = r##"(kicad_symbol_lib
+        (version 20241209)
+        (generator "kicad_symbol_editor")
+        (symbol "PWR_FLAG"
+            (power global)
+            (pin_numbers (hide yes))
+            (pin_names (offset 0) (hide yes))
+            (exclude_from_sim no)
+            (in_bom yes)
+            (on_board yes)
+            (property "Reference" "#FLG" (at 0 1.905 0) (effects (font (size 1.27 1.27)) (hide yes)))
+            (property "Value" "PWR_FLAG" (at 0 3.81 0) (effects (font (size 1.27 1.27))))
+            (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+            (property "Datasheet" "" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+            (property "Description" "Custom locked PWR_FLAG description" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+            (property "ki_keywords" "flag power locked" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+            (symbol "PWR_FLAG_0_0"
+                (pin power_out line (at 0 0 90) (length 0)
+                    (name "" (effects (font (size 1.27 1.27))))
+                    (number "1" (effects (font (size 1.27 1.27))))
+                )
+            )
+            (symbol "PWR_FLAG_0_1"
+                (polyline (pts (xy 0 0) (xy 0 1.27)) (stroke (width 0) (type default)) (fill (type none)))
+            )
+        )
+    )"##;
+    let locked_symbols = SymbolLibrary::parse_with_lib_prefix(custom_pwr_flag, "power")
+        .expect("parse custom power:PWR_FLAG");
+    assert!(locked_symbols.get(PWR_FLAG_SYMBOL_ID).is_some());
+
+    let (sch_locked, _) = render_kicad_schematic(&circuit, &locked_symbols, None, "pwr_flag_modes");
+    assert!(SExpr::parse(&sch_locked).is_ok());
+    assert!(sch_locked.contains("Custom locked PWR_FLAG description"));
+    assert!(sch_locked.contains("\"flag power locked\""));
+    assert_eq!(sch_locked.matches("(symbol \"power:PWR_FLAG\"").count(), 1);
+
+    // .net and JLCPCB BOM CSV remain strictly isolated from locked power:PWR_FLAG.
+    let (net_text, _) =
+        render_kicad_netlist(&circuit, &locked_symbols, "pwr_flag_modes.circuit.yaml");
+    assert!(!net_text.contains("PWR_FLAG"));
+    assert!(!net_text.contains("#FLG"));
+    let (bom_csv, _) = render_jlcpcb_bom_csv(&circuit);
+    assert!(!bom_csv.contains("PWR_FLAG"));
+    assert!(!bom_csv.contains("#FLG"));
+
+    // 3. Duplicate-key guard: if a circuit component also references power:PWR_FLAG,
+    //    `(lib_symbols ...)` must emit `(symbol "power:PWR_FLAG" ...)` only once.
+    let mut circuit_with_flag_comp = circuit;
+    circuit_with_flag_comp.components.push(Component::new(
+        "U99",
+        PWR_FLAG_SYMBOL_ID,
+        "PWR_FLAG",
+        None,
+        AssemblyBucket::Dnp,
+        Sourcing::default(),
+        vec![Unit::new(
+            1,
+            None,
+            None,
+            vec![Pin::new("1", "", PinElectricalType::PowerOut)],
+        )],
+    ));
+    let (sch_dedup, _) = render_kicad_schematic(
+        &circuit_with_flag_comp,
+        &locked_symbols,
+        None,
+        "pwr_flag_modes",
+    );
+    assert!(SExpr::parse(&sch_dedup).is_ok());
+    assert_eq!(sch_dedup.matches("(symbol \"power:PWR_FLAG\"").count(), 1);
 }

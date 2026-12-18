@@ -14,6 +14,9 @@ use crate::model::Circuit;
 use crate::symbol::custom::{CustomSymbolSpec, materialize_custom_symbol};
 use crate::symbol::{SymbolDefinition, SymbolLibrary};
 
+/// Canonical KiCad 10 symbol ID for synthetic power-rail ERC flags.
+pub const PWR_FLAG_SYMBOL_ID: &str = "power:PWR_FLAG";
+
 /// Configuration for `refresh_lockfile` specifying external library sources and inline customs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SymbolRefreshOptions {
@@ -126,6 +129,25 @@ pub fn refresh_lockfile(
             kind: "symbol",
             target: sym_id,
         });
+    }
+
+    // Best-effort optional resolution of `power:PWR_FLAG` whenever a local or KiCad power library
+    // is available, without failing offline runs or corrupt/missing global libraries.
+    if !next_lib.symbols.contains_key(PWR_FLAG_SYMBOL_ID) {
+        let pwr_flag_def = lookup_in_local_libs(PWR_FLAG_SYMBOL_ID, &local_libs).or_else(|| {
+            lookup_in_kicad_dirs(
+                PWR_FLAG_SYMBOL_ID,
+                &options.kicad_lib_dirs,
+                &mut kicad_cache,
+            )
+            .ok()
+            .flatten()
+        });
+        if let Some(def) = pwr_flag_def {
+            next_lib.insert(def);
+            report.refreshed.push(PWR_FLAG_SYMBOL_ID.to_owned());
+            report.refreshed.sort();
+        }
     }
 
     report.total_locked = next_lib.symbols.len();

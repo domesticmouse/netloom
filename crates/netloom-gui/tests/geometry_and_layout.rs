@@ -201,7 +201,7 @@ fn arc_circle_bezier_and_mirror_geometry_math() {
 fn scene_renders_all_kicad_graphic_primitive_kinds() {
     let mut def = SymbolDefinition {
         symbol_id: "Test:AllPrimitives".to_owned(),
-        is_power: false,
+        power_scope: None,
         in_bom: true,
         on_board: true,
         pin_names_offset: Some(0.508),
@@ -214,6 +214,7 @@ fn scene_renders_all_kicad_graphic_primitive_kinds() {
             stroke: Stroke::default(),
             fill: FillType::Background,
         }],
+        shared_pins: Vec::new(),
         units: BTreeMap::new(),
     };
 

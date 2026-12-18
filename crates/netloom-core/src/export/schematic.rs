@@ -11,15 +11,15 @@
 //! - Strictly excludes non-electrical Review Pins.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::OnceLock;
 
 use crate::model::{
-    AssemblyBucket, Circuit, Component, Pin, PinElectricalType, PinState, SheetLayout, Unit,
-    UnitPlacement,
+    AssemblyBucket, Circuit, Component, Pin, PinState, SheetLayout, Unit, UnitPlacement,
 };
 use crate::symbol::sexpr::{SExpr, fmt_f64};
 use crate::symbol::{
-    FillType, PinGraphicStyle, Point, Stroke, SymbolDefinition, SymbolGraphic, SymbolLibrary,
-    SymbolPin, SymbolProperty, SymbolUnit,
+    FillType, PWR_FLAG_SYMBOL_ID, PinGraphicStyle, Point, Stroke, SymbolDefinition, SymbolGraphic,
+    SymbolLibrary, SymbolPin, SymbolProperty, SymbolUnit,
 };
 
 use super::{
@@ -51,14 +51,6 @@ const MAX_BLOCKS_PER_ROW: usize = 3;
 const PWR_FLAG_ROW_OFFSET_MM: f64 = 25.40;
 /// Horizontal spacing between isolated `PWR_FLAG` symbols (mm).
 const PWR_FLAG_PITCH_MM: f64 = 25.40;
-
-const STANDARD_SYMBOL_PROPS: &[&str] = &[
-    "Reference",
-    "Value",
-    "Footprint",
-    "Datasheet",
-    "Description",
-];
 
 /// Summary counts returned alongside a rendered KiCad 10 `.kicad_sch` schematic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,10 +112,13 @@ pub fn render_kicad_schematic(
     // Build `(lib_symbols ...)` section.
     let mut lib_sym_items = vec![atom("lib_symbols")];
     for (lib_id, def) in &resolved_symbols {
-        lib_sym_items.push(symbol_def_to_lib_symbol_sexpr(def, lib_id));
+        lib_sym_items.push(def.to_sexpr_with_lib_id(lib_id, true));
     }
-    if !pwr_flag_rails.is_empty() {
-        lib_sym_items.push(builtin_pwr_flag_lib_symbol_sexpr());
+    if !pwr_flag_rails.is_empty() && !resolved_symbols.contains_key(PWR_FLAG_SYMBOL_ID) {
+        let pwr_flag_def = symbols
+            .get(PWR_FLAG_SYMBOL_ID)
+            .unwrap_or_else(|| builtin_pwr_flag_symbol());
+        lib_sym_items.push(pwr_flag_def.to_sexpr_with_lib_id(PWR_FLAG_SYMBOL_ID, true));
     }
 
     // Pre-compute all physical pin sheet coordinates so wire stubs never short an adjacent pin.
@@ -648,7 +643,7 @@ fn synthesize_fallback_symbol(lib_id: &str, comp: &Component) -> SymbolDefinitio
 
     SymbolDefinition {
         symbol_id: lib_id.to_owned(),
-        is_power: false,
+        power_scope: None,
         in_bom: true,
         on_board: true,
         pin_names_offset: Some(1.016),
@@ -656,6 +651,7 @@ fn synthesize_fallback_symbol(lib_id: &str, comp: &Component) -> SymbolDefinitio
         pin_numbers_hide: false,
         properties,
         shared_graphics: Vec::new(),
+        shared_pins: Vec::new(),
         units,
     }
 }
@@ -689,8 +685,8 @@ fn resolve_unit_pin_geometries(
         return Vec::new();
     };
 
-    let mut out = Vec::with_capacity(sym_unit.pins.len());
-    for sp in &sym_unit.pins {
+    let mut out = Vec::with_capacity(sym_unit.pins.len() + sym_def.shared_pins.len());
+    for sp in sym_def.unit_pins(unit.unit_number) {
         let (wx, wy) = pin_world(sx, sy, angle, mirror, sp.at.x, sp.at.y);
         let (lx, ly) = outward_local_dir(sp.angle);
         let (step_x, step_y) = vector_world(angle, mirror, lx, ly);
@@ -894,7 +890,7 @@ fn build_pwr_flag_symbol_sexpr(flg_ref: &str, fx: f64, fy: f64, root_uuid: &str)
     let pin_uuid = deterministic_uuid(&format!("sch_pwr_flag_pin:{flg_ref}"));
     list(vec![
         atom("symbol"),
-        kv_quoted("lib_id", "power:PWR_FLAG"),
+        kv_quoted("lib_id", PWR_FLAG_SYMBOL_ID),
         at_xy_angle(fx, fy, 0),
         list(vec![atom("unit"), atom("1")]),
         list(vec![atom("exclude_from_sim"), atom("yes")]),
@@ -932,173 +928,77 @@ fn build_pwr_flag_symbol_sexpr(flg_ref: &str, fx: f64, fy: f64, root_uuid: &str)
     ])
 }
 
-/// Serializes a flattened `SymbolDefinition` for embedding inside `.kicad_sch`'s `(lib_symbols ...)`.
-///
-/// Top-level symbol name is `"<Lib>:<Part>"`, while child sub-symbols are `"<Part>_<unit>_<style>"`
-/// (without the `<Lib>:` prefix) as required by KiCad 10 `.kicad_sch`.
-fn symbol_def_to_lib_symbol_sexpr(def: &SymbolDefinition, lib_id: &str) -> SExpr {
-    let (_, part_name) = split_symbol_id(lib_id);
-    let mut items = vec![atom("symbol"), quoted(lib_id)];
+/// Embedded KiCad 10 stock `power:PWR_FLAG` `.kicad_sym` definition used as an offline fallback
+/// when `power:PWR_FLAG` is absent from `<board>.symbols.kicad_sym`.
+const BUILTIN_PWR_FLAG_KICAD_SYM: &str = r##"(kicad_symbol_lib
+	(version 20241209)
+	(generator "kicad_symbol_editor")
+	(symbol "PWR_FLAG"
+		(power global)
+		(pin_numbers (hide yes))
+		(pin_names (offset 0) (hide yes))
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(property "Reference" "#FLG"
+			(at 0 1.905 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Value" "PWR_FLAG"
+			(at 0 3.81 0)
+			(effects (font (size 1.27 1.27)))
+		)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "Description" "Special symbol for telling ERC where power comes from"
+			(at 0 0 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(property "ki_keywords" "flag power"
+			(at 0 0 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(symbol "PWR_FLAG_0_0"
+			(pin power_out line (at 0 0 90) (length 0)
+				(name "" (effects (font (size 1.27 1.27))))
+				(number "1" (effects (font (size 1.27 1.27))))
+			)
+		)
+		(symbol "PWR_FLAG_0_1"
+			(polyline
+				(pts
+					(xy 0 0)
+					(xy 0 1.27)
+					(xy -1.016 1.905)
+					(xy 0 2.54)
+					(xy 1.016 1.905)
+					(xy 0 1.27)
+				)
+				(stroke (width 0) (type default))
+				(fill (type none))
+			)
+		)
+	)
+)"##;
 
-    if def.is_power {
-        items.push(list(vec![atom("power")]));
-    }
-    if def.pin_numbers_hide {
-        items.push(list(vec![
-            atom("pin_numbers"),
-            list(vec![atom("hide"), atom("yes")]),
-        ]));
-    }
-    if def.pin_names_offset.is_some() || def.pin_names_hide {
-        let mut pn = vec![atom("pin_names")];
-        if let Some(offset) = def.pin_names_offset {
-            pn.push(list(vec![atom("offset"), atom(&fmt_f64(offset))]));
-        }
-        if def.pin_names_hide {
-            pn.push(list(vec![atom("hide"), atom("yes")]));
-        }
-        items.push(list(pn));
-    }
-
-    items.push(list(vec![atom("exclude_from_sim"), atom("no")]));
-    items.push(list(vec![
-        atom("in_bom"),
-        atom(if def.in_bom { "yes" } else { "no" }),
-    ]));
-    items.push(list(vec![
-        atom("on_board"),
-        atom(if def.on_board { "yes" } else { "no" }),
-    ]));
-
-    for &key in STANDARD_SYMBOL_PROPS {
-        if let Some(prop) = def.properties.get(key) {
-            items.push(lib_property_to_sexpr(prop));
-        }
-    }
-    for (key, prop) in &def.properties {
-        if !STANDARD_SYMBOL_PROPS.contains(&key.as_str()) {
-            items.push(lib_property_to_sexpr(prop));
-        }
-    }
-
-    if !def.shared_graphics.is_empty() {
-        let mut sub = vec![atom("symbol"), quoted(&format!("{part_name}_0_1"))];
-        for g in &def.shared_graphics {
-            sub.push(graphic_to_sexpr(g));
-        }
-        items.push(list(sub));
-    }
-
-    for unit in def.units.values() {
-        let mut sub = vec![
-            atom("symbol"),
-            quoted(&format!(
-                "{part_name}_{}_{}",
-                unit.unit_number, unit.body_style
-            )),
-        ];
-        for g in &unit.graphics {
-            sub.push(graphic_to_sexpr(g));
-        }
-        for p in &unit.pins {
-            sub.push(lib_pin_to_sexpr(p));
-        }
-        items.push(list(sub));
-    }
-
-    items.push(list(vec![atom("embedded_fonts"), atom("no")]));
-    list(items)
-}
-
-/// Built-in stock KiCad 10 `power:PWR_FLAG` definition embedded directly inside `(lib_symbols ...)`
-/// so exported schematics require zero external KiCad library lookups.
-fn builtin_pwr_flag_lib_symbol_sexpr() -> SExpr {
-    list(vec![
-        atom("symbol"),
-        quoted("power:PWR_FLAG"),
-        list(vec![atom("power"), atom("global")]),
-        list(vec![
-            atom("pin_numbers"),
-            list(vec![atom("hide"), atom("yes")]),
-        ]),
-        list(vec![
-            atom("pin_names"),
-            list(vec![atom("offset"), atom("0")]),
-            list(vec![atom("hide"), atom("yes")]),
-        ]),
-        list(vec![atom("exclude_from_sim"), atom("no")]),
-        list(vec![atom("in_bom"), atom("yes")]),
-        list(vec![atom("on_board"), atom("yes")]),
-        sch_property_sexpr("Reference", "#FLG", 0.0, 1.905, 0, None, true),
-        sch_property_sexpr("Value", "PWR_FLAG", 0.0, 3.81, 0, None, false),
-        sch_property_sexpr("Footprint", "", 0.0, 0.0, 0, None, true),
-        sch_property_sexpr("Datasheet", "", 0.0, 0.0, 0, None, true),
-        sch_property_sexpr(
-            "Description",
-            "Special symbol for telling ERC where power comes from",
-            0.0,
-            0.0,
-            0,
-            None,
-            true,
-        ),
-        list(vec![
-            atom("symbol"),
-            quoted("PWR_FLAG_0_0"),
-            list(vec![
-                atom("pin"),
-                atom(PinElectricalType::PowerOut.as_str()),
-                atom("line"),
-                at_xy_angle(0.0, 0.0, 90),
-                list(vec![atom("length"), atom("0")]),
-                list(vec![
-                    atom("name"),
-                    quoted(""),
-                    list(vec![
-                        atom("effects"),
-                        list(vec![
-                            atom("font"),
-                            list(vec![atom("size"), atom("1.27"), atom("1.27")]),
-                        ]),
-                    ]),
-                ]),
-                list(vec![
-                    atom("number"),
-                    quoted("1"),
-                    list(vec![
-                        atom("effects"),
-                        list(vec![
-                            atom("font"),
-                            list(vec![atom("size"), atom("1.27"), atom("1.27")]),
-                        ]),
-                    ]),
-                ]),
-            ]),
-        ]),
-        list(vec![
-            atom("symbol"),
-            quoted("PWR_FLAG_0_1"),
-            list(vec![
-                atom("polyline"),
-                list(vec![
-                    atom("pts"),
-                    list(vec![atom("xy"), atom("0"), atom("0")]),
-                    list(vec![atom("xy"), atom("0"), atom("1.27")]),
-                    list(vec![atom("xy"), atom("-1.016"), atom("1.905")]),
-                    list(vec![atom("xy"), atom("0"), atom("2.54")]),
-                    list(vec![atom("xy"), atom("1.016"), atom("1.905")]),
-                    list(vec![atom("xy"), atom("0"), atom("1.27")]),
-                ]),
-                list(vec![
-                    atom("stroke"),
-                    list(vec![atom("width"), atom("0")]),
-                    list(vec![atom("type"), atom("default")]),
-                ]),
-                list(vec![atom("fill"), list(vec![atom("type"), atom("none")])]),
-            ]),
-        ]),
-        list(vec![atom("embedded_fonts"), atom("no")]),
-    ])
+/// Returns the cached built-in KiCad 10 `power:PWR_FLAG` `SymbolDefinition` parsed once via
+/// `SymbolLibrary::parse_with_lib_prefix`, guaranteeing serialization parity with lockfile symbols.
+#[allow(clippy::expect_used)]
+fn builtin_pwr_flag_symbol() -> &'static SymbolDefinition {
+    static BUILTIN: OnceLock<SymbolDefinition> = OnceLock::new();
+    BUILTIN.get_or_init(|| {
+        SymbolLibrary::parse_with_lib_prefix(BUILTIN_PWR_FLAG_KICAD_SYM, "power")
+            .expect("built-in KiCad 10 power:PWR_FLAG .kicad_sym must parse")
+            .symbols
+            .remove(PWR_FLAG_SYMBOL_ID)
+            .expect("built-in power library must define power:PWR_FLAG")
+    })
 }
 
 const fn text_transform(angle: i32, mirror: Option<KicadMirror>) -> (i32, bool, bool) {
@@ -1172,223 +1072,6 @@ fn sch_property_sexpr(
     ])
 }
 
-fn lib_property_to_sexpr(prop: &SymbolProperty) -> SExpr {
-    let mut effects = vec![
-        atom("effects"),
-        list(vec![
-            atom("font"),
-            list(vec![atom("size"), atom("1.27"), atom("1.27")]),
-        ]),
-    ];
-    if prop.hide {
-        effects.push(list(vec![atom("hide"), atom("yes")]));
-    }
-    list(vec![
-        atom("property"),
-        quoted(&prop.name),
-        quoted(&prop.value),
-        list(vec![
-            atom("at"),
-            atom(&fmt_f64(prop.at.x)),
-            atom(&fmt_f64(prop.at.y)),
-            atom(&fmt_f64(prop.angle)),
-        ]),
-        list(effects),
-    ])
-}
-
-fn lib_pin_to_sexpr(pin: &SymbolPin) -> SExpr {
-    let mut items = vec![
-        atom("pin"),
-        atom(pin.electrical_type.as_str()),
-        atom(&pin.graphic_style.0),
-        list(vec![
-            atom("at"),
-            atom(&fmt_f64(pin.at.x)),
-            atom(&fmt_f64(pin.at.y)),
-            atom(&fmt_f64(pin.angle)),
-        ]),
-        list(vec![atom("length"), atom(&fmt_f64(pin.length))]),
-    ];
-    if pin.hide {
-        items.push(list(vec![atom("hide"), atom("yes")]));
-    }
-    items.push(list(vec![
-        atom("name"),
-        quoted(&pin.name),
-        list(vec![
-            atom("effects"),
-            list(vec![
-                atom("font"),
-                list(vec![atom("size"), atom("1.27"), atom("1.27")]),
-            ]),
-        ]),
-    ]));
-    items.push(list(vec![
-        atom("number"),
-        quoted(&pin.number),
-        list(vec![
-            atom("effects"),
-            list(vec![
-                atom("font"),
-                list(vec![atom("size"), atom("1.27"), atom("1.27")]),
-            ]),
-        ]),
-    ]));
-    list(items)
-}
-
-#[allow(clippy::too_many_lines)]
-fn graphic_to_sexpr(g: &SymbolGraphic) -> SExpr {
-    match g {
-        SymbolGraphic::Polyline {
-            points,
-            stroke,
-            fill,
-        } => {
-            let mut pts = vec![atom("pts")];
-            for p in points {
-                pts.push(list(vec![
-                    atom("xy"),
-                    atom(&fmt_f64(p.x)),
-                    atom(&fmt_f64(p.y)),
-                ]));
-            }
-            list(vec![
-                atom("polyline"),
-                list(pts),
-                stroke_to_sexpr(stroke),
-                fill_to_sexpr(*fill),
-            ])
-        }
-        SymbolGraphic::Rectangle {
-            start,
-            end,
-            stroke,
-            fill,
-        } => list(vec![
-            atom("rectangle"),
-            list(vec![
-                atom("start"),
-                atom(&fmt_f64(start.x)),
-                atom(&fmt_f64(start.y)),
-            ]),
-            list(vec![
-                atom("end"),
-                atom(&fmt_f64(end.x)),
-                atom(&fmt_f64(end.y)),
-            ]),
-            stroke_to_sexpr(stroke),
-            fill_to_sexpr(*fill),
-        ]),
-        SymbolGraphic::Circle {
-            center,
-            radius,
-            stroke,
-            fill,
-        } => list(vec![
-            atom("circle"),
-            list(vec![
-                atom("center"),
-                atom(&fmt_f64(center.x)),
-                atom(&fmt_f64(center.y)),
-            ]),
-            list(vec![atom("radius"), atom(&fmt_f64(*radius))]),
-            stroke_to_sexpr(stroke),
-            fill_to_sexpr(*fill),
-        ]),
-        SymbolGraphic::Arc {
-            start,
-            mid,
-            end,
-            stroke,
-            fill,
-        } => list(vec![
-            atom("arc"),
-            list(vec![
-                atom("start"),
-                atom(&fmt_f64(start.x)),
-                atom(&fmt_f64(start.y)),
-            ]),
-            list(vec![
-                atom("mid"),
-                atom(&fmt_f64(mid.x)),
-                atom(&fmt_f64(mid.y)),
-            ]),
-            list(vec![
-                atom("end"),
-                atom(&fmt_f64(end.x)),
-                atom(&fmt_f64(end.y)),
-            ]),
-            stroke_to_sexpr(stroke),
-            fill_to_sexpr(*fill),
-        ]),
-        SymbolGraphic::Bezier {
-            points,
-            stroke,
-            fill,
-        } => {
-            let mut pts = vec![atom("pts")];
-            for p in points {
-                pts.push(list(vec![
-                    atom("xy"),
-                    atom(&fmt_f64(p.x)),
-                    atom(&fmt_f64(p.y)),
-                ]));
-            }
-            list(vec![
-                atom("bezier"),
-                list(pts),
-                stroke_to_sexpr(stroke),
-                fill_to_sexpr(*fill),
-            ])
-        }
-        SymbolGraphic::Text {
-            text,
-            at,
-            angle,
-            font_size,
-        } => list(vec![
-            atom("text"),
-            quoted(text),
-            list(vec![
-                atom("at"),
-                atom(&fmt_f64(at.x)),
-                atom(&fmt_f64(at.y)),
-                atom(&fmt_f64(*angle)),
-            ]),
-            list(vec![
-                atom("effects"),
-                list(vec![
-                    atom("font"),
-                    list(vec![
-                        atom("size"),
-                        atom(&fmt_f64(font_size.0)),
-                        atom(&fmt_f64(font_size.1)),
-                    ]),
-                ]),
-            ]),
-        ]),
-    }
-}
-
-fn stroke_to_sexpr(stroke: &Stroke) -> SExpr {
-    list(vec![
-        atom("stroke"),
-        list(vec![atom("width"), atom(&fmt_f64(stroke.width))]),
-        list(vec![atom("type"), atom(&stroke.stroke_type)]),
-    ])
-}
-
-fn fill_to_sexpr(fill: FillType) -> SExpr {
-    let kind = match fill {
-        FillType::None => "none",
-        FillType::Outline => "outline",
-        FillType::Background => "background",
-    };
-    list(vec![atom("fill"), list(vec![atom("type"), atom(kind)])])
-}
-
 fn at_xy(x: f64, y: f64) -> SExpr {
     list(vec![atom("at"), atom(&fmt_f64(x)), atom(&fmt_f64(y))])
 }
@@ -1405,7 +1088,7 @@ fn at_xy_angle(x: f64, y: f64, angle: i32) -> SExpr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Block, Net, Sourcing};
+    use crate::model::{Block, Net, PinElectricalType, Sourcing};
 
     #[test]
     fn normalize_angle_and_placement_to_kicad_cover_dihedral_group() {
@@ -1696,7 +1379,7 @@ mod tests {
 
         let def = SymbolDefinition {
             symbol_id: "TestLib:AllShapes".to_owned(),
-            is_power: true,
+            power_scope: Some(crate::symbol::PowerScope::Unspecified),
             in_bom: false,
             on_board: false,
             pin_names_offset: Some(0.508),
@@ -1704,10 +1387,13 @@ mod tests {
             pin_numbers_hide: true,
             properties: props,
             shared_graphics: all_graphics,
+            shared_pins: Vec::new(),
             units,
         };
 
-        let s = symbol_def_to_lib_symbol_sexpr(&def, "TestLib:AllShapes").to_kicad_string();
+        let s = def
+            .to_sexpr_with_lib_id("TestLib:AllShapes", true)
+            .to_kicad_string();
         assert!(SExpr::parse(&s).is_ok());
         assert!(s.contains("(power)"));
         assert!(s.contains("(pin_numbers (hide yes))"));
@@ -1730,15 +1416,17 @@ mod tests {
         // Verify `pin_names_offset.is_some() || pin_names_hide` handles each arm independently
         let mut def_offset_only = def.clone();
         def_offset_only.pin_names_hide = false;
-        let s_off =
-            symbol_def_to_lib_symbol_sexpr(&def_offset_only, "TestLib:Off").to_kicad_string();
+        let s_off = def_offset_only
+            .to_sexpr_with_lib_id("TestLib:Off", true)
+            .to_kicad_string();
         assert!(s_off.contains("(pin_names (offset 0.508))"));
 
         let mut def_hide_only = def;
         def_hide_only.pin_names_offset = None;
         def_hide_only.pin_names_hide = true;
-        let s_hide =
-            symbol_def_to_lib_symbol_sexpr(&def_hide_only, "TestLib:Hide").to_kicad_string();
+        let s_hide = def_hide_only
+            .to_sexpr_with_lib_id("TestLib:Hide", true)
+            .to_kicad_string();
         assert!(s_hide.contains("(pin_names (hide yes))"));
     }
 

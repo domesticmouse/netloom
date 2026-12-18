@@ -6,7 +6,9 @@ pub mod resolver;
 pub mod sexpr;
 
 pub use custom::{CustomSymbolSpec, CustomUnitSpec, materialize_custom_symbol};
-pub use resolver::{SymbolRefreshOptions, SymbolRefreshReport, refresh_lockfile};
+pub use resolver::{
+    PWR_FLAG_SYMBOL_ID, SymbolRefreshOptions, SymbolRefreshReport, refresh_lockfile,
+};
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -215,14 +217,27 @@ pub struct SymbolUnit {
     pub pins: Vec<SymbolPin>,
 }
 
+/// KiCad power symbol scope declared by `(power)`, `(power global)`, or `(power local)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerScope {
+    /// Bare `(power)` without an explicit scope token.
+    Unspecified,
+    /// Global power symbol (`(power global)`).
+    Global,
+    /// Local power symbol (`(power local)`).
+    Local,
+}
+
 /// Immutable, flattened KiCad 10 Symbol Definition stored in `<board>.symbols.kicad_sym`.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SymbolDefinition {
     /// Canonical KiCad library ID (e.g., `"Amplifier_Operational:TL074"`).
     pub symbol_id: String,
-    /// Whether this symbol is a KiCad power symbol (`(power)`).
-    pub is_power: bool,
+    /// Optional KiCad power symbol scope (`(power)`, `(power global)`, or `(power local)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_scope: Option<PowerScope>,
     /// Whether instances appear in BOM by default (`(in_bom yes)`).
     pub in_bom: bool,
     /// Whether instances appear on PCB by default (`(on_board yes)`).
@@ -237,14 +252,32 @@ pub struct SymbolDefinition {
     pub properties: BTreeMap<String, SymbolProperty>,
     /// Shared unit-0 graphics painted on every Unit of this Symbol Definition.
     pub shared_graphics: Vec<SymbolGraphic>,
+    /// Shared unit-0 pins present on every Unit of this Symbol Definition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_pins: Vec<SymbolPin>,
     /// Numbered Units (`1..=N`) in deterministic order.
     pub units: BTreeMap<u32, SymbolUnit>,
 }
 
 impl SymbolDefinition {
+    /// Returns `true` if this symbol is a KiCad power symbol.
+    pub const fn is_power(&self) -> bool {
+        self.power_scope.is_some()
+    }
+
     /// Returns the value of a named property (e.g., `"Reference"`, `"Value"`, `"Datasheet"`).
     pub fn property_value(&self, name: &str) -> Option<&str> {
         self.properties.get(name).map(|p| p.value.as_str())
+    }
+
+    /// Returns an iterator over all pins belonging to `unit_number`, followed by unit-0
+    /// `shared_pins`.
+    pub fn unit_pins(&self, unit_number: u32) -> impl Iterator<Item = &SymbolPin> {
+        self.units
+            .get(&unit_number)
+            .into_iter()
+            .flat_map(|u| u.pins.iter())
+            .chain(self.shared_pins.iter())
     }
 
     /// Eagerly instantiates all domain `Unit`s and `Pin`s for a Component referencing this
@@ -259,9 +292,8 @@ impl SymbolDefinition {
                 } else {
                     None
                 };
-                let pins = su
-                    .pins
-                    .iter()
+                let pins = self
+                    .unit_pins(su.unit_number)
                     .map(|sp| Pin::new(sp.number.clone(), sp.name.clone(), sp.electrical_type))
                     .collect();
                 Unit::new(su.unit_number, label.as_deref(), None, pins)
@@ -272,13 +304,47 @@ impl SymbolDefinition {
     /// Serializes this flattened Symbol Definition to a KiCad 10 `(symbol ...)` S-expression
     /// with zero `(extends ...)` directives.
     pub fn to_sexpr(&self) -> SExpr {
+        self.to_sexpr_with_lib_id(&self.symbol_id, false)
+    }
+
+    /// Serializes this flattened Symbol Definition to a KiCad 10 `(symbol ...)` S-expression
+    /// using `lib_id` as the top-level symbol name.
+    ///
+    /// When `strip_lib_prefix_for_subsymbols` is `true` (as required inside `.kicad_sch`
+    /// `(lib_symbols ...)`), child sub-symbol names strip the leading `<Lib>:` prefix.
+    #[allow(clippy::too_many_lines)]
+    pub fn to_sexpr_with_lib_id(
+        &self,
+        lib_id: &str,
+        strip_lib_prefix_for_subsymbols: bool,
+    ) -> SExpr {
+        let sub_prefix = if strip_lib_prefix_for_subsymbols {
+            lib_id
+                .split_once(':')
+                .filter(|(l, p)| !l.is_empty() && !p.is_empty())
+                .map_or(lib_id, |(_, part)| part)
+        } else {
+            lib_id
+        };
+
         let mut items = vec![
             SExpr::Atom("symbol".into()),
-            SExpr::Quoted(self.symbol_id.clone()),
+            SExpr::Quoted(lib_id.to_owned()),
         ];
 
-        if self.is_power {
-            items.push(SExpr::List(vec![SExpr::Atom("power".into())]));
+        match self.power_scope {
+            Some(PowerScope::Global) => items.push(SExpr::List(vec![
+                SExpr::Atom("power".into()),
+                SExpr::Atom("global".into()),
+            ])),
+            Some(PowerScope::Local) => items.push(SExpr::List(vec![
+                SExpr::Atom("power".into()),
+                SExpr::Atom("local".into()),
+            ])),
+            Some(PowerScope::Unspecified) => {
+                items.push(SExpr::List(vec![SExpr::Atom("power".into())]));
+            }
+            None => {}
         }
         if self.pin_numbers_hide {
             items.push(SExpr::List(vec![
@@ -328,11 +394,23 @@ impl SymbolDefinition {
             }
         }
 
+        // Shared unit 0 pins, if any.
+        if !self.shared_pins.is_empty() {
+            let mut sub = vec![
+                SExpr::Atom("symbol".into()),
+                SExpr::Quoted(format!("{sub_prefix}_0_0")),
+            ];
+            for p in &self.shared_pins {
+                sub.push(pin_to_sexpr(p));
+            }
+            items.push(SExpr::List(sub));
+        }
+
         // Shared unit 0 graphics, if any.
         if !self.shared_graphics.is_empty() {
             let mut sub = vec![
                 SExpr::Atom("symbol".into()),
-                SExpr::Quoted(format!("{}_0_1", self.symbol_id)),
+                SExpr::Quoted(format!("{sub_prefix}_0_1")),
             ];
             for g in &self.shared_graphics {
                 sub.push(graphic_to_sexpr(g));
@@ -340,13 +418,16 @@ impl SymbolDefinition {
             items.push(SExpr::List(sub));
         }
 
-        // Unit-specific sub-symbols 1..=N.
+        // Unit-specific sub-symbols 1..=N (omit empty units so unit-0-only symbols do not emit `_1_1`).
         for unit in self.units.values() {
+            if unit.graphics.is_empty() && unit.pins.is_empty() {
+                continue;
+            }
             let mut sub = vec![
                 SExpr::Atom("symbol".into()),
                 SExpr::Quoted(format!(
-                    "{}_{}_{}",
-                    self.symbol_id, unit.unit_number, unit.body_style
+                    "{sub_prefix}_{}_{}",
+                    unit.unit_number, unit.body_style
                 )),
             ];
             for g in &unit.graphics {
@@ -457,7 +538,7 @@ pub fn unit_number_to_label(unit_number: u32) -> Option<String> {
 struct RawSymbol {
     name: String,
     extends: Option<String>,
-    is_power: bool,
+    power_scope: Option<PowerScope>,
     in_bom: Option<bool>,
     on_board: Option<bool>,
     pin_names_offset: Option<f64>,
@@ -564,8 +645,14 @@ fn resolve_symbol(
         let parent = resolve_symbol(parent_name, raw_map, resolved, visiting)?;
         let mut merged = parent;
         merged.symbol_id.clone_from(&raw.name);
-        if raw.is_power {
-            merged.is_power = true;
+        match raw.power_scope {
+            Some(scope @ (PowerScope::Global | PowerScope::Local)) => {
+                merged.power_scope = Some(scope);
+            }
+            Some(PowerScope::Unspecified) if merged.power_scope.is_none() => {
+                merged.power_scope = Some(PowerScope::Unspecified);
+            }
+            Some(PowerScope::Unspecified) | None => {}
         }
         if let Some(in_bom) = raw.in_bom {
             merged.in_bom = in_bom;
@@ -588,32 +675,17 @@ fn resolve_symbol(
         if !raw.shared_graphics.is_empty() {
             merged.shared_graphics.extend(raw.shared_graphics.clone());
         }
+        if !raw.shared_pins.is_empty() {
+            merged.shared_pins.extend(raw.shared_pins.clone());
+        }
         for (unit_num, unit) in &raw.units {
             merged.units.insert(*unit_num, unit.clone());
         }
         merged
     } else {
         let mut units = raw.units.clone();
-        // If a single-unit symbol declared pins in unit 0 (e.g., some simple/power symbols),
-        // normalize them into unit 1 so every Component instantiates at least Unit 1.
-        if !raw.shared_pins.is_empty() {
-            if units.is_empty() {
-                units.insert(
-                    1,
-                    SymbolUnit {
-                        unit_number: 1,
-                        body_style: 1,
-                        graphics: Vec::new(),
-                        pins: raw.shared_pins.clone(),
-                    },
-                );
-            } else {
-                for u in units.values_mut() {
-                    u.pins.extend(raw.shared_pins.clone());
-                }
-            }
-        }
-        // Ensure symbols with only shared graphics (no explicit numbered units) still have unit 1.
+        // Ensure symbols with only unit-0 shared pins/graphics (no explicit numbered units)
+        // still have an empty Unit 1 so every Component instantiates at least Unit 1.
         if units.is_empty() {
             units.insert(
                 1,
@@ -628,14 +700,15 @@ fn resolve_symbol(
 
         SymbolDefinition {
             symbol_id: raw.name.clone(),
-            is_power: raw.is_power,
-            in_bom: raw.in_bom.unwrap_or(!raw.is_power),
-            on_board: raw.on_board.unwrap_or(!raw.is_power),
+            power_scope: raw.power_scope,
+            in_bom: raw.in_bom.unwrap_or(raw.power_scope.is_none()),
+            on_board: raw.on_board.unwrap_or(raw.power_scope.is_none()),
             pin_names_offset: raw.pin_names_offset,
             pin_names_hide: raw.pin_names_hide,
             pin_numbers_hide: raw.pin_numbers_hide,
             properties: raw.properties.clone(),
             shared_graphics: raw.shared_graphics.clone(),
+            shared_pins: raw.shared_pins.clone(),
             units,
         }
     };
@@ -658,7 +731,7 @@ fn parse_raw_symbol(expr: &SExpr) -> Result<RawSymbol, CoreError> {
     let mut raw = RawSymbol {
         name,
         extends: None,
-        is_power: false,
+        power_scope: None,
         in_bom: None,
         on_board: None,
         pin_names_offset: None,
@@ -681,7 +754,18 @@ fn parse_raw_symbol(expr: &SExpr) -> Result<RawSymbol, CoreError> {
                     raw.extends = Some(parent.to_owned());
                 }
             }
-            Some("power") => raw.is_power = true,
+            Some("power") => {
+                let scope = match child
+                    .as_list()
+                    .and_then(|l| l.get(1))
+                    .and_then(SExpr::as_str)
+                {
+                    Some("global") => PowerScope::Global,
+                    Some("local") => PowerScope::Local,
+                    _ => PowerScope::Unspecified,
+                };
+                raw.power_scope = Some(scope);
+            }
             Some("in_bom") => raw.in_bom = parse_bool_field(child),
             Some("on_board") => raw.on_board = parse_bool_field(child),
             Some("pin_names") => parse_pin_names_flags(child, &mut raw),
@@ -1583,7 +1667,8 @@ mod tests {
 
         // Already-qualified symbol keeps its prefix; unqualified gets "MyLib:"
         let pwr = lib.symbols.get("Other:AlreadyPrefixed").unwrap();
-        assert!(pwr.is_power);
+        assert!(pwr.is_power());
+        assert_eq!(pwr.power_scope, Some(PowerScope::Unspecified));
         assert!(!pwr.in_bom);
         assert!(!pwr.on_board);
         assert!(pwr.pin_numbers_hide);
@@ -1672,10 +1757,12 @@ mod tests {
             other => panic!("expected text, got {other:?}"),
         }
 
-        // Unit 0 pin normalized to unit 1; style 2 (De Morgan) ignored
+        // Unit 0 pin stays in shared_pins while Unit 1 exists; style 2 (De Morgan) ignored
         let u1 = pwr.units.get(&1).unwrap();
-        assert_eq!(u1.pins.len(), 1);
-        let pin = &u1.pins[0];
+        assert_eq!(u1.pins.len(), 0);
+        assert_eq!(pwr.shared_pins.len(), 1);
+        assert_eq!(pwr.unit_pins(1).count(), 1);
+        let pin = &pwr.shared_pins[0];
         assert_eq!(pin.number, "1");
         approx(pin.at.x, 2.54);
         approx(pin.at.y, 5.08);
@@ -1683,16 +1770,20 @@ mod tests {
         approx(pin.length, 3.81);
         assert!(!pin.hide);
 
-        // Single-unit instantiate_units leaves unit name as None
+        // Single-unit instantiate_units leaves unit name as None and includes shared pins
         let inst = pwr.instantiate_units();
         assert_eq!(inst.len(), 1);
         assert_eq!(inst[0].name, None);
+        assert_eq!(inst[0].pins.len(), 1);
+        assert_eq!(inst[0].pins[0].number, "1");
 
-        // to_sexpr emits custom property once, emits _0_1 when shared_graphics non-empty,
-        // and emits pin_names when only offset is set
+        // to_sexpr emits custom property once, emits _0_0 for shared_pins, _0_1 for shared_graphics,
+        // omits empty _1_1, and emits pin_names when only offset is set
         let pwr_rendered = pwr.to_sexpr().to_kicad_string();
         assert!(pwr_rendered.contains("\"CustomProp\""));
+        assert!(pwr_rendered.contains("_0_0"));
         assert!(pwr_rendered.contains("_0_1"));
+        assert!(!pwr_rendered.contains("_1_1"));
         assert!(pwr_rendered.contains("(pin_names"));
         assert!(pwr_rendered.contains("(fill (type outline))"));
         assert!(pwr_rendered.contains("(fill (type background))"));
@@ -1715,9 +1806,101 @@ mod tests {
 
         // DefaultFlags: non-power defaults to in_bom=true, on_board=true
         let def = lib.symbols.get("MyLib:DefaultFlags").unwrap();
-        assert!(!def.is_power);
+        assert!(!def.is_power());
+        assert_eq!(def.power_scope, None);
         assert!(def.in_bom);
         assert!(def.on_board);
         assert_eq!(def.units.get(&1).unwrap().pins.len(), 1);
+    }
+
+    #[test]
+    fn power_scope_and_extends_merge_rules_roundtrip() {
+        let src = r##"
+(kicad_symbol_lib
+  (version 20241209)
+  (generator "kicad_symbol_editor")
+  (symbol "GlobalPwr"
+    (power global)
+    (in_bom yes)
+    (on_board yes)
+    (property "Reference" "#FLG" (at 0 1.905 0))
+    (property "Value" "PWR_FLAG" (at 0 3.81 0))
+    (symbol "GlobalPwr_0_0"
+      (pin power_out line (at 0 0 90) (length 0) (name "") (number "1"))
+    )
+    (symbol "GlobalPwr_0_1"
+      (polyline (pts (xy 0 0) (xy 0 1.27)))
+    )
+  )
+  (symbol "LocalPwr"
+    (power local)
+    (property "Reference" "#PWR" (at 0 0 0))
+    (symbol "LocalPwr_0_0"
+      (pin power_in line (at 0 0 90) (length 0) (name "L") (number "1"))
+    )
+  )
+  (symbol "ChildPreservesGlobal"
+    (extends "GlobalPwr")
+    (power)
+    (symbol "ChildPreservesGlobal_0_0"
+      (pin passive line (at 2.54 0 0) (length 0) (name "EXTRA") (number "2"))
+    )
+  )
+  (symbol "ChildOverridesToLocal"
+    (extends "GlobalPwr")
+    (power local)
+  )
+  (symbol "NonPowerBase"
+    (property "Reference" "U" (at 0 0 0))
+    (symbol "NonPowerBase_1_1"
+      (pin passive line (at 0 0 0) (length 2.54) (name "A") (number "1"))
+    )
+  )
+  (symbol "ChildAddsUnspecifiedPower"
+    (extends "NonPowerBase")
+    (power)
+  )
+)
+"##;
+
+        let lib = SymbolLibrary::parse_with_lib_prefix(src, "power").unwrap();
+
+        let global = lib.get("power:GlobalPwr").unwrap();
+        assert!(global.is_power());
+        assert_eq!(global.power_scope, Some(PowerScope::Global));
+        assert!(global.in_bom);
+        assert!(global.on_board);
+        assert_eq!(global.shared_pins.len(), 1);
+        assert_eq!(global.units[&1].pins.len(), 0);
+
+        let global_sch = global
+            .to_sexpr_with_lib_id("power:GlobalPwr", true)
+            .to_kicad_string();
+        assert!(global_sch.contains("(power global)"));
+        assert!(global_sch.contains("\"GlobalPwr_0_0\""));
+        assert!(global_sch.contains("\"GlobalPwr_0_1\""));
+        assert!(!global_sch.contains("\"GlobalPwr_1_1\""));
+        assert!(!global_sch.contains("\"power:GlobalPwr_0_0\""));
+
+        let local = lib.get("power:LocalPwr").unwrap();
+        assert_eq!(local.power_scope, Some(PowerScope::Local));
+        let local_sym = local.to_sexpr().to_kicad_string();
+        assert!(local_sym.contains("(power local)"));
+        assert!(local_sym.contains("\"power:LocalPwr_0_0\""));
+
+        // Child with bare (power) preserves parent's PowerScope::Global and appends shared_pins
+        let preserves = lib.get("power:ChildPreservesGlobal").unwrap();
+        assert_eq!(preserves.power_scope, Some(PowerScope::Global));
+        assert_eq!(preserves.shared_pins.len(), 2);
+        assert_eq!(preserves.unit_pins(1).count(), 2);
+
+        // Child with explicit (power local) overrides parent's PowerScope::Global
+        let overrides = lib.get("power:ChildOverridesToLocal").unwrap();
+        assert_eq!(overrides.power_scope, Some(PowerScope::Local));
+        assert_eq!(overrides.shared_pins.len(), 1);
+
+        // Child with bare (power) on non-power parent sets PowerScope::Unspecified
+        let adds_unspec = lib.get("power:ChildAddsUnspecifiedPower").unwrap();
+        assert_eq!(adds_unspec.power_scope, Some(PowerScope::Unspecified));
     }
 }

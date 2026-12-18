@@ -156,7 +156,7 @@ fn assert_strict_no_overlap_invariants(scene: &SceneCache) {
 fn make_box_symbol(symbol_id: &str) -> SymbolDefinition {
     let mut def = SymbolDefinition {
         symbol_id: symbol_id.to_owned(),
-        is_power: false,
+        power_scope: None,
         in_bom: true,
         on_board: true,
         pin_names_offset: Some(0.508),
@@ -169,6 +169,7 @@ fn make_box_symbol(symbol_id: &str) -> SymbolDefinition {
             stroke: Stroke::default(),
             fill: FillType::Background,
         }],
+        shared_pins: Vec::new(),
         units: BTreeMap::new(),
     };
     def.units.insert(

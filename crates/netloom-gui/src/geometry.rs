@@ -460,7 +460,7 @@ pub fn compute_unit_world_bounds(
             for g in &sym_unit.graphics {
                 include_graphic(g);
             }
-            for pin in &sym_unit.pins {
+            for pin in def.unit_pins(unit_number) {
                 let tp = transform_pin(pin, placement);
                 include(tp.connection_point);
                 include(tp.body_point);
@@ -572,7 +572,7 @@ mod tests {
         );
         SymbolDefinition {
             symbol_id: "Test:Sym".to_owned(),
-            is_power: false,
+            power_scope: None,
             in_bom: true,
             on_board: true,
             pin_names_offset: None,
@@ -580,6 +580,7 @@ mod tests {
             pin_numbers_hide: false,
             properties: BTreeMap::new(),
             shared_graphics,
+            shared_pins: Vec::new(),
             units,
         }
     }
