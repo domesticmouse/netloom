@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use netloom_core::model::{Circuit, PinState};
+use netloom_core::protocol::{ResolvedViewportTarget, ViewportTargetKind};
 
 use crate::scene::UnitScene;
 
@@ -59,23 +60,90 @@ pub struct SelectionState {
     pub selected_pin: Option<PinRef>,
     /// Currently illuminated `Net` name across main canvas and minimap.
     pub illuminated_net: Option<String>,
+    /// Units illuminated via `viewport_highlight` (resolved from Component and Unit targets).
+    pub highlighted_units: HashSet<String>,
+    /// Nets illuminated via `viewport_highlight` (canonical Net names).
+    pub highlighted_nets: HashSet<String>,
+    /// Ordered resolved targets from the most recent `viewport_highlight` call.
+    pub highlighted_targets: Vec<ResolvedViewportTarget>,
+    /// Explicitly focused Block name (e.g., via `viewport_focus`), used as fallback for `active_block`.
+    pub active_block: Option<String>,
 }
 
 impl SelectionState {
-    /// Clears all active Unit, Component, Pin, and Net-illumination state (`Esc`).
+    /// Clears all active Unit, Component, Pin, Net-illumination, and highlight state (`Esc`).
     pub fn clear(&mut self) {
         self.selected_units.clear();
         self.selected_component = None;
         self.selected_pin = None;
         self.illuminated_net = None;
+        self.highlighted_units.clear();
+        self.highlighted_nets.clear();
+        self.highlighted_targets.clear();
+        self.active_block = None;
     }
 
-    /// Returns `true` if nothing is selected or illuminated.
+    /// Returns `true` if nothing is selected, illuminated, or highlighted.
     pub fn is_empty(&self) -> bool {
         self.selected_units.is_empty()
             && self.selected_component.is_none()
             && self.selected_pin.is_none()
             && self.illuminated_net.is_none()
+            && self.highlighted_units.is_empty()
+            && self.highlighted_nets.is_empty()
+            && self.highlighted_targets.is_empty()
+    }
+
+    /// Replaces the active `viewport_highlight` targets across canvas and corner minimap.
+    pub fn set_highlights(&mut self, circuit: &Circuit, targets: Vec<ResolvedViewportTarget>) {
+        self.highlighted_units.clear();
+        self.highlighted_nets.clear();
+        for target in &targets {
+            match target.kind {
+                ViewportTargetKind::Component => {
+                    if let Some(comp) = circuit.components.iter().find(|c| c.id == target.id) {
+                        for unit in &comp.units {
+                            self.highlighted_units.insert(unit.id.clone());
+                        }
+                    }
+                }
+                ViewportTargetKind::Unit => {
+                    self.highlighted_units.insert(target.id.clone());
+                }
+                ViewportTargetKind::Net => {
+                    self.highlighted_nets.insert(target.label.clone());
+                }
+                ViewportTargetKind::Block => {}
+            }
+        }
+        self.highlighted_targets = targets;
+    }
+
+    /// Clears all active `viewport_highlight` targets and Net illumination while preserving
+    /// any interactive Component/Unit/Pin selection.
+    pub fn clear_highlights(&mut self) {
+        self.highlighted_units.clear();
+        self.highlighted_nets.clear();
+        self.highlighted_targets.clear();
+        self.illuminated_net = None;
+    }
+
+    /// Returns `true` when either a click-illuminated Net or any `viewport_highlight` target is active.
+    pub fn has_any_illumination(&self) -> bool {
+        self.illuminated_net.is_some()
+            || !self.highlighted_units.is_empty()
+            || !self.highlighted_nets.is_empty()
+    }
+
+    /// Returns `true` if `net_name` is illuminated via click-to-illuminate or `viewport_highlight`.
+    pub fn is_net_illuminated(&self, net_name: &str) -> bool {
+        self.illuminated_net.as_deref() == Some(net_name)
+            || self.highlighted_nets.contains(net_name)
+    }
+
+    /// Returns `true` if `unit_id` is directly highlighted via `viewport_highlight`.
+    pub fn is_unit_highlighted(&self, unit_id: &str) -> bool {
+        self.highlighted_units.contains(unit_id)
     }
 
     /// Selects a Unit (and its owning Component).
@@ -155,35 +223,34 @@ impl SelectionState {
         }
     }
 
-    /// Returns `true` if a Net is illuminated and `unit` has at least one Pin on that Net.
+    /// Returns `true` if a Net is illuminated (clicked or highlighted) and `unit` has at least one Pin on it.
     pub fn unit_touches_illuminated_net(&self, unit: &UnitScene) -> bool {
-        let Some(ref active_net) = self.illuminated_net else {
+        if self.illuminated_net.is_none() && self.highlighted_nets.is_empty() {
             return false;
-        };
+        }
         unit.pins.iter().any(|p| {
             matches!(
                 &p.state,
-                PinState::Connected { net } if net == active_net
+                PinState::Connected { net } if self.is_net_illuminated(net)
             )
         })
     }
 
-    /// Returns `true` if a Net is currently illuminated and `unit` is unrelated to it
-    /// (and not selected), so the renderer should dim it.
+    /// Returns `true` if any illumination/highlight is active and `unit` is unrelated to it
+    /// (and not selected or directly highlighted), so the renderer should dim it.
     pub fn should_dim_unit(&self, unit: &UnitScene) -> bool {
-        self.illuminated_net.is_some()
+        self.has_any_illumination()
+            && !self.is_unit_highlighted(&unit.unit_id)
             && !self.unit_touches_illuminated_net(unit)
             && !self.selected_units.contains(&unit.unit_id)
     }
 
-    /// Returns `true` if a Net is currently illuminated and `net_name` is a different Net.
+    /// Returns `true` if any illumination/highlight is active and `net_name` is not illuminated.
     pub fn should_dim_net(&self, net_name: &str) -> bool {
-        self.illuminated_net
-            .as_deref()
-            .is_some_and(|active| active != net_name)
+        self.has_any_illumination() && !self.is_net_illuminated(net_name)
     }
 
-    /// Removes any selected Component, Unit, Pin, or illuminated Net that no longer exists in `circuit`.
+    /// Removes any selected/highlighted Component, Unit, Pin, Block, or illuminated Net that no longer exists in `circuit`.
     pub fn prune_for_circuit(&mut self, circuit: &Circuit) {
         let valid_components: HashSet<&str> =
             circuit.components.iter().map(|c| c.id.as_str()).collect();
@@ -193,9 +260,21 @@ impl SelectionState {
             .flat_map(|c| c.units.iter().map(|u| u.id.as_str()))
             .collect();
         let valid_nets: HashSet<&str> = circuit.nets.iter().map(|n| n.name.as_str()).collect();
+        let valid_net_ids: HashSet<&str> = circuit.nets.iter().map(|n| n.id.as_str()).collect();
+        let valid_blocks: HashSet<&str> = circuit.blocks.iter().map(|b| b.name.as_str()).collect();
 
         self.selected_units
             .retain(|unit_id| valid_units.contains(unit_id.as_str()));
+        self.highlighted_units
+            .retain(|unit_id| valid_units.contains(unit_id.as_str()));
+        self.highlighted_nets
+            .retain(|net_name| valid_nets.contains(net_name.as_str()));
+        self.highlighted_targets.retain(|t| match t.kind {
+            ViewportTargetKind::Component => valid_components.contains(t.id.as_str()),
+            ViewportTargetKind::Unit => valid_units.contains(t.id.as_str()),
+            ViewportTargetKind::Net => valid_net_ids.contains(t.id.as_str()),
+            ViewportTargetKind::Block => valid_blocks.contains(t.label.as_str()),
+        });
 
         if self
             .selected_component
@@ -218,6 +297,14 @@ impl SelectionState {
             .is_some_and(|net| !valid_nets.contains(net))
         {
             self.illuminated_net = None;
+        }
+
+        if self
+            .active_block
+            .as_deref()
+            .is_some_and(|blk| !valid_blocks.contains(blk))
+        {
+            self.active_block = None;
         }
     }
 }

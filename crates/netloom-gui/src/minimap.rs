@@ -140,6 +140,7 @@ struct MinimapPalette {
     unit_fill: Hsla,
     unit_dim: Hsla,
     unit_selected: Hsla,
+    unit_highlighted: Hsla,
     wire_normal: Hsla,
     wire_dim: Hsla,
     wire_illuminated: Hsla,
@@ -157,6 +158,7 @@ impl MinimapPalette {
                 unit_fill: rgb(0x00D9_9B2E).into(),
                 unit_dim: hsla(38.0 / 360.0, 0.35, 0.40, 0.24),
                 unit_selected: rgb(0x0038_BDF8).into(),
+                unit_highlighted: rgb(0x00FB_BF24).into(),
                 wire_normal: hsla(142.0 / 360.0, 0.55, 0.50, 0.72),
                 wire_dim: hsla(142.0 / 360.0, 0.30, 0.45, 0.16),
                 wire_illuminated: rgb(0x0022_D3EE).into(),
@@ -171,6 +173,7 @@ impl MinimapPalette {
                 unit_fill: rgb(0x0084_0000).into(),
                 unit_dim: hsla(0.0, 0.35, 0.35, 0.20),
                 unit_selected: rgb(0x0002_84C7).into(),
+                unit_highlighted: rgb(0x00D9_7706).into(),
                 wire_normal: hsla(142.0 / 360.0, 0.65, 0.32, 0.72),
                 wire_dim: hsla(142.0 / 360.0, 0.30, 0.35, 0.15),
                 wire_illuminated: rgb(0x0002_84C7).into(),
@@ -203,7 +206,7 @@ pub fn paint_minimap(
     window.paint_quad(fill(bounds, palette.bg));
 
     // 2. Block backdrop regions.
-    let block_color = if state.selection.illuminated_net.is_some() {
+    let block_color = if state.selection.has_any_illumination() {
         hsla(
             palette.block_fill.h,
             palette.block_fill.s,
@@ -233,10 +236,9 @@ pub fn paint_minimap(
         ));
     }
 
-    // 3. Routed Nets (unhighlighted pass first, illuminated Net on top).
+    // 3. Routed Nets (unhighlighted pass first, illuminated Nets on top).
     for (net_name, routed) in &scene.routes.nets {
-        let is_illuminated = state.selection.illuminated_net.as_deref() == Some(net_name.as_str());
-        if is_illuminated {
+        if state.selection.is_net_illuminated(net_name) {
             continue;
         }
         let color = if state.selection.should_dim_net(net_name) {
@@ -251,7 +253,9 @@ pub fn paint_minimap(
     for unit in &scene.units {
         let (x0, y0) = xform.world_to_local(WorldPoint::new(unit.bounds.min_x, unit.bounds.min_y));
         let (x1, y1) = xform.world_to_local(WorldPoint::new(unit.bounds.max_x, unit.bounds.max_y));
-        let color = if state.selection.selected_units.contains(&unit.unit_id) {
+        let color = if state.selection.is_unit_highlighted(&unit.unit_id) {
+            palette.unit_highlighted
+        } else if state.selection.selected_units.contains(&unit.unit_id) {
             palette.unit_selected
         } else if state.selection.should_dim_unit(unit) {
             palette.unit_dim
@@ -274,8 +278,11 @@ pub fn paint_minimap(
     }
 
     // 5. Illuminated Net segments & pin beacons on top so they pop clearly on the minimap.
-    if let Some(ref active_net) = state.selection.illuminated_net {
-        if let Some(routed) = scene.routes.nets.get(active_net) {
+    if state.selection.illuminated_net.is_some() || !state.selection.highlighted_nets.is_empty() {
+        for (net_name, routed) in &scene.routes.nets {
+            if !state.selection.is_net_illuminated(net_name) {
+                continue;
+            }
             paint_minimap_wire_segments(
                 bounds,
                 xform,
@@ -286,13 +293,14 @@ pub fn paint_minimap(
             );
         }
 
-        // Also highlight every Pin attached to the illuminated Net (works for Power Rails too!).
+        // Also highlight every Pin attached to any illuminated Net (works for Power Rails too!).
         for unit in &scene.units {
             for pin in &unit.pins {
                 if pin.hide {
                     continue;
                 }
-                if matches!(&pin.state, PinState::Connected { net } if net == active_net) {
+                if matches!(&pin.state, PinState::Connected { net } if state.selection.is_net_illuminated(net))
+                {
                     let (px_x, px_y) = xform.world_to_local(pin.connection_point);
                     let r = 2.6_f32;
                     window.paint_quad(PaintQuad {

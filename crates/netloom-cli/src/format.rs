@@ -7,7 +7,8 @@ use netloom_core::erc::{ErcReport, ErcSeverity};
 use netloom_core::model::{ReviewPin, ReviewTarget};
 use netloom_core::protocol::{
     DescribeResult, PartsDatasheetResult, PartsSearchResult, QueryResult, QueryValue, Response,
-    ResponseData,
+    ResponseData, ViewportFocusResult, ViewportHighlightResult, ViewportStateResult,
+    ViewportStatus,
 };
 use serde_json::json;
 
@@ -51,6 +52,7 @@ fn format_jsonl(response: &Response) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
+#[allow(clippy::too_many_lines)]
 fn append_jsonl_data(lines: &mut Vec<String>, data: &ResponseData) -> Result<()> {
     match data {
         ResponseData::Batch(batch) => {
@@ -133,6 +135,24 @@ fn append_jsonl_data(lines: &mut Vec<String>, data: &ResponseData) -> Result<()>
                 "data": save,
             }))?);
         }
+        ResponseData::ViewportState(state) => {
+            lines.push(serde_json::to_string(&json!({
+                "kind": "viewport_state",
+                "data": state,
+            }))?);
+        }
+        ResponseData::ViewportFocus(focus) => {
+            lines.push(serde_json::to_string(&json!({
+                "kind": "viewport_focus",
+                "data": focus,
+            }))?);
+        }
+        ResponseData::ViewportHighlight(highlight) => {
+            lines.push(serde_json::to_string(&json!({
+                "kind": "viewport_highlight",
+                "data": highlight,
+            }))?);
+        }
     }
     Ok(())
 }
@@ -166,6 +186,7 @@ fn append_jsonl_describe(lines: &mut Vec<String>, desc: &DescribeResult) -> Resu
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 fn format_text(response: &Response, preset: ResolvedPreset) -> String {
     if !response.ok {
         let Some(err) = &response.error else {
@@ -254,6 +275,18 @@ fn format_text(response: &Response, preset: ResolvedPreset) -> String {
                 response.meta.dirty,
                 save.saved_files.join(",")
             ),
+        },
+        Some(ResponseData::ViewportState(state)) => match preset {
+            ResolvedPreset::Human => format_viewport_state_human(state),
+            ResolvedPreset::Agent => format_viewport_state_agent(state),
+        },
+        Some(ResponseData::ViewportFocus(focus)) => match preset {
+            ResolvedPreset::Human => format_viewport_focus_human(focus),
+            ResolvedPreset::Agent => format_viewport_focus_agent(focus),
+        },
+        Some(ResponseData::ViewportHighlight(highlight)) => match preset {
+            ResolvedPreset::Human => format_viewport_highlight_human(highlight),
+            ResolvedPreset::Agent => format_viewport_highlight_agent(highlight),
         },
         None => "ok".to_owned(),
     }
@@ -803,5 +836,396 @@ fn format_review_target(target: &ReviewTarget) -> String {
             pin_number,
         } => format!("pin:{component_id}.{pin_number}"),
         ReviewTarget::Net { id } => format!("net:{id}"),
+    }
+}
+
+fn format_viewport_state_human(state: &ViewportStateResult) -> String {
+    if state.status == ViewportStatus::GuiNotRunning {
+        return "Viewport unavailable (gui_not_running).".to_owned();
+    }
+    let mut out = String::from("Viewport: live\n");
+    if let Some(comp) = &state.selected_component {
+        let _ = writeln!(
+            out,
+            "  Component:   {} ({}) [{}]",
+            comp.refdes, comp.value, comp.id
+        );
+    }
+    if !state.selected_units.is_empty() {
+        let units: Vec<String> = state
+            .selected_units
+            .iter()
+            .map(|u| format!("{} [{}]", u.display_refdes, u.id))
+            .collect();
+        let _ = writeln!(out, "  Units:       {}", units.join(", "));
+    }
+    if let Some(pin) = &state.selected_pin {
+        let net = pin.net.as_deref().unwrap_or("unconnected");
+        let _ = writeln!(
+            out,
+            "  Pin:         {}.{} ({}) -> {net}",
+            pin.refdes, pin.pin_number, pin.pin_name
+        );
+    }
+    if let Some(net) = &state.illuminated_net {
+        let _ = writeln!(out, "  Illuminated: Net {net}");
+    }
+    if !state.highlighted_targets.is_empty() {
+        let targets: Vec<String> = state
+            .highlighted_targets
+            .iter()
+            .map(|t| format!("{}:{}", t.kind.as_str(), t.label))
+            .collect();
+        let _ = writeln!(out, "  Highlights:  {}", targets.join(", "));
+    }
+    if let Some(block) = &state.active_block {
+        let _ = writeln!(out, "  Block:       {} [{}]", block.name, block.id);
+    }
+    if let Some(drawer) = state.active_drawer {
+        let _ = writeln!(out, "  Drawer:      {}", drawer.as_str());
+    }
+    if let Some(pin) = &state.open_review_pin {
+        let _ = writeln!(
+            out,
+            "  Review Pin:  {} ({})",
+            pin.id,
+            format_review_target(&pin.target)
+        );
+    }
+    if let Some(cam) = state.camera {
+        let _ = writeln!(
+            out,
+            "  Camera:      x=[{:.2}..{:.2}] y=[{:.2}..{:.2}] zoom={:.2}",
+            cam.min_x, cam.max_x, cam.min_y, cam.max_y, cam.zoom
+        );
+    }
+    out.trim_end().to_owned()
+}
+
+fn format_viewport_state_agent(state: &ViewportStateResult) -> String {
+    if state.status == ViewportStatus::GuiNotRunning {
+        return "status=gui_not_running".to_owned();
+    }
+    let mut parts = vec!["status=ok".to_owned()];
+    if let Some(comp) = &state.selected_component {
+        parts.push(format!("component={}:{}", comp.refdes, comp.id));
+    }
+    if !state.selected_units.is_empty() {
+        let units: Vec<String> = state
+            .selected_units
+            .iter()
+            .map(|u| format!("{}:{}", u.display_refdes, u.id))
+            .collect();
+        parts.push(format!("units=[{}]", units.join(",")));
+    }
+    if let Some(pin) = &state.selected_pin {
+        let net = pin.net.as_deref().unwrap_or("-");
+        parts.push(format!("pin={}.{}@{net}", pin.refdes, pin.pin_number));
+    }
+    if let Some(net) = &state.illuminated_net {
+        parts.push(format!("illuminated_net={net}"));
+    }
+    if !state.highlighted_targets.is_empty() {
+        let targets: Vec<String> = state
+            .highlighted_targets
+            .iter()
+            .map(|t| format!("{}:{}", t.kind.as_str(), t.label))
+            .collect();
+        parts.push(format!("highlighted=[{}]", targets.join(",")));
+    }
+    if let Some(block) = &state.active_block {
+        parts.push(format!("block={}", block.name));
+    }
+    if let Some(drawer) = state.active_drawer {
+        parts.push(format!("drawer={}", drawer.as_str()));
+    }
+    if let Some(pin) = &state.open_review_pin {
+        parts.push(format!("review_pin={}", pin.id));
+    }
+    if let Some(cam) = state.camera {
+        parts.push(format!(
+            "camera={:.2},{:.2},{:.2},{:.2}@{:.2}",
+            cam.min_x, cam.min_y, cam.max_x, cam.max_y, cam.zoom
+        ));
+    }
+    parts.join(" ")
+}
+
+fn format_viewport_focus_human(focus: &ViewportFocusResult) -> String {
+    if focus.status == ViewportStatus::GuiNotRunning {
+        return "Viewport unavailable (gui_not_running).".to_owned();
+    }
+    let target = focus.target.as_ref().map_or_else(
+        || "target".to_owned(),
+        |t| format!("{} {} [{}]", t.kind.as_str(), t.label, t.id),
+    );
+    match focus.camera {
+        Some(cam) => format!(
+            "Focused {target} (x=[{:.2}..{:.2}] y=[{:.2}..{:.2}] zoom={:.2}).",
+            cam.min_x, cam.max_x, cam.min_y, cam.max_y, cam.zoom
+        ),
+        None => format!("Focused {target}."),
+    }
+}
+
+fn format_viewport_focus_agent(focus: &ViewportFocusResult) -> String {
+    if focus.status == ViewportStatus::GuiNotRunning {
+        return "status=gui_not_running".to_owned();
+    }
+    let mut parts = vec!["status=ok".to_owned()];
+    if let Some(t) = &focus.target {
+        parts.push(format!("target={}:{}", t.kind.as_str(), t.label));
+        parts.push(format!("id={}", t.id));
+    }
+    if let Some(cam) = focus.camera {
+        parts.push(format!(
+            "camera={:.2},{:.2},{:.2},{:.2}@{:.2}",
+            cam.min_x, cam.min_y, cam.max_x, cam.max_y, cam.zoom
+        ));
+    }
+    parts.join(" ")
+}
+
+fn format_viewport_highlight_human(highlight: &ViewportHighlightResult) -> String {
+    if highlight.status == ViewportStatus::GuiNotRunning {
+        return "Viewport unavailable (gui_not_running).".to_owned();
+    }
+    if highlight.cleared {
+        return "Cleared viewport highlights.".to_owned();
+    }
+    let labels: Vec<String> = highlight
+        .targets
+        .iter()
+        .map(|t| format!("{} {}", t.kind.as_str(), t.label))
+        .collect();
+    format!(
+        "Highlighted {} target(s): {}.",
+        highlight.targets.len(),
+        labels.join(", ")
+    )
+}
+
+fn format_viewport_highlight_agent(highlight: &ViewportHighlightResult) -> String {
+    if highlight.status == ViewportStatus::GuiNotRunning {
+        return "status=gui_not_running".to_owned();
+    }
+    let targets: Vec<String> = highlight
+        .targets
+        .iter()
+        .map(|t| format!("{}:{}", t.kind.as_str(), t.label))
+        .collect();
+    format!(
+        "status=ok cleared={} targets=[{}]",
+        highlight.cleared,
+        targets.join(",")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use netloom_core::protocol::{
+        ActiveBlockInfo, ExecutionMode, OpenReviewPinInfo, ResolvedViewportTarget, ResponseMeta,
+        SelectedComponentInfo, SelectedPinInfo, SelectedUnitInfo, ViewportCameraBounds,
+        ViewportDrawer, ViewportTargetKind,
+    };
+
+    fn meta(mode: ExecutionMode) -> ResponseMeta {
+        ResponseMeta {
+            mode,
+            revision: 3,
+            dirty: false,
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn formats_viewport_responses_across_human_agent_and_jsonl() {
+        let cam = ViewportCameraBounds {
+            min_x: -10.0,
+            min_y: -5.0,
+            max_x: 110.0,
+            max_y: 75.0,
+            zoom: 12.0,
+        };
+        let target_u1 = ResolvedViewportTarget {
+            kind: ViewportTargetKind::Component,
+            id: "cmp_1".to_owned(),
+            label: "U1".to_owned(),
+        };
+        let target_pre = ResolvedViewportTarget {
+            kind: ViewportTargetKind::Net,
+            id: "net_1".to_owned(),
+            label: "PRE".to_owned(),
+        };
+
+        // Live ViewportState with every field populated
+        let live_state = Response::success(
+            meta(ExecutionMode::Ipc),
+            ResponseData::ViewportState(Box::new(ViewportStateResult {
+                status: ViewportStatus::Ok,
+                selected_component: Some(SelectedComponentInfo {
+                    id: "cmp_1".to_owned(),
+                    refdes: "U1".to_owned(),
+                    value: "TL074".to_owned(),
+                }),
+                selected_units: vec![SelectedUnitInfo {
+                    id: "unt_1".to_owned(),
+                    component_id: "cmp_1".to_owned(),
+                    refdes: "U1".to_owned(),
+                    unit_number: 1,
+                    display_refdes: "U1A".to_owned(),
+                    block: Some("input_preamp".to_owned()),
+                }],
+                selected_pin: Some(SelectedPinInfo {
+                    unit_id: "unt_1".to_owned(),
+                    component_id: "cmp_1".to_owned(),
+                    refdes: "U1".to_owned(),
+                    pin_number: "3".to_owned(),
+                    pin_name: "+".to_owned(),
+                    net: Some("PRE".to_owned()),
+                }),
+                illuminated_net: Some("PRE".to_owned()),
+                highlighted_targets: vec![target_u1.clone(), target_pre.clone()],
+                active_block: Some(ActiveBlockInfo {
+                    id: "blk_1".to_owned(),
+                    name: "input_preamp".to_owned(),
+                }),
+                active_drawer: Some(ViewportDrawer::ReviewPins),
+                camera: Some(cam),
+                open_review_pin: Some(OpenReviewPinInfo {
+                    id: "rpn_1".to_owned(),
+                    target: ReviewTarget::Component {
+                        id: "cmp_1".to_owned(),
+                    },
+                    resolved: false,
+                    orphaned: false,
+                }),
+            })),
+        );
+
+        let human =
+            format_response(&live_state, ResolvedPreset::Human, OutputFormat::Text).unwrap();
+        assert!(human.contains("Viewport: live"));
+        assert!(human.contains("U1 (TL074) [cmp_1]"));
+        assert!(human.contains("U1A [unt_1]"));
+        assert!(human.contains("U1.3 (+) -> PRE"));
+        assert!(human.contains("Illuminated: Net PRE"));
+        assert!(human.contains("component:U1, net:PRE"));
+        assert!(human.contains("input_preamp [blk_1]"));
+        assert!(human.contains("review_pins"));
+        assert!(human.contains("rpn_1 (component:cmp_1)"));
+        assert!(human.contains("zoom=12.00"));
+
+        let agent =
+            format_response(&live_state, ResolvedPreset::Agent, OutputFormat::Text).unwrap();
+        assert!(agent.contains("status=ok"));
+        assert!(agent.contains("component=U1:cmp_1"));
+        assert!(agent.contains("units=[U1A:unt_1]"));
+        assert!(agent.contains("pin=U1.3@PRE"));
+        assert!(agent.contains("illuminated_net=PRE"));
+        assert!(agent.contains("highlighted=[component:U1,net:PRE]"));
+        assert!(agent.contains("block=input_preamp"));
+        assert!(agent.contains("drawer=review_pins"));
+        assert!(agent.contains("review_pin=rpn_1"));
+        assert!(agent.contains("camera=-10.00,-5.00,110.00,75.00@12.00"));
+
+        let jsonl =
+            format_response(&live_state, ResolvedPreset::Agent, OutputFormat::Jsonl).unwrap();
+        assert!(jsonl.contains(r#""kind":"viewport_state""#));
+
+        // Live ViewportFocus (with camera and without camera)
+        let focus = Response::success(
+            meta(ExecutionMode::Ipc),
+            ResponseData::ViewportFocus(ViewportFocusResult {
+                status: ViewportStatus::Ok,
+                target: Some(target_u1.clone()),
+                camera: Some(cam),
+            }),
+        );
+        let focus_human =
+            format_response(&focus, ResolvedPreset::Human, OutputFormat::Text).unwrap();
+        assert!(focus_human.contains("Focused component U1 [cmp_1]"));
+        assert!(focus_human.contains("zoom=12.00"));
+        let focus_agent =
+            format_response(&focus, ResolvedPreset::Agent, OutputFormat::Text).unwrap();
+        assert!(focus_agent.contains("target=component:U1 id=cmp_1"));
+        let focus_jsonl =
+            format_response(&focus, ResolvedPreset::Agent, OutputFormat::Jsonl).unwrap();
+        assert!(focus_jsonl.contains(r#""kind":"viewport_focus""#));
+
+        let focus_no_cam = ViewportFocusResult {
+            status: ViewportStatus::Ok,
+            target: None,
+            camera: None,
+        };
+        assert_eq!(
+            format_viewport_focus_human(&focus_no_cam),
+            "Focused target."
+        );
+        assert_eq!(format_viewport_focus_agent(&focus_no_cam), "status=ok");
+
+        // Live ViewportHighlight (set + clear)
+        let hl_set = Response::success(
+            meta(ExecutionMode::Ipc),
+            ResponseData::ViewportHighlight(ViewportHighlightResult {
+                status: ViewportStatus::Ok,
+                cleared: false,
+                targets: vec![target_u1, target_pre],
+            }),
+        );
+        assert_eq!(
+            format_response(&hl_set, ResolvedPreset::Human, OutputFormat::Text).unwrap(),
+            "Highlighted 2 target(s): component U1, net PRE."
+        );
+        assert_eq!(
+            format_response(&hl_set, ResolvedPreset::Agent, OutputFormat::Text).unwrap(),
+            "status=ok cleared=false targets=[component:U1,net:PRE]"
+        );
+        let hl_jsonl =
+            format_response(&hl_set, ResolvedPreset::Agent, OutputFormat::Jsonl).unwrap();
+        assert!(hl_jsonl.contains(r#""kind":"viewport_highlight""#));
+
+        let hl_clear = Response::success(
+            meta(ExecutionMode::Ipc),
+            ResponseData::ViewportHighlight(ViewportHighlightResult {
+                status: ViewportStatus::Ok,
+                cleared: true,
+                targets: Vec::new(),
+            }),
+        );
+        assert_eq!(
+            format_response(&hl_clear, ResolvedPreset::Human, OutputFormat::Text).unwrap(),
+            "Cleared viewport highlights."
+        );
+        assert_eq!(
+            format_response(&hl_clear, ResolvedPreset::Agent, OutputFormat::Text).unwrap(),
+            "status=ok cleared=true targets=[]"
+        );
+
+        // Headless gui_not_running across all three
+        for resp in [
+            Response::success(
+                meta(ExecutionMode::Headless),
+                ResponseData::ViewportState(Box::new(ViewportStateResult::gui_not_running())),
+            ),
+            Response::success(
+                meta(ExecutionMode::Headless),
+                ResponseData::ViewportFocus(ViewportFocusResult::gui_not_running()),
+            ),
+            Response::success(
+                meta(ExecutionMode::Headless),
+                ResponseData::ViewportHighlight(ViewportHighlightResult::gui_not_running()),
+            ),
+        ] {
+            assert_eq!(
+                format_response(&resp, ResolvedPreset::Human, OutputFormat::Text).unwrap(),
+                "Viewport unavailable (gui_not_running)."
+            );
+            assert_eq!(
+                format_response(&resp, ResolvedPreset::Agent, OutputFormat::Text).unwrap(),
+                "status=gui_not_running"
+            );
+        }
     }
 }

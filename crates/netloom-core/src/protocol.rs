@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::erc::ErcReport;
 use crate::error::{CoreError, ErrorCode};
-use crate::model::{AssemblyBucket, PinElectricalType, PowerRail, ReviewPin, Sourcing};
+use crate::model::{
+    AssemblyBucket, PinElectricalType, PowerRail, ReviewPin, ReviewTarget, Sourcing,
+};
 use crate::symbol::{CustomSymbolSpec, SymbolRefreshReport};
 
 /// Execution mode reported in every `ResponseMeta`.
@@ -363,6 +365,26 @@ pub enum Request {
     },
     /// Persists dirty in-memory state to disk in Live GUI mode (no-op `already_saved` in headless mode).
     Save,
+    /// Reads the live GUI viewport state (selection, illuminated Net, highlights, active Block/drawer,
+    /// camera bounds, and open Review Pin). Returns `{ status: "gui_not_running" }` in headless mode.
+    ViewportState,
+    /// Smoothly pans and zooms the live GUI camera to a target Component, Unit, Block, or Net
+    /// addressed by UUID or name. Returns `{ status: "gui_not_running" }` in headless mode.
+    ViewportFocus {
+        /// Target Component, Unit, Block, or Net addressed by UUID or name.
+        target: String,
+    },
+    /// Illuminates one or more target Components, Units, or Nets across both the main schematic canvas
+    /// and the corner minimap, or clears active highlights. Returns `{ status: "gui_not_running" }`
+    /// in headless mode.
+    ViewportHighlight {
+        /// One or more target Components, Units, or Nets addressed by UUID or name.
+        #[serde(default)]
+        targets: Vec<String>,
+        /// When `true`, clears all active viewport highlights (also cleared when `targets` is empty).
+        #[serde(default)]
+        clear: bool,
+    },
 }
 
 /// Wire envelope sent over the `AF_UNIX` NDJSON IPC socket for single-instance routing.
@@ -665,6 +687,267 @@ pub struct PartsDatasheetResult {
     pub cached: bool,
 }
 
+/// Execution status for viewport operations (`ok` in Live GUI mode, `gui_not_running` in headless mode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewportStatus {
+    /// Live `netloom-gui` handled the viewport operation.
+    Ok,
+    /// No matching `netloom-gui` instance is running; non-fatal headless response.
+    GuiNotRunning,
+}
+
+impl ViewportStatus {
+    /// Returns the canonical `snake_case` label for this viewport status.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::GuiNotRunning => "gui_not_running",
+        }
+    }
+}
+
+/// Kind of Circuit entity targeted by `viewport_focus` or `viewport_highlight`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewportTargetKind {
+    /// Physical Component (resolved by `Component::id` or `Component::refdes`).
+    Component,
+    /// Component Unit (resolved by `Unit::id` or `<refdes_or_cmp_id>.<unit_number>`).
+    Unit,
+    /// Functional Block (resolved by `Block::id` or `Block::name`).
+    Block,
+    /// Electrical Net or Power Rail (resolved by `Net::id` or `Net::name`).
+    Net,
+}
+
+impl ViewportTargetKind {
+    /// Returns the canonical `snake_case` label for this target kind.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Component => "component",
+            Self::Unit => "unit",
+            Self::Block => "block",
+            Self::Net => "net",
+        }
+    }
+}
+
+/// Canonical resolved viewport target carrying both stable UUID and human-readable label.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct ResolvedViewportTarget {
+    /// Kind of entity resolved.
+    pub kind: ViewportTargetKind,
+    /// Stable entity UUID (`cmp_...`, `unt_...`, `blk_...`, `net_...`).
+    pub id: String,
+    /// Human-readable canonical label (e.g., `"U1"`, `"U1.1"`, `"input_preamp"`, `"PRE"`).
+    pub label: String,
+}
+
+/// Visible world-space 2D camera viewport bounds (in millimeters, Y-down) and zoom level.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewportCameraBounds {
+    /// Left visible world X coordinate (mm).
+    pub min_x: f64,
+    /// Top visible world Y coordinate (mm).
+    pub min_y: f64,
+    /// Right visible world X coordinate (mm).
+    pub max_x: f64,
+    /// Bottom visible world Y coordinate (mm).
+    pub max_y: f64,
+    /// Current camera zoom in pixels per millimeter.
+    pub zoom: f64,
+}
+
+/// Active slide-over overlay drawer reported in `viewport_state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewportDrawer {
+    /// Slide-over ERC Diagnostics and Waivers drawer.
+    Erc,
+    /// Slide-over Review Pins drawer.
+    ReviewPins,
+}
+
+impl ViewportDrawer {
+    /// Returns the canonical `snake_case` label for this drawer.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Erc => "erc",
+            Self::ReviewPins => "review_pins",
+        }
+    }
+}
+
+/// Selected Component summary reported in `viewport_state`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SelectedComponentInfo {
+    /// Stable Component ID (`cmp_...`).
+    pub id: String,
+    /// Reference designator (e.g., `"U1"`).
+    pub refdes: String,
+    /// Component value (e.g., `"TL074"`).
+    pub value: String,
+}
+
+/// Selected Unit summary reported in `viewport_state`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SelectedUnitInfo {
+    /// Stable Unit ID (`unt_...`).
+    pub id: String,
+    /// Owning Component ID (`cmp_...`).
+    pub component_id: String,
+    /// Owning Component reference designator (e.g., `"U1"`).
+    pub refdes: String,
+    /// 1-based unit number.
+    pub unit_number: u32,
+    /// Human-readable display designator (e.g., `"U1A"` or `"R1"`).
+    pub display_refdes: String,
+    /// Owning Block name, if assigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
+}
+
+/// Selected Pin summary reported in `viewport_state`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SelectedPinInfo {
+    /// Owning Unit ID (`unt_...`).
+    pub unit_id: String,
+    /// Owning Component ID (`cmp_...`).
+    pub component_id: String,
+    /// Owning Component reference designator (e.g., `"U1"`).
+    pub refdes: String,
+    /// Pin number string (e.g., `"3"`).
+    pub pin_number: String,
+    /// Pin name string (e.g., `"+"`).
+    pub pin_name: String,
+    /// Connected Net name, if attached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+}
+
+/// Active Block summary reported in `viewport_state`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ActiveBlockInfo {
+    /// Stable Block ID (`blk_...`).
+    pub id: String,
+    /// Block name (e.g., `"input_preamp"`).
+    pub name: String,
+}
+
+/// Open Review Pin summary reported in `viewport_state`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OpenReviewPinInfo {
+    /// Review Pin ID (`rpn_...`).
+    pub id: String,
+    /// Semantic anchor target of the Review Pin.
+    pub target: ReviewTarget,
+    /// Whether the Review Pin thread is resolved.
+    pub resolved: bool,
+    /// Whether the Review Pin's target was deleted.
+    pub orphaned: bool,
+}
+
+/// Result payload returned by `Request::ViewportState`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewportStateResult {
+    /// `"ok"` in Live GUI mode, or `"gui_not_running"` in headless mode.
+    pub status: ViewportStatus,
+    /// Primary selected Component, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_component: Option<SelectedComponentInfo>,
+    /// Selected Units (sorted deterministically).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected_units: Vec<SelectedUnitInfo>,
+    /// Directly selected Pin, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_pin: Option<SelectedPinInfo>,
+    /// Currently illuminated Net name (from click-to-illuminate or pin selection), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub illuminated_net: Option<String>,
+    /// Active targets illuminated via `viewport_highlight` across canvas and corner minimap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlighted_targets: Vec<ResolvedViewportTarget>,
+    /// Active Block inferred from selection or focus, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_block: Option<ActiveBlockInfo>,
+    /// Currently open slide-over overlay drawer (`erc` or `review_pins`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_drawer: Option<ViewportDrawer>,
+    /// Visible world-space camera bounds and zoom level, when live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<ViewportCameraBounds>,
+    /// Open Review Pin thread in the Review Pins drawer, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_review_pin: Option<OpenReviewPinInfo>,
+}
+
+impl ViewportStateResult {
+    /// Constructs the non-fatal headless `{ status: "gui_not_running" }` payload.
+    pub const fn gui_not_running() -> Self {
+        Self {
+            status: ViewportStatus::GuiNotRunning,
+            selected_component: None,
+            selected_units: Vec::new(),
+            selected_pin: None,
+            illuminated_net: None,
+            highlighted_targets: Vec::new(),
+            active_block: None,
+            active_drawer: None,
+            camera: None,
+            open_review_pin: None,
+        }
+    }
+}
+
+/// Result payload returned by `Request::ViewportFocus`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewportFocusResult {
+    /// `"ok"` in Live GUI mode, or `"gui_not_running"` in headless mode.
+    pub status: ViewportStatus,
+    /// Resolved target that the camera focused on, when live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ResolvedViewportTarget>,
+    /// Updated visible world-space camera bounds after focusing, when live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<ViewportCameraBounds>,
+}
+
+impl ViewportFocusResult {
+    /// Constructs the non-fatal headless `{ status: "gui_not_running" }` payload.
+    pub const fn gui_not_running() -> Self {
+        Self {
+            status: ViewportStatus::GuiNotRunning,
+            target: None,
+            camera: None,
+        }
+    }
+}
+
+/// Result payload returned by `Request::ViewportHighlight`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewportHighlightResult {
+    /// `"ok"` in Live GUI mode, or `"gui_not_running"` in headless mode.
+    pub status: ViewportStatus,
+    /// `true` when highlights were cleared (`clear: true` or empty `targets`).
+    #[serde(default)]
+    pub cleared: bool,
+    /// Resolved targets currently illuminated across canvas and corner minimap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<ResolvedViewportTarget>,
+}
+
+impl ViewportHighlightResult {
+    /// Constructs the non-fatal headless `{ status: "gui_not_running" }` payload.
+    pub const fn gui_not_running() -> Self {
+        Self {
+            status: ViewportStatus::GuiNotRunning,
+            cleared: false,
+            targets: Vec::new(),
+        }
+    }
+}
+
 /// Typed payload carried inside a successful `Response`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -687,6 +970,12 @@ pub enum ResponseData {
     PartsDatasheet(PartsDatasheetResult),
     /// Result of `Request::Save`.
     Save(SaveResult),
+    /// Result of `Request::ViewportState`.
+    ViewportState(Box<ViewportStateResult>),
+    /// Result of `Request::ViewportFocus`.
+    ViewportFocus(ViewportFocusResult),
+    /// Result of `Request::ViewportHighlight`.
+    ViewportHighlight(ViewportHighlightResult),
 }
 
 /// Uniform protocol response envelope returned by every command and query.
@@ -758,5 +1047,38 @@ mod tests {
             "preferred_extended"
         );
         assert_eq!(PartsLibraryClass::Extended.as_str(), "extended");
+
+        assert_eq!(ViewportStatus::Ok.as_str(), "ok");
+        assert_eq!(ViewportStatus::GuiNotRunning.as_str(), "gui_not_running");
+        assert_eq!(ViewportTargetKind::Component.as_str(), "component");
+        assert_eq!(ViewportTargetKind::Unit.as_str(), "unit");
+        assert_eq!(ViewportTargetKind::Block.as_str(), "block");
+        assert_eq!(ViewportTargetKind::Net.as_str(), "net");
+        assert_eq!(ViewportDrawer::Erc.as_str(), "erc");
+        assert_eq!(ViewportDrawer::ReviewPins.as_str(), "review_pins");
+
+        let state_headless = ViewportStateResult::gui_not_running();
+        let state_val = serde_json::to_value(&state_headless).unwrap();
+        assert_eq!(state_val["status"], "gui_not_running");
+
+        let focus_headless = ViewportFocusResult::gui_not_running();
+        let focus_val = serde_json::to_value(&focus_headless).unwrap();
+        assert_eq!(focus_val["status"], "gui_not_running");
+
+        let highlight_headless = ViewportHighlightResult::gui_not_running();
+        let highlight_val = serde_json::to_value(&highlight_headless).unwrap();
+        assert_eq!(highlight_val["status"], "gui_not_running");
+        assert_eq!(highlight_val["cleared"], false);
+
+        // Verify schemars schema generation covers the new viewport Request/Response variants.
+        let req_schema = serde_json::to_string(&schemars::schema_for!(Request)).unwrap();
+        assert!(req_schema.contains("viewport_state"));
+        assert!(req_schema.contains("viewport_focus"));
+        assert!(req_schema.contains("viewport_highlight"));
+
+        let resp_schema = serde_json::to_string(&schemars::schema_for!(Response)).unwrap();
+        assert!(resp_schema.contains("viewport_state"));
+        assert!(resp_schema.contains("viewport_focus"));
+        assert!(resp_schema.contains("viewport_highlight"));
     }
 }

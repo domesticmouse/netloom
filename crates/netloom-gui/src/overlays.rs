@@ -899,6 +899,7 @@ impl SchematicView {
         let mut cards = Vec::with_capacity(filtered.len());
         for (idx, pin) in filtered.into_iter().enumerate() {
             let pin_id = pin.id.clone();
+            let pin_id_for_focus = pin.id.clone();
             let pin_id_for_reply = pin.id.clone();
             let pin_id_for_resolve = pin.id.clone();
             let next_resolved = !pin.resolved;
@@ -971,6 +972,7 @@ impl SchematicView {
                                     .icon(Icon::new(IconName::Crosshair))
                                     .tooltip("Focus anchored target on canvas")
                                     .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.drawers.select_review_pin(pin_id_for_focus.clone());
                                         this.focus_target(&target, window, cx);
                                     })),
                             )

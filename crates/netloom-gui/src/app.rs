@@ -43,6 +43,9 @@ use crate::minimap::{
 use crate::palette::{PaletteAction, ThemeChoice};
 use crate::selection::{HitTarget, SelectionState};
 use crate::session::{DocumentSession, ExternalSyncAction};
+use crate::viewport::{
+    DEFAULT_VIEWPORT_HEIGHT_PX, DEFAULT_VIEWPORT_WIDTH_PX, handle_live_ipc_wire_request,
+};
 use crate::watcher::{DiskCheckOutcome, start_gpui_file_watcher};
 
 mod gui_actions {
@@ -237,10 +240,30 @@ impl SchematicView {
         }
     }
 
+    fn current_viewport_wh(&self) -> (f64, f64) {
+        let bounds = self.canvas_bounds.get();
+        let w = f64::from(f32::from(bounds.size.width));
+        let h = f64::from(f32::from(bounds.size.height));
+        if w > 1.0 && h > 1.0 {
+            (w, h)
+        } else {
+            (DEFAULT_VIEWPORT_WIDTH_PX, DEFAULT_VIEWPORT_HEIGHT_PX)
+        }
+    }
+
     /// Dispatches an incoming `AF_UNIX` NDJSON IPC wire request on the GPUI main thread,
-    /// refreshing live ERC/Review Pin drawers and HUD status when state changes.
+    /// handling live viewport steering (`viewport_state`, `viewport_focus`, `viewport_highlight`)
+    /// and refreshing live ERC/Review Pin drawers and HUD status when state changes.
     pub fn handle_ipc_wire_request(&mut self, wire_request: WireRequest) -> Response {
-        let resp = self.session.handle_ipc_wire_request(wire_request);
+        let viewport_wh = self.current_viewport_wh();
+        let resp = handle_live_ipc_wire_request(
+            &mut self.session,
+            &mut self.camera,
+            &mut self.selection,
+            &self.drawers,
+            viewport_wh,
+            wire_request,
+        );
         if resp.ok {
             match &resp.data {
                 Some(ResponseData::Batch(batch)) => {
@@ -267,6 +290,25 @@ impl SchematicView {
                         format!("Saved {} via IPC", save.saved_files.join(" & "))
                     } else {
                         "Already saved".to_owned()
+                    });
+                }
+                Some(ResponseData::ViewportFocus(focus)) => {
+                    if let Some(target) = &focus.target {
+                        self.initial_fit_done = true;
+                        self.status_message = Some(format!(
+                            "Focused {} {} via IPC",
+                            target.kind.as_str(),
+                            target.label
+                        ));
+                    }
+                }
+                Some(ResponseData::ViewportHighlight(hl)) => {
+                    self.status_message = Some(if hl.cleared {
+                        "Cleared viewport highlights via IPC".to_owned()
+                    } else {
+                        let labels: Vec<&str> =
+                            hl.targets.iter().map(|t| t.label.as_str()).collect();
+                        format!("Highlighted {} via IPC", labels.join(", "))
                     });
                 }
                 _ => {}

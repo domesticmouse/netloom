@@ -110,6 +110,8 @@ pub struct DrawerState {
     pub new_review_pin_draft: Option<NewReviewPinDraft>,
     /// Active inline reply draft form, if open.
     pub reply_draft: Option<ReplyReviewPinDraft>,
+    /// Currently opened/focused Review Pin ID inside the Review Pins drawer, if any.
+    pub active_review_pin_id: Option<String>,
     /// Last user-facing validation or engine error message inside a drawer.
     pub last_error: Option<String>,
 }
@@ -125,6 +127,7 @@ impl DrawerState {
             waiver_draft: None,
             new_review_pin_draft: None,
             reply_draft: None,
+            active_review_pin_id: None,
             last_error: None,
         }
     }
@@ -150,6 +153,9 @@ impl DrawerState {
         self.waiver_draft = None;
         self.new_review_pin_draft = None;
         self.reply_draft = None;
+        if drawer != ActiveDrawer::ReviewPins {
+            self.active_review_pin_id = None;
+        }
         if drawer == ActiveDrawer::Erc {
             self.refresh_erc(circuit);
         }
@@ -161,6 +167,7 @@ impl DrawerState {
         self.waiver_draft = None;
         self.new_review_pin_draft = None;
         self.reply_draft = None;
+        self.active_review_pin_id = None;
         self.last_error = None;
     }
 
@@ -360,6 +367,7 @@ impl DrawerState {
 
         if let (true, Some(ResponseData::ReviewPin(pin))) = (resp.ok, resp.data) {
             self.new_review_pin_draft = None;
+            self.active_review_pin_id = Some(pin.id.clone());
             self.last_error = None;
             Ok(pin)
         } else {
@@ -371,12 +379,20 @@ impl DrawerState {
         }
     }
 
+    /// Marks a Review Pin as currently opened/focused inside the Review Pins drawer.
+    pub fn select_review_pin(&mut self, pin_id: impl Into<String>) {
+        self.active_drawer = Some(ActiveDrawer::ReviewPins);
+        self.active_review_pin_id = Some(pin_id.into());
+    }
+
     /// Starts an inline reply draft on an existing Review Pin.
     pub fn begin_reply(&mut self, pin_id: impl Into<String>) {
+        let pin_id = pin_id.into();
         self.last_error = None;
         self.new_review_pin_draft = None;
+        self.active_review_pin_id = Some(pin_id.clone());
         self.reply_draft = Some(ReplyReviewPinDraft {
-            pin_id: pin_id.into(),
+            pin_id,
             author: "human".to_owned(),
         });
     }

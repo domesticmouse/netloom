@@ -14,7 +14,8 @@ use crate::projection::CircuitProjection;
 use crate::protocol::{
     BatchOp, BatchResult, BlockSummary, ComponentSummary, DescribeResult, DescribeSummary,
     ExecutionMode, NetSummary, Request, Response, ResponseData, ResponseMeta, ReviewPinAction,
-    ReviewTargetSpec, SaveResult, UnitSpec, UnitSummary,
+    ReviewTargetSpec, SaveResult, UnitSpec, UnitSummary, ViewportFocusResult,
+    ViewportHighlightResult, ViewportStateResult,
 };
 use crate::symbol::{SymbolLibrary, SymbolRefreshOptions, refresh_lockfile};
 
@@ -101,6 +102,7 @@ pub fn execute_with_projection(
 /// - For `Request::Query`: builds a derived `:memory:` SQLite projection from the Circuit and
 ///   executes a read-only SQL query against it.
 /// - For `Request::SymbolRefresh`: resolves and flattens Symbol Definitions into `symbols`.
+#[allow(clippy::too_many_lines)]
 pub fn execute_with_symbols(
     circuit: &mut Circuit,
     symbols: &mut SymbolLibrary,
@@ -187,6 +189,39 @@ pub fn execute_with_symbols(
                 saved_files: Vec::new(),
             }),
         ),
+        Request::ViewportState => {
+            let meta = ResponseMeta {
+                mode,
+                revision: circuit.revision,
+                dirty: false,
+            };
+            Response::success(
+                meta,
+                ResponseData::ViewportState(Box::new(ViewportStateResult::gui_not_running())),
+            )
+        }
+        Request::ViewportFocus { .. } => {
+            let meta = ResponseMeta {
+                mode,
+                revision: circuit.revision,
+                dirty: false,
+            };
+            Response::success(
+                meta,
+                ResponseData::ViewportFocus(ViewportFocusResult::gui_not_running()),
+            )
+        }
+        Request::ViewportHighlight { .. } => {
+            let meta = ResponseMeta {
+                mode,
+                revision: circuit.revision,
+                dirty: false,
+            };
+            Response::success(
+                meta,
+                ResponseData::ViewportHighlight(ViewportHighlightResult::gui_not_running()),
+            )
+        }
     }
 }
 
@@ -1498,5 +1533,63 @@ mod tests {
         assert_eq!(none.components.len(), 0);
         assert_eq!(none.nets.len(), 0);
         assert_eq!(none.review_pins.len(), 0);
+    }
+
+    #[test]
+    fn headless_engine_returns_non_fatal_gui_not_running_for_viewport_requests() {
+        use crate::protocol::ViewportStatus;
+
+        let mut circuit = Circuit::new("headless_vp");
+        circuit.revision = 7;
+
+        let s = execute(
+            &mut circuit,
+            Request::ViewportState,
+            ExecutionMode::Headless,
+        );
+        assert!(s.ok);
+        assert_eq!(s.meta.mode, ExecutionMode::Headless);
+        assert_eq!(s.meta.revision, 7);
+        assert!(!s.meta.dirty);
+        assert!(matches!(
+            s.data.as_ref(),
+            Some(ResponseData::ViewportState(vs)) if vs.status == ViewportStatus::GuiNotRunning
+        ));
+
+        let f = execute(
+            &mut circuit,
+            Request::ViewportFocus {
+                target: "U1".to_owned(),
+            },
+            ExecutionMode::Headless,
+        );
+        assert!(f.ok);
+        assert_eq!(f.meta.revision, 7);
+        assert!(matches!(
+            f.data,
+            Some(ResponseData::ViewportFocus(ViewportFocusResult {
+                status: ViewportStatus::GuiNotRunning,
+                ..
+            }))
+        ));
+
+        let h = execute(
+            &mut circuit,
+            Request::ViewportHighlight {
+                targets: vec!["U1".to_owned()],
+                clear: false,
+            },
+            ExecutionMode::Headless,
+        );
+        assert!(h.ok);
+        assert_eq!(h.meta.revision, 7);
+        assert!(matches!(
+            h.data,
+            Some(ResponseData::ViewportHighlight(ViewportHighlightResult {
+                status: ViewportStatus::GuiNotRunning,
+                cleared: false,
+                ..
+            }))
+        ));
     }
 }

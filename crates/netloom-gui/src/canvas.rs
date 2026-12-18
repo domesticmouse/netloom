@@ -71,6 +71,8 @@ struct SchematicPalette {
     pin_selected: Hsla,
     pin_illuminated: Hsla,
     related_unit_stroke: Hsla,
+    unit_highlighted_fill: Hsla,
+    unit_highlighted_stroke: Hsla,
 }
 
 impl SchematicPalette {
@@ -109,6 +111,8 @@ impl SchematicPalette {
                 pin_selected: rgb(0x0038_BDF8).into(),
                 pin_illuminated: rgb(0x00FB_BF24).into(),
                 related_unit_stroke: hsla(189.0 / 360.0, 0.90, 0.55, 0.45),
+                unit_highlighted_fill: hsla(43.0 / 360.0, 0.96, 0.56, 0.18),
+                unit_highlighted_stroke: rgb(0x00FB_BF24).into(),
             }
         } else {
             Self {
@@ -144,6 +148,8 @@ impl SchematicPalette {
                 pin_selected: rgb(0x0002_84C7).into(),
                 pin_illuminated: rgb(0x00D9_7706).into(),
                 related_unit_stroke: hsla(201.0 / 360.0, 0.90, 0.40, 0.45),
+                unit_highlighted_fill: hsla(38.0 / 360.0, 0.92, 0.50, 0.16),
+                unit_highlighted_stroke: rgb(0x00D9_7706).into(),
             }
         }
     }
@@ -184,8 +190,8 @@ pub fn paint_schematic_canvas(
     // 2. Fast quad-based schematic grid.
     paint_grid(bounds, camera, visible_world, &palette, window);
 
-    // 3. Block backdrop regions (dimmed while a Net is illuminated).
-    let dim_blocks = state.selection.illuminated_net.is_some();
+    // 3. Block backdrop regions (dimmed while any Net or viewport highlight is active).
+    let dim_blocks = state.selection.has_any_illumination();
     for block in &scene.blocks {
         if !block.bounds.intersects(visible_world) {
             continue;
@@ -217,7 +223,7 @@ pub fn paint_schematic_canvas(
     // 4. Routed orthogonal Net wires (non-illuminated pass via fast `paint_quad`).
     let base_wire_px = (0.24 * camera.zoom).clamp(1.3, 3.2);
     for (net_name, routed) in &scene.routes.nets {
-        if state.selection.illuminated_net.as_deref() == Some(net_name.as_str()) {
+        if state.selection.is_net_illuminated(net_name) {
             continue;
         }
         if !routed.bounds.padded(4.0).intersects(visible_world) {
@@ -254,6 +260,7 @@ pub fn paint_schematic_canvas(
         }
         let flags = UnitPaintFlags {
             is_selected: state.selection.selected_units.contains(&unit.unit_id),
+            is_highlighted: state.selection.is_unit_highlighted(&unit.unit_id),
             is_hovered: state.hovered_unit.as_deref() == Some(unit.unit_id.as_str()),
             is_dimmed: state.selection.should_dim_unit(unit),
             touches_illuminated: state.selection.unit_touches_illuminated_net(unit),
@@ -263,11 +270,13 @@ pub fn paint_schematic_canvas(
         );
     }
 
-    // 6. Illuminated Net painted on top with glow halo + floating net badge.
-    if let Some(ref active_net) = state.selection.illuminated_net
-        && let Some(routed) = scene.routes.nets.get(active_net)
-        && routed.bounds.padded(8.0).intersects(visible_world)
-    {
+    // 6. Illuminated Nets painted on top with glow halo + floating net badge.
+    for (net_name, routed) in &scene.routes.nets {
+        if !state.selection.is_net_illuminated(net_name)
+            || !routed.bounds.padded(8.0).intersects(visible_world)
+        {
+            continue;
+        }
         let hi_thickness = (base_wire_px + 1.5).clamp(2.8, 5.0);
         paint_routed_net(
             bounds,
@@ -501,6 +510,7 @@ fn paint_grid(
 #[allow(clippy::struct_excessive_bools)]
 struct UnitPaintFlags {
     is_selected: bool,
+    is_highlighted: bool,
     is_hovered: bool,
     is_dimmed: bool,
     touches_illuminated: bool,
@@ -529,14 +539,21 @@ fn paint_unit(
 ) {
     let UnitPaintFlags {
         is_selected,
+        is_highlighted,
         is_hovered,
         is_dimmed,
         touches_illuminated,
     } = flags;
-    // Selection, illuminated-net relation, or hover highlight behind the symbol.
-    if is_selected || is_hovered || touches_illuminated {
+    // Selection, viewport_highlight, illuminated-net relation, or hover highlight behind the symbol.
+    if is_selected || is_highlighted || is_hovered || touches_illuminated {
         let highlight_rect = world_rect_to_screen(bounds, camera, unit.bounds.padded(1.6));
-        let (bg, border, border_w) = if is_selected {
+        let (bg, border, border_w) = if is_highlighted {
+            (
+                palette.unit_highlighted_fill,
+                palette.unit_highlighted_stroke,
+                px(2.0),
+            )
+        } else if is_selected {
             (palette.selection_fill, palette.selection_stroke, px(1.5))
         } else if touches_illuminated {
             (
@@ -633,13 +650,15 @@ fn paint_unit(
             .hovered_pin
             .as_ref()
             .is_some_and(|(uid, pnum)| uid == &unit.unit_id && pnum == &pin.number);
-        let pin_on_illuminated_net = state.selection.illuminated_net.as_deref().is_some_and(
-            |net| matches!(&pin.state, PinState::Connected { net: pin_net } if pin_net == net),
+        let pin_on_illuminated_net = matches!(
+            &pin.state,
+            PinState::Connected { net } if state.selection.is_net_illuminated(net)
         );
         let pin_dimmed = is_dimmed
-            || (state.selection.illuminated_net.is_some()
+            || (state.selection.has_any_illumination()
                 && !pin_on_illuminated_net
-                && !pin_is_selected);
+                && !pin_is_selected
+                && !is_highlighted);
         paint_pin(
             bounds,
             camera,

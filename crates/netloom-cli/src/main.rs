@@ -19,6 +19,7 @@ use netloom_core::symbol::CustomSymbolSpec;
 use crate::cli::{
     BatchArgs, Cli, Command, DiagnosticFormat, OutputFormat, PartsSubcommand, ReviewPinAddArgs,
     ReviewPinSubcommand, ReviewTargetKindArg, SymbolRefreshArgs, SymbolSubcommand,
+    ViewportSubcommand,
 };
 use crate::dispatch::{DispatchOptions, dispatch_dual_mode};
 use crate::format::format_response;
@@ -90,6 +91,20 @@ fn run() -> Result<bool> {
                     SymbolSubcommand::Refresh(refresh_args) => {
                         parse_symbol_refresh_request(&refresh_args)?
                     }
+                },
+                Command::Viewport(viewport_args) => match viewport_args.command {
+                    ViewportSubcommand::State => Request::ViewportState,
+                    ViewportSubcommand::Focus(focus_args) => Request::ViewportFocus {
+                        target: focus_args.target,
+                    },
+                    ViewportSubcommand::Highlight(hl_args) => Request::ViewportHighlight {
+                        targets: hl_args.targets,
+                        clear: false,
+                    },
+                    ViewportSubcommand::Clear => Request::ViewportHighlight {
+                        targets: Vec::new(),
+                        clear: true,
+                    },
                 },
                 Command::Parts(_) => unreachable!(),
             };
