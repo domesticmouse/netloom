@@ -116,3 +116,77 @@ impl Camera {
         self.pan_y = center.y - (viewport_h * 0.5) / self.zoom;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx_eq(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn pan_by_pixels_and_zoom_at_update_coordinates_accurately() {
+        let mut cam = Camera {
+            pan_x: 10.0,
+            pan_y: 20.0,
+            zoom: 4.0,
+        };
+        cam.pan_by_pixels(20.0, 40.0);
+        assert!(approx_eq(cam.pan_x, 5.0), "pan_x={}", cam.pan_x);
+        assert!(approx_eq(cam.pan_y, 10.0), "pan_y={}", cam.pan_y);
+
+        cam.zoom_at(100.0, 50.0, 2.0);
+        assert!(approx_eq(cam.zoom, 8.0), "zoom={}", cam.zoom);
+    }
+
+    #[test]
+    fn fit_world_and_focus_rect_guard_tiny_viewports_and_compute_exact_scales() {
+        let wide = WorldRect::new(0.0, 0.0, 200.0, 20.0);
+        let tall = WorldRect::new(0.0, 0.0, 20.0, 200.0);
+
+        // Guard checks both viewport_w <= 1.0 and viewport_h <= 1.0 independently
+        let initial = Camera {
+            pan_x: 7.0,
+            pan_y: 9.0,
+            zoom: 5.0,
+        };
+        let mut cam = initial;
+        cam.fit_world(wide, 1.0, 600.0);
+        assert_eq!(cam, initial);
+        cam.fit_world(wide, 800.0, 1.0);
+        assert_eq!(cam, initial);
+        cam.focus_rect(wide, 1.0, 600.0);
+        assert_eq!(cam, initial);
+        cam.focus_rect(wide, 800.0, 1.0);
+        assert_eq!(cam, initial);
+
+        // fit_world width-limited vs height-limited
+        cam.fit_world(wide, 800.0, 600.0);
+        assert!(
+            approx_eq(cam.zoom, (800.0 * 0.90) / 228.0),
+            "wide fit zoom={}",
+            cam.zoom
+        );
+        cam.fit_world(tall, 800.0, 600.0);
+        assert!(
+            approx_eq(cam.zoom, (600.0 * 0.88) / 228.0),
+            "tall fit zoom={}",
+            cam.zoom
+        );
+
+        // focus_rect width-limited vs height-limited
+        cam.focus_rect(wide, 800.0, 600.0);
+        assert!(
+            approx_eq(cam.zoom, (800.0 * 0.65) / 220.0),
+            "wide focus zoom={}",
+            cam.zoom
+        );
+        cam.focus_rect(tall, 800.0, 600.0);
+        assert!(
+            approx_eq(cam.zoom, (600.0 * 0.65) / 220.0),
+            "tall focus zoom={}",
+            cam.zoom
+        );
+    }
+}

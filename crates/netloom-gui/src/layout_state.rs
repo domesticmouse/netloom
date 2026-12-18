@@ -313,3 +313,171 @@ pub fn ensure_all_units_placed(circuit: &Circuit, existing: Option<SheetLayout>)
 
     layout
 }
+
+#[cfg(test)]
+mod tests {
+    use netloom_core::model::{AssemblyBucket, Block, Component, Sourcing, Unit};
+
+    use super::*;
+
+    fn unit_comp(id: &str, refdes: &str, unit_id: &str, block: Option<&str>) -> Component {
+        let mut u = Unit::new(1, None, block, vec![]);
+        u.id = unit_id.into();
+        Component {
+            id: id.into(),
+            refdes: refdes.into(),
+            symbol_id: "Lib:R".into(),
+            value: "10k".into(),
+            footprint: None,
+            sourcing: Sourcing::default(),
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            units: vec![u],
+        }
+    }
+
+    #[test]
+    fn set_positions_commit_rotate_undo_redo_sync_replace_and_dirty() {
+        let mut circuit = Circuit::new("layout_ops");
+        circuit.blocks.push(Block::new("B1", None, None));
+        circuit
+            .components
+            .push(unit_comp("cmp_1", "R1", "unt_1", Some("B1")));
+
+        let mut existing = SheetLayout::default();
+        existing.units.insert(
+            "unt_1".into(),
+            UnitPlacement {
+                x: 12.7,
+                y: 25.4,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+        );
+        let mut state = LayoutState::from_circuit(&circuit, Some(existing));
+        assert_eq!(state.version(), 1);
+        assert!(!state.is_dirty());
+
+        // Same snapped coordinates -> no change
+        assert!(!state.set_unit_positions_snapped(&[("unt_1".into(), 12.7, 25.4)]));
+        assert_eq!(state.version(), 1);
+
+        // Moving X only -> changed
+        let before = state.snapshot();
+        assert!(state.set_unit_positions_snapped(&[("unt_1".into(), 25.4, 25.4)]));
+        assert_eq!(state.version(), 2);
+        assert!((state.placement("unt_1").unwrap().x - 25.4).abs() < 1e-6);
+
+        // Moving Y only -> changed
+        assert!(state.set_unit_positions_snapped(&[("unt_1".into(), 25.4, 38.1)]));
+        assert_eq!(state.version(), 3);
+        assert!((state.placement("unt_1").unwrap().y - 38.1).abs() < 1e-6);
+
+        // commit_drag_snapshot with unchanged snapshot pushes nothing
+        let unchanged = state.snapshot();
+        state.commit_drag_snapshot(unchanged);
+        assert!(!state.undo());
+
+        // commit_drag_snapshot with actual pre-drag snapshot enables undo & redo
+        state.commit_drag_snapshot(before);
+        let v = state.version();
+        assert!(state.undo());
+        assert_eq!(state.version(), v + 1);
+        assert!((state.placement("unt_1").unwrap().x - 12.7).abs() < 1e-6);
+
+        let v = state.version();
+        assert!(state.redo());
+        assert_eq!(state.version(), v + 1);
+        assert!((state.placement("unt_1").unwrap().y - 38.1).abs() < 1e-6);
+
+        // rotate_units increments version by 1
+        let v = state.version();
+        assert!(state.rotate_units(&["unt_1".into()]));
+        assert_eq!(state.version(), v + 1);
+        assert_eq!(state.placement("unt_1").unwrap().rotation_deg, 90);
+
+        // set_dirty toggles dirty flag
+        state.set_dirty(false);
+        assert!(!state.is_dirty());
+        state.set_dirty(true);
+        assert!(state.is_dirty());
+
+        // sync_with_circuit unchanged returns false and still bumps version by +1
+        state.set_dirty(false);
+        let v = state.version();
+        assert!(!state.sync_with_circuit(&circuit));
+        assert_eq!(state.version(), v + 1);
+        assert!(!state.is_dirty());
+
+        // sync_with_circuit with a new unit returns true, sets dirty, bumps version by +1
+        circuit
+            .components
+            .push(unit_comp("cmp_2", "R2", "unt_2", Some("B1")));
+        let v = state.version();
+        assert!(state.sync_with_circuit(&circuit));
+        assert_eq!(state.version(), v + 1);
+        assert!(state.is_dirty());
+
+        // replace_layout bumps version by +1 and sets dirty
+        let v = state.version();
+        state.replace_layout(SheetLayout::default(), false);
+        assert_eq!(state.version(), v + 1);
+        assert!(!state.is_dirty());
+    }
+
+    #[test]
+    fn ensure_all_units_placed_handles_undeclared_blocks_and_multi_row_grid() {
+        let mut circuit = Circuit::new("grid_test");
+        for name in ["B1", "B2", "B3", "B4"] {
+            circuit.blocks.push(Block::new(name, None, None));
+        }
+
+        // B1 has 5 units (> MAX_COLS_PER_BLOCK = 4) so unit 5 wraps to row 2 inside B1
+        for i in 1..=5 {
+            circuit.components.push(unit_comp(
+                &format!("c_b1_{i}"),
+                &format!("R1{i}"),
+                &format!("u_b1_{i}"),
+                Some("B1"),
+            ));
+        }
+        // B2, B3, B4 each have 1 unit; B4 wraps to row 2 of blocks (> MAX_BLOCKS_PER_ROW = 3)
+        for (idx, blk) in [(2, "B2"), (3, "B3"), (4, "B4")] {
+            circuit.components.push(unit_comp(
+                &format!("c_b{idx}"),
+                &format!("R{idx}"),
+                &format!("u_b{idx}"),
+                Some(blk),
+            ));
+        }
+        // Two units referencing an undeclared block name not in circuit.blocks
+        circuit
+            .components
+            .push(unit_comp("c_u1", "U1", "u_orphan_1", Some("UNDECLARED")));
+        circuit
+            .components
+            .push(unit_comp("c_u2", "U2", "u_orphan_2", Some("UNDECLARED")));
+
+        let layout = ensure_all_units_placed(&circuit, None);
+
+        // Undeclared block units are both placed
+        assert!(layout.units.contains_key("u_orphan_1"));
+        assert!(layout.units.contains_key("u_orphan_2"));
+
+        // B1 internal grid: col 1 > col 0, row 1 > row 0
+        let b1_0 = layout.units["u_b1_1"];
+        let b1_1 = layout.units["u_b1_2"];
+        let b1_4 = layout.units["u_b1_5"];
+        assert!(b1_1.x > b1_0.x, "b1_1.x={} <= b1_0.x={}", b1_1.x, b1_0.x);
+        assert!(b1_4.y > b1_0.y, "b1_4.y={} <= b1_0.y={}", b1_4.y, b1_0.y);
+
+        // Blocks B1, B2, B3 advance right on row 0; B4 wraps to row 1 at x == 0 and y > 0
+        let b2 = layout.units["u_b2"];
+        let b3 = layout.units["u_b3"];
+        let b4 = layout.units["u_b4"];
+        assert!(b2.x > b1_1.x && b2.y.abs() < 1e-6);
+        assert!(b3.x > b2.x && b3.y.abs() < 1e-6);
+        assert!(b4.x.abs() < 1e-6, "b4 should wrap to x=0, got {}", b4.x);
+        assert!(b4.y > 0.0, "b4 should wrap to y>0, got {}", b4.y);
+    }
+}

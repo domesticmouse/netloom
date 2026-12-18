@@ -299,3 +299,25 @@ pub fn start_gpui_ipc_server(
         _dispatcher_task: dispatcher_task,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_creates_nested_parent_dir_and_drop_removes_socket_file() {
+        let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let sock_path = dir.path().join("nested").join("ipc.sock");
+        assert!(!sock_path.parent().unwrap().exists());
+
+        let bound = bind_single_instance_listener(sock_path.clone()).unwrap();
+        assert!(sock_path.exists());
+        assert_eq!(bound.lock.sock_path(), sock_path.as_path());
+
+        drop(bound);
+        assert!(
+            !sock_path.exists(),
+            "dropping IpcSocketLock should remove socket file"
+        );
+    }
+}
