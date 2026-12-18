@@ -9,29 +9,35 @@ use std::rc::Rc;
 
 use anyhow::{Context as _, Result};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt;
+use gpui_kit::base::{Selectable as _, StyledExt};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode,
     button::{Button, ButtonVariants as _},
+    input::{InputEvent, InputState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Bounds, Context, Div, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent, Stateful,
-    Styled as _, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, px, size,
+    AppContext as _, Bounds, Context, Div, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    Stateful, Styled as _, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    canvas, div, px, size,
 };
+use netloom_core::erc::ErcDiagnostic;
 use netloom_core::model::{Circuit, SheetLayout};
 use netloom_core::persistence::BoardStore;
 use netloom_core::symbol::SymbolLibrary;
 
 use crate::camera::Camera;
 use crate::canvas::{CanvasPaintState, paint_schematic_canvas};
+use crate::drawers::{ActiveDrawer, DrawerState};
+use crate::focus::{FocusTarget, apply_focus_target};
 use crate::geometry::{WorldPoint, WorldRect};
 use crate::layout_state::LayoutState;
 use crate::minimap::{
     MINIMAP_HEIGHT_PX, MINIMAP_WIDTH_PX, MinimapPaintState, MinimapTransform, paint_minimap,
 };
+use crate::palette::{PaletteAction, ThemeChoice};
 use crate::scene::SceneCache;
 use crate::selection::{HitTarget, SelectionState};
 
@@ -48,6 +54,10 @@ mod gui_actions {
             RedoLayout,
             FitView,
             ClearSelection,
+            DismissOverlay,
+            OpenCommandPalette,
+            ToggleErcDrawer,
+            ToggleReviewPinsDrawer,
             ToggleTheme,
             ZoomIn,
             ZoomOut,
@@ -55,9 +65,10 @@ mod gui_actions {
     );
 }
 
+pub(crate) use gui_actions::DismissOverlay;
 use gui_actions::{
-    ClearSelection, FitView, Quit, RedoLayout, RotateSelected, SaveLayout, ToggleTheme, UndoLayout,
-    ZoomIn, ZoomOut,
+    ClearSelection, FitView, OpenCommandPalette, Quit, RedoLayout, RotateSelected, SaveLayout,
+    ToggleErcDrawer, ToggleReviewPinsDrawer, ToggleTheme, UndoLayout, ZoomIn, ZoomOut,
 };
 
 /// Loaded board workspace passed into the GPUI window on launch.
@@ -130,8 +141,9 @@ enum DragMode {
 
 /// Full-bleed interactive schematic view (ADR-0005: zero `DockArea` split panes).
 pub struct SchematicView {
-    store: BoardStore,
-    circuit: Circuit,
+    pub(crate) store: BoardStore,
+    pub(crate) circuit: Circuit,
+    circuit_dirty: bool,
     symbols: SymbolLibrary,
     layout_state: LayoutState,
     scene: Rc<SceneCache>,
@@ -139,27 +151,75 @@ pub struct SchematicView {
     initial_fit_done: bool,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     minimap_bounds: Rc<Cell<Bounds<Pixels>>>,
-    selection: SelectionState,
+    pub(crate) selection: SelectionState,
     hovered_unit: Option<String>,
     hovered_pin: Option<(String, String)>,
     hovered_net: Option<String>,
     drag_mode: Option<DragMode>,
-    status_message: Option<String>,
-    focus_handle: FocusHandle,
+    pub(crate) drawers: DrawerState,
+    pub(crate) waiver_rationale_input: Entity<InputState>,
+    pub(crate) review_body_input: Entity<InputState>,
+    pub(crate) reply_body_input: Entity<InputState>,
+    _subscriptions: Vec<Subscription>,
+    pub(crate) status_message: Option<String>,
+    pub(crate) focus_handle: FocusHandle,
 }
 
 impl SchematicView {
     /// Constructs the root schematic view from a loaded board workspace.
-    pub fn new(board: LoadedBoard, cx: &mut Context<Self>) -> Self {
+    pub fn new(board: LoadedBoard, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scene = Rc::new(SceneCache::build(
             &board.circuit,
             &board.symbols,
             board.layout_state.layout(),
             board.layout_state.version(),
         ));
+        let drawers = DrawerState::new(&board.circuit);
+
+        let waiver_rationale_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Rationale for waiving this ERC diagnostic...")
+        });
+        let review_body_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Describe the review note or question...")
+        });
+        let reply_body_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Write a reply..."));
+
+        let sub_waiver = cx.subscribe_in(
+            &waiver_rationale_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_waiver_from_input(window, cx);
+                }
+            },
+        );
+        let sub_review = cx.subscribe_in(
+            &review_body_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_new_review_pin_from_input(window, cx);
+                }
+            },
+        );
+        let sub_reply = cx.subscribe_in(
+            &reply_body_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && let Some(pin_id) =
+                        this.drawers.reply_draft.as_ref().map(|d| d.pin_id.clone())
+                {
+                    this.submit_reply_from_input(&pin_id, window, cx);
+                }
+            },
+        );
+
         Self {
             store: board.store,
             circuit: board.circuit,
+            circuit_dirty: false,
             symbols: board.symbols,
             layout_state: board.layout_state,
             scene,
@@ -172,6 +232,11 @@ impl SchematicView {
             hovered_pin: None,
             hovered_net: None,
             drag_mode: None,
+            drawers,
+            waiver_rationale_input,
+            review_body_input,
+            reply_body_input,
+            _subscriptions: vec![sub_waiver, sub_review, sub_reply],
             status_message: None,
             focus_handle: cx.focus_handle(),
         }
@@ -225,9 +290,9 @@ impl SchematicView {
         self.camera.local_to_world(lx, ly)
     }
 
-    fn fit_view(&mut self, window: &Window) {
+    fn viewport_wh(&self, window: &Window) -> (f64, f64) {
         let bounds = self.canvas_bounds.get();
-        let (w, h) = if f32::from(bounds.size.width) > 1.0 && f32::from(bounds.size.height) > 1.0 {
+        if f32::from(bounds.size.width) > 1.0 && f32::from(bounds.size.height) > 1.0 {
             (
                 f64::from(f32::from(bounds.size.width)),
                 f64::from(f32::from(bounds.size.height)),
@@ -238,23 +303,275 @@ impl SchematicView {
                 f64::from(f32::from(vp.width)),
                 f64::from(f32::from(vp.height)),
             )
-        };
+        }
+    }
+
+    fn fit_view(&mut self, window: &Window) {
+        let (w, h) = self.viewport_wh(window);
         self.camera.fit_world(self.scene.world_bounds, w, h);
     }
 
-    fn handle_save(&mut self, cx: &mut Context<Self>) {
-        match self.layout_state.save(&self.store) {
-            Ok(()) => {
-                let file_name = self.store.paths().layout_yaml.file_name().map_or_else(
-                    || "layout.yaml".to_owned(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                self.status_message = Some(format!("Saved {file_name}"));
+    pub(crate) fn focus_target(
+        &mut self,
+        target: &FocusTarget,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (w, h) = self.viewport_wh(window);
+        if apply_focus_target(
+            &self.circuit,
+            &self.scene,
+            &mut self.selection,
+            &mut self.camera,
+            w,
+            h,
+            target,
+        ) {
+            self.status_message = None;
+        } else {
+            self.status_message = Some("Target has no placed geometry on canvas".to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn dispatch_palette_action(
+        &mut self,
+        action: PaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            PaletteAction::Jump(target) => {
+                self.focus_target(&target, window, cx);
             }
-            Err(err) => {
-                self.status_message = Some(format!("Save failed: {err}"));
+            PaletteAction::ToggleErcDrawer => {
+                self.drawers.toggle_drawer(ActiveDrawer::Erc, &self.circuit);
+                cx.notify();
+            }
+            PaletteAction::ToggleReviewPinsDrawer => {
+                self.drawers
+                    .toggle_drawer(ActiveDrawer::ReviewPins, &self.circuit);
+                cx.notify();
+            }
+            PaletteAction::SetTheme(choice) => match choice {
+                ThemeChoice::Toggle => {
+                    let next = if cx.theme().mode.is_dark() {
+                        ThemeMode::Light
+                    } else {
+                        ThemeMode::Dark
+                    };
+                    Theme::change(next, Some(window), cx);
+                }
+                ThemeChoice::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
+                ThemeChoice::Light => Theme::change(ThemeMode::Light, Some(window), cx),
+                ThemeChoice::System => Theme::sync_system_appearance(Some(window), cx),
+            },
+            PaletteAction::FitView => {
+                self.fit_view(window);
+                cx.notify();
+            }
+            PaletteAction::SaveAll => {
+                self.handle_save(cx);
             }
         }
+        self.focus_handle.focus(window, cx);
+    }
+
+    pub(crate) fn start_waiver_draft(
+        &mut self,
+        diag: &ErcDiagnostic,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drawers.begin_waiver(diag);
+        self.waiver_rationale_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+            inp.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn submit_waiver_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rationale = self.waiver_rationale_input.read(cx).value().to_string();
+        match self
+            .drawers
+            .submit_waiver(&mut self.circuit, &rationale, None)
+        {
+            Ok(msg) => {
+                self.circuit_dirty = true;
+                self.status_message = Some(msg);
+                self.waiver_rationale_input
+                    .update(cx, |inp, cx| inp.set_value("", window, cx));
+                self.focus_handle.focus(window, cx);
+            }
+            Err(err) => {
+                self.status_message = Some(err);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_new_review_pin_for_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drawers
+            .open_drawer(ActiveDrawer::ReviewPins, &self.circuit);
+        self.drawers
+            .begin_new_review_pin(&self.circuit, &self.selection);
+        self.review_body_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+            inp.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn submit_new_review_pin_from_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.drawers.new_review_pin_draft.clone() else {
+            return;
+        };
+        let body = self.review_body_input.read(cx).value().to_string();
+        match self.drawers.submit_new_review_pin(
+            &mut self.circuit,
+            draft.target,
+            &draft.author,
+            &body,
+            None,
+        ) {
+            Ok(pin) => {
+                self.circuit_dirty = true;
+                self.status_message = Some(format!("Created Review Pin {}", pin.id));
+                self.review_body_input
+                    .update(cx, |inp, cx| inp.set_value("", window, cx));
+                self.focus_handle.focus(window, cx);
+            }
+            Err(err) => {
+                self.status_message = Some(err);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn start_reply_draft(
+        &mut self,
+        pin_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drawers.begin_reply(pin_id);
+        self.reply_body_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+            inp.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn submit_reply_from_input(
+        &mut self,
+        pin_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let body = self.reply_body_input.read(cx).value().to_string();
+        let author = self
+            .drawers
+            .reply_draft
+            .as_ref()
+            .map_or("human", |d| d.author.as_str())
+            .to_owned();
+        match self
+            .drawers
+            .submit_reply(&mut self.circuit, pin_id, &author, &body)
+        {
+            Ok(pin) => {
+                self.circuit_dirty = true;
+                self.status_message = Some(format!("Replied to {}", pin.id));
+                self.reply_body_input
+                    .update(cx, |inp, cx| inp.set_value("", window, cx));
+                self.focus_handle.focus(window, cx);
+            }
+            Err(err) => {
+                self.status_message = Some(err);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_review_pin_resolved(
+        &mut self,
+        pin_id: &str,
+        resolved: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match self
+            .drawers
+            .set_review_pin_resolved(&mut self.circuit, pin_id, resolved, None, None)
+        {
+            Ok(pin) => {
+                self.circuit_dirty = true;
+                let verb = if pin.resolved { "Resolved" } else { "Reopened" };
+                self.status_message = Some(format!("{verb} {}", pin.id));
+            }
+            Err(err) => {
+                self.status_message = Some(err);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drawers.dismiss_escape() {
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        self.selection.clear();
+        self.drag_mode = None;
+        self.status_message = None;
+        cx.notify();
+    }
+
+    fn handle_save(&mut self, cx: &mut Context<Self>) {
+        let mut saved_files = Vec::new();
+        if self.layout_state.is_dirty() || !self.circuit_dirty {
+            match self.layout_state.save(&self.store) {
+                Ok(()) => {
+                    let file_name = self.store.paths().layout_yaml.file_name().map_or_else(
+                        || "layout.yaml".to_owned(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    saved_files.push(file_name);
+                }
+                Err(err) => {
+                    self.status_message = Some(format!("Save failed: {err}"));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        if self.circuit_dirty {
+            match self.store.save_circuit(&self.circuit) {
+                Ok(()) => {
+                    self.circuit_dirty = false;
+                    let file_name = self.store.paths().circuit_yaml.file_name().map_or_else(
+                        || "circuit.yaml".to_owned(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    saved_files.push(file_name);
+                }
+                Err(err) => {
+                    self.status_message = Some(format!("Circuit save failed: {err}"));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.status_message = Some(format!("Saved {}", saved_files.join(" & ")));
         cx.notify();
     }
 
@@ -567,23 +884,36 @@ impl SchematicView {
                     cx.notify();
                 }
                 "escape" => {
-                    self.selection.clear();
-                    self.drag_mode = None;
-                    self.status_message = None;
-                    cx.notify();
+                    self.handle_escape(window, cx);
                 }
                 _ => {}
             }
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn render_top_hud(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let bg = cx.theme().popover;
         let border = cx.theme().border;
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let dirty = self.layout_state.is_dirty();
+        let dirty = self.layout_state.is_dirty() || self.circuit_dirty;
         let zoom_pct = (self.camera.zoom / 6.0 * 100.0).round();
+        let erc_issues =
+            self.drawers.erc_report.error_count + self.drawers.erc_report.warning_count;
+        let erc_label = if erc_issues == 0 {
+            "ERC".to_owned()
+        } else {
+            format!("ERC ({erc_issues})")
+        };
+        let pin_counts = DrawerState::review_pin_counts(&self.circuit);
+        let pins_label = if pin_counts.active == 0 {
+            "Pins".to_owned()
+        } else {
+            format!("Pins ({})", pin_counts.active)
+        };
+        let erc_open = self.drawers.active_drawer == Some(ActiveDrawer::Erc);
+        let pins_open = self.drawers.active_drawer == Some(ActiveDrawer::ReviewPins);
 
         let board_label = format!("{}{}", self.circuit.name, if dirty { " ●" } else { "" });
         let stats_label = format!(
@@ -631,6 +961,44 @@ impl SchematicView {
                         .child(format!("· {msg}")),
                 )
             })
+            .child(
+                Button::new("btn-palette")
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(IconName::Search))
+                    .label("⌘K")
+                    .tooltip("Command Palette (Cmd+K)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_command_palette(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("btn-erc-drawer")
+                    .xsmall()
+                    .ghost()
+                    .selected(erc_open)
+                    .icon(Icon::new(IconName::TriangleAlert))
+                    .label(erc_label)
+                    .tooltip("Toggle ERC Diagnostics Drawer (Cmd+Shift+E)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.drawers.toggle_drawer(ActiveDrawer::Erc, &this.circuit);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("btn-pins-drawer")
+                    .xsmall()
+                    .ghost()
+                    .selected(pins_open)
+                    .icon(Icon::new(IconName::MessageSquare))
+                    .label(pins_label)
+                    .tooltip("Toggle Review Pins Drawer (Cmd+Shift+R)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.drawers
+                            .toggle_drawer(ActiveDrawer::ReviewPins, &this.circuit);
+                        cx.notify();
+                    })),
+            )
             .child(
                 Button::new("btn-fit")
                     .xsmall()
@@ -884,6 +1252,8 @@ impl Render for SchematicView {
         let top_hud = self.render_top_hud(cx);
         let bottom_hud = self.render_bottom_hud(cx);
         let minimap = self.render_minimap(window, cx);
+        let part_details_hud = self.render_part_details_hud(cx);
+        let active_drawer = self.render_active_drawer(cx);
 
         div()
             .id("schematic-root")
@@ -907,10 +1277,22 @@ impl Render for SchematicView {
                 this.fit_view(window);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ClearSelection, _, cx| {
-                this.selection.clear();
-                this.drag_mode = None;
-                this.status_message = None;
+            .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
+                this.handle_escape(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                this.handle_escape(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                this.open_command_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleErcDrawer, _, cx| {
+                this.drawers.toggle_drawer(ActiveDrawer::Erc, &this.circuit);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleReviewPinsDrawer, _, cx| {
+                this.drawers
+                    .toggle_drawer(ActiveDrawer::ReviewPins, &this.circuit);
                 cx.notify();
             }))
             .on_action(|_: &ToggleTheme, window, cx| {
@@ -959,6 +1341,8 @@ impl Render for SchematicView {
                 .size_full(),
             )
             .child(top_hud)
+            .when_some(part_details_hud, gpui_kit::ParentElement::child)
+            .when_some(active_drawer, gpui_kit::ParentElement::child)
             .child(bottom_hud)
             .child(minimap)
     }
@@ -975,10 +1359,18 @@ pub fn run_app(board: LoadedBoard) {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-k", OpenCommandPalette, None),
+            KeyBinding::new("escape", DismissOverlay, Some("DrawerOverlay")),
             KeyBinding::new("cmd-s", SaveLayout, Some("SchematicCanvas")),
             KeyBinding::new("cmd-z", UndoLayout, Some("SchematicCanvas")),
             KeyBinding::new("cmd-shift-z", RedoLayout, Some("SchematicCanvas")),
             KeyBinding::new("cmd-0", FitView, Some("SchematicCanvas")),
+            KeyBinding::new("cmd-shift-e", ToggleErcDrawer, Some("SchematicCanvas")),
+            KeyBinding::new(
+                "cmd-shift-r",
+                ToggleReviewPinsDrawer,
+                Some("SchematicCanvas"),
+            ),
             KeyBinding::new("cmd-shift-t", ToggleTheme, Some("SchematicCanvas")),
             KeyBinding::new("cmd-=", ZoomIn, Some("SchematicCanvas")),
             KeyBinding::new("cmd--", ZoomOut, Some("SchematicCanvas")),
@@ -1005,7 +1397,7 @@ pub fn run_app(board: LoadedBoard) {
         };
 
         gpui_kit::open_window(options, cx, |window, cx| {
-            let view = cx.new(|cx| SchematicView::new(board, cx));
+            let view = cx.new(|cx| SchematicView::new(board, window, cx));
             view.update(cx, |v, cx| v.focus_handle.focus(window, cx));
             view
         })
