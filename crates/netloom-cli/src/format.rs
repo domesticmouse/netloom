@@ -127,6 +127,12 @@ fn append_jsonl_data(lines: &mut Vec<String>, data: &ResponseData) -> Result<()>
                 "data": ds,
             }))?);
         }
+        ResponseData::Save(save) => {
+            lines.push(serde_json::to_string(&json!({
+                "kind": "save",
+                "data": save,
+            }))?);
+        }
     }
     Ok(())
 }
@@ -227,6 +233,27 @@ fn format_text(response: &Response, preset: ResolvedPreset) -> String {
         Some(ResponseData::PartsDatasheet(ds)) => match preset {
             ResolvedPreset::Human => format_parts_datasheet_human(ds),
             ResolvedPreset::Agent => format_parts_datasheet_agent(ds),
+        },
+        Some(ResponseData::Save(save)) => match preset {
+            ResolvedPreset::Human => {
+                if save.saved {
+                    format!(
+                        "Saved {} (rev {}).",
+                        save.saved_files.join(" & "),
+                        response.meta.revision
+                    )
+                } else {
+                    format!("Already saved (rev {}).", response.meta.revision)
+                }
+            }
+            ResolvedPreset::Agent => format!(
+                "ok saved={} already_saved={} rev={} dirty={} files=[{}]",
+                save.saved,
+                save.already_saved,
+                response.meta.revision,
+                response.meta.dirty,
+                save.saved_files.join(",")
+            ),
         },
         None => "ok".to_owned(),
     }

@@ -494,7 +494,11 @@ fn diff_changed_units(prev: &SceneCache, current_units: &[UnitScene]) -> HashSet
         seen_prev.insert(u.unit_id.as_str());
         match prev.unit_index.get(&u.unit_id) {
             Some(&prev_idx) => {
-                if prev.units[prev_idx].placement != u.placement {
+                let prev_u = &prev.units[prev_idx];
+                if prev_u.placement != u.placement
+                    || prev_u.pins != u.pins
+                    || prev_u.body_bounds != u.body_bounds
+                {
                     changed.insert(u.unit_id.clone());
                 }
             }

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use netloom_gui::app::{LoadedBoard, run_app};
+use netloom_gui::app::{LoadedBoard, run_app_with_socket};
 
 /// Default benchmark fixture opened when no board path is supplied on the command line.
 const DEFAULT_FIXTURE_BOARD: &str =
@@ -19,6 +19,10 @@ struct Cli {
     /// Path to a board stem or any sibling file (`<board>.circuit.yaml`, `.layout.yaml`, `.symbols.kicad_sym`).
     #[arg(value_name = "BOARD")]
     board: Option<PathBuf>,
+
+    /// Optional explicit `AF_UNIX` IPC socket path (overrides `NETLOOM_IPC_SOCKET`).
+    #[arg(long = "ipc-socket", value_name = "PATH")]
+    ipc_socket: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -27,6 +31,6 @@ fn main() -> Result<()> {
         .board
         .unwrap_or_else(|| PathBuf::from(DEFAULT_FIXTURE_BOARD));
     let loaded = LoadedBoard::open(board_path)?;
-    run_app(loaded);
+    run_app_with_socket(loaded, cli.ipc_socket);
     Ok(())
 }

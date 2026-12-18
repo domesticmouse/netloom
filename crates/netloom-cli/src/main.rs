@@ -11,14 +11,16 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use netloom_core::protocol::{BatchOp, Request, ResponseData, ReviewPinAction, ReviewTargetSpec};
+use netloom_core::protocol::{
+    BatchOp, ExecutionMode, Request, ResponseData, ReviewPinAction, ReviewTargetSpec,
+};
 use netloom_core::symbol::CustomSymbolSpec;
 
 use crate::cli::{
     BatchArgs, Cli, Command, DiagnosticFormat, OutputFormat, PartsSubcommand, ReviewPinAddArgs,
     ReviewPinSubcommand, ReviewTargetKindArg, SymbolRefreshArgs, SymbolSubcommand,
 };
-use crate::dispatch::dispatch_headless;
+use crate::dispatch::{DispatchOptions, dispatch_dual_mode};
 use crate::format::format_response;
 use crate::parts::{PartsClient, PartsConfig, into_response};
 
@@ -58,8 +60,16 @@ fn run() -> Result<bool> {
             }
         }
         other => {
+            let dispatch_opts = DispatchOptions {
+                force_headless: args.headless,
+                ipc_socket: args.ipc_socket.clone(),
+            };
+            let mut save_after_batch = false;
             let request = match other {
-                Command::Batch(batch_args) => parse_batch_request(&batch_args)?,
+                Command::Batch(batch_args) => {
+                    save_after_batch = batch_args.save;
+                    parse_batch_request(&batch_args)?
+                }
                 Command::Check(check_args) => {
                     if check_args.diagnostic_format == DiagnosticFormat::Json
                         && output_format == OutputFormat::Text
@@ -75,6 +85,7 @@ fn run() -> Result<bool> {
                     sql: query_args.sql,
                 },
                 Command::ReviewPin(rp_args) => parse_review_pin_request(rp_args.command)?,
+                Command::Save => Request::Save,
                 Command::Symbol(symbol_args) => match symbol_args.command {
                     SymbolSubcommand::Refresh(refresh_args) => {
                         parse_symbol_refresh_request(&refresh_args)?
@@ -82,7 +93,16 @@ fn run() -> Result<bool> {
                 },
                 Command::Parts(_) => unreachable!(),
             };
-            dispatch_headless(&args.board, request)
+            let mut resp = dispatch_dual_mode(&args.board, request, &dispatch_opts);
+            if save_after_batch && resp.ok && resp.meta.mode == ExecutionMode::Ipc {
+                let save_resp = dispatch_dual_mode(&args.board, Request::Save, &dispatch_opts);
+                if save_resp.ok {
+                    resp.meta.dirty = save_resp.meta.dirty;
+                } else {
+                    resp = save_resp;
+                }
+            }
+            resp
         }
     };
 

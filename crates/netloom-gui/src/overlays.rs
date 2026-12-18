@@ -63,7 +63,7 @@ fn palette_group_icon(group: PaletteGroup) -> IconName {
 impl SchematicView {
     /// Opens the `Cmd+K` `gpui-kit` `Command` palette inside `window.open_dialog`.
     pub(crate) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let index = PaletteIndex::build(&self.circuit);
+        let index = PaletteIndex::build(&self.session.circuit);
         let grouped = index.grouped();
 
         let mut command_groups: Vec<CommandGroup> = Vec::with_capacity(grouped.len());
@@ -128,9 +128,12 @@ impl SchematicView {
     /// Renders the occluded floating Part Details HUD when a Component, Unit, or Pin is selected.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render_part_details_hud(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let board_dir = self.store.paths().circuit_yaml.parent();
-        let proj =
-            PartDetailsProjection::from_selection(&self.circuit, &self.selection, board_dir)?;
+        let board_dir = self.session.store.paths().circuit_yaml.parent();
+        let proj = PartDetailsProjection::from_selection(
+            &self.session.circuit,
+            &self.selection,
+            board_dir,
+        )?;
 
         let bg = cx.theme().popover;
         let border = cx.theme().border;
@@ -528,7 +531,7 @@ impl SchematicView {
         for (idx, diag) in filtered.into_iter().enumerate() {
             let diag_clone = diag.clone();
             let diag_for_waive = diag.clone();
-            let focus_target = resolve_erc_diagnostic_target(&self.circuit, diag);
+            let focus_target = resolve_erc_diagnostic_target(&self.session.circuit, diag);
             let (sev_label, sev_color) = if diag.waived {
                 ("WAIVED", rgb(0x0064_748b))
             } else {
@@ -626,7 +629,9 @@ impl SchematicView {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
-                        if let Some(t) = resolve_erc_diagnostic_target(&this.circuit, &diag_clone) {
+                        if let Some(t) =
+                            resolve_erc_diagnostic_target(&this.session.circuit, &diag_clone)
+                        {
                             this.focus_target(&t, window, cx);
                         }
                         cx.stop_propagation();
@@ -802,8 +807,8 @@ impl SchematicView {
         let border = cx.theme().border;
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let counts = crate::drawers::DrawerState::review_pin_counts(&self.circuit);
-        let filtered = self.drawers.filtered_review_pins(&self.circuit);
+        let counts = crate::drawers::DrawerState::review_pin_counts(&self.session.circuit);
+        let filtered = self.drawers.filtered_review_pins(&self.session.circuit);
 
         let summary = format!(
             "{} active · {} resolved · {} orphaned",
@@ -816,8 +821,8 @@ impl SchematicView {
             let pin_id_for_reply = pin.id.clone();
             let pin_id_for_resolve = pin.id.clone();
             let next_resolved = !pin.resolved;
-            let focus_target = resolve_review_pin_target(&self.circuit, pin);
-            let target_label = describe_review_target(&self.circuit, &pin.target);
+            let focus_target = resolve_review_pin_target(&self.session.circuit, pin);
+            let target_label = describe_review_target(&self.session.circuit, &pin.target);
             let is_replying = self
                 .drawers
                 .reply_draft

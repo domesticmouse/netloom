@@ -1,6 +1,8 @@
 //! Uniform typed `Request` / `Response` command surface deriving `serde` and `schemars::JsonSchema`
 //! (ADR-0004).
 
+use std::path::PathBuf;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -359,6 +361,55 @@ pub enum Request {
         #[serde(default)]
         requested_symbols: Vec<String>,
     },
+    /// Persists dirty in-memory state to disk in Live GUI mode (no-op `already_saved` in headless mode).
+    Save,
+}
+
+/// Wire envelope sent over the `AF_UNIX` NDJSON IPC socket for single-instance routing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct IpcEnvelope {
+    /// Optional target board path (stem or `.circuit.yaml`) used to verify the running GUI
+    /// owns the requested board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<PathBuf>,
+    /// Typed core `Request` to execute.
+    pub request: Request,
+}
+
+/// Wire request accepted by the `AF_UNIX` NDJSON IPC server (either a routed `IpcEnvelope`
+/// or a bare `Request` for manual debugging via `nc -U` / `socat`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum WireRequest {
+    /// Routed envelope specifying an optional target board path.
+    Envelope(IpcEnvelope),
+    /// Bare `Request` routed directly to the active GUI document.
+    Bare(Request),
+}
+
+impl WireRequest {
+    /// Converts this wire frame into a normalized `IpcEnvelope`.
+    pub fn into_envelope(self) -> IpcEnvelope {
+        match self {
+            Self::Envelope(env) => env,
+            Self::Bare(request) => IpcEnvelope {
+                board: None,
+                request,
+            },
+        }
+    }
+}
+
+/// Result payload returned by `Request::Save`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SaveResult {
+    /// `true` if one or more dirty files were written atomically to disk.
+    pub saved: bool,
+    /// `true` when there were no unsaved changes (always `true` in headless mode).
+    pub already_saved: bool,
+    /// Filenames persisted to disk during this save operation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_files: Vec<String>,
 }
 
 /// Payload returned on a successful `Request::Batch`.
@@ -634,6 +685,8 @@ pub enum ResponseData {
     PartsSearch(PartsSearchResult),
     /// Result of `netloom parts datasheet`.
     PartsDatasheet(PartsDatasheetResult),
+    /// Result of `Request::Save`.
+    Save(SaveResult),
 }
 
 /// Uniform protocol response envelope returned by every command and query.

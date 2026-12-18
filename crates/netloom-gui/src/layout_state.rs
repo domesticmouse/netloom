@@ -182,6 +182,44 @@ impl LayoutState {
         self.dirty = false;
         Ok(())
     }
+
+    /// Synchronizes unit placements after a live `Circuit` mutation: keeps all existing
+    /// placements untouched, prunes placements for removed Units, and deterministically places
+    /// any newly added Units. Always bumps `version` so `SceneCache` rebuilds cleanly.
+    ///
+    /// Returns `true` if the `SheetLayout` map itself changed.
+    pub fn sync_with_circuit(&mut self, circuit: &Circuit) -> bool {
+        let valid_units: HashSet<&str> = circuit
+            .components
+            .iter()
+            .flat_map(|c| c.units.iter().map(|u| u.id.as_str()))
+            .collect();
+        let mut pruned = self.layout.clone();
+        pruned
+            .units
+            .retain(|unit_id, _| valid_units.contains(unit_id.as_str()));
+        let next = ensure_all_units_placed(circuit, Some(pruned));
+        let changed = next != self.layout;
+        self.layout = next;
+        self.version += 1;
+        if changed {
+            self.dirty = true;
+        }
+        changed
+    }
+
+    /// Replaces the active `SheetLayout` during unified `UndoHistory` undo/redo and bumps
+    /// `version` so `SceneCache` incrementally re-routes affected wires.
+    pub fn replace_layout(&mut self, layout: SheetLayout, dirty: bool) {
+        self.layout = layout;
+        self.dirty = dirty;
+        self.version += 1;
+    }
+
+    /// Clears the layout dirty flag without writing (used when unified undo returns to saved state).
+    pub const fn set_dirty(&mut self, dirty: bool) {
+        self.dirty = dirty;
+    }
 }
 
 /// Ensures every `Unit` in `circuit` has a deterministic `UnitPlacement` in the returned
