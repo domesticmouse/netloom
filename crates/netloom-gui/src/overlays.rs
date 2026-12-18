@@ -61,6 +61,87 @@ fn palette_group_icon(group: PaletteGroup) -> IconName {
 }
 
 impl SchematicView {
+    /// Renders the non-destructive floating conflict banner when an external disk edit arrives
+    /// while the open GUI document has unsaved local changes.
+    pub(crate) fn render_conflict_banner(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let conflict = self.session.external_conflict()?;
+        let dark = cx.theme().mode.is_dark();
+        let bg = cx.theme().popover;
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let accent = if dark {
+            rgb(0x00f5_9e0b)
+        } else {
+            rgb(0x00b4_5309)
+        };
+        let summary = conflict.summary();
+
+        Some(
+            occlude_overlay(
+                div()
+                    .id("external-conflict-banner")
+                    .absolute()
+                    .top(px(58.0))
+                    .left(px(12.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .px(px(14.0))
+                    .py(px(9.0))
+                    .rounded(px(8.0))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(accent)
+                    .shadow_lg(),
+            )
+            .child(Icon::new(IconName::TriangleAlert).text_color(accent))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(fg)
+                            .child(format!("External change detected · {summary}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Unsaved local changes are preserved."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        Button::new("btn-conflict-reload")
+                            .xsmall()
+                            .primary()
+                            .icon(Icon::new(IconName::RotateCcw))
+                            .label("Reload from Disk")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.handle_conflict_reload(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("btn-conflict-keep")
+                            .xsmall()
+                            .ghost()
+                            .label("Keep Local Changes")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.handle_conflict_keep_local(cx);
+                            })),
+                    ),
+            ),
+        )
+    }
+
     /// Opens the `Cmd+K` `gpui-kit` `Command` palette inside `window.open_dialog`.
     pub(crate) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = PaletteIndex::build(&self.session.circuit);

@@ -20,6 +20,25 @@ use netloom_core::symbol::SymbolLibrary;
 
 use crate::layout_state::LayoutState;
 use crate::scene::SceneCache;
+use crate::watcher::{
+    BoardFileHashes, DiskCheckOutcome, ExternalConflict, ExternalDiskSnapshot, inspect_disk_changes,
+};
+
+/// Outcome of reconciling an external disk-watcher check against a live [`DocumentSession`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExternalSyncAction {
+    /// On-disk `BLAKE3` hashes match `last_synced_hashes` (self-write or metadata-only touch).
+    Suppressed,
+    /// Clean document was auto-reloaded from disk.
+    Reloaded {
+        /// Human-readable filenames of the sibling files that changed on disk.
+        changed_files: Vec<String>,
+    },
+    /// Dirty document was preserved intact; a non-destructive conflict banner should be surfaced.
+    ConflictDetected(ExternalConflict),
+    /// Watched files could not be read or parsed cleanly (e.g., external editor mid-save).
+    ReadError(String),
+}
 
 /// Snapshot captured before a single undoable document or layout mutation.
 #[derive(Debug, Clone)]
@@ -155,6 +174,12 @@ pub struct DocumentSession {
     circuit_dirty: bool,
     /// Monotonic counter incremented every time `scene` is rebuilt (for refresh verification).
     scene_refresh_count: u64,
+    /// `BLAKE3` content digests of the three sibling files last loaded from or written to disk.
+    last_synced_hashes: BoardFileHashes,
+    /// Active non-destructive conflict when external disk edits arrive on a dirty document.
+    external_conflict: Option<ExternalConflict>,
+    /// Monotonic counter incremented every time the session reloads from external disk edits.
+    external_reload_count: u64,
 }
 
 impl DocumentSession {
@@ -175,6 +200,7 @@ impl DocumentSession {
             layout_state.layout(),
             layout_state.version(),
         ));
+        let last_synced_hashes = BoardFileHashes::read_from_disk(store.paths()).unwrap_or_default();
 
         Ok(Self {
             store,
@@ -187,6 +213,9 @@ impl DocumentSession {
             undo_history: UndoHistory::new(),
             circuit_dirty: false,
             scene_refresh_count: 1,
+            last_synced_hashes,
+            external_conflict: None,
+            external_reload_count: 0,
         })
     }
 
@@ -233,6 +262,105 @@ impl DocumentSession {
     /// Number of times `SceneCache` has been built or incrementally refreshed.
     pub const fn scene_refresh_count(&self) -> u64 {
         self.scene_refresh_count
+    }
+
+    /// Last-synced `BLAKE3` digests for `<board>.circuit.yaml`, `.symbols.kicad_sym`, and `.layout.yaml`.
+    pub const fn last_synced_hashes(&self) -> BoardFileHashes {
+        self.last_synced_hashes
+    }
+
+    /// Active non-destructive external-edit conflict, if any.
+    pub const fn external_conflict(&self) -> Option<&ExternalConflict> {
+        self.external_conflict.as_ref()
+    }
+
+    /// Number of times this session has reloaded from external disk changes.
+    pub const fn external_reload_count(&self) -> u64 {
+        self.external_reload_count
+    }
+
+    /// Synchronously inspects disk files against `last_synced_hashes` and applies clean
+    /// auto-reload or dirty-state conflict detection.
+    pub fn check_external_disk_changes(&mut self) -> ExternalSyncAction {
+        let outcome = inspect_disk_changes(self.store.paths(), &self.last_synced_hashes);
+        self.apply_disk_check(outcome)
+    }
+
+    /// Reconciles a background [`DiskCheckOutcome`] against the live in-memory session:
+    /// - Matching `BLAKE3` hashes are suppressed (self-write / metadata touch).
+    /// - Clean sessions auto-reload `Circuit`, `SymbolLibrary`, `SheetLayout`, A* wire routes,
+    ///   minimap bounds, and `:memory:` SQLite projection.
+    /// - Dirty sessions preserve in-memory state intact and record an [`ExternalConflict`].
+    pub fn apply_disk_check(&mut self, outcome: DiskCheckOutcome) -> ExternalSyncAction {
+        match outcome {
+            DiskCheckOutcome::Unchanged => ExternalSyncAction::Suppressed,
+            DiskCheckOutcome::ReadError(err) => ExternalSyncAction::ReadError(err),
+            DiskCheckOutcome::ExternalChange(snapshot) => {
+                // Re-check against current `last_synced_hashes` in case a save completed while
+                // the background hash check was in flight.
+                if !self.last_synced_hashes.is_changed(&snapshot.hashes) {
+                    return ExternalSyncAction::Suppressed;
+                }
+
+                let changed_kinds = self.last_synced_hashes.diff(&snapshot.hashes);
+                let changed_names: Vec<String> = changed_kinds
+                    .iter()
+                    .map(|kind| kind.file_name(self.store.paths()))
+                    .collect();
+
+                if self.is_dirty() {
+                    let conflict =
+                        ExternalConflict::new(changed_kinds, snapshot.hashes, self.store.paths());
+                    self.external_conflict = Some(conflict.clone());
+                    ExternalSyncAction::ConflictDetected(conflict)
+                } else {
+                    self.apply_reloaded_snapshot(*snapshot);
+                    ExternalSyncAction::Reloaded {
+                        changed_files: changed_names,
+                    }
+                }
+            }
+        }
+    }
+
+    /// Resolves an active external-edit conflict by discarding local unsaved edits and reloading
+    /// the latest three-file state from disk.
+    pub fn resolve_conflict_reload(&mut self) -> Result<()> {
+        match inspect_disk_changes(self.store.paths(), &BoardFileHashes::default()) {
+            DiskCheckOutcome::ExternalChange(snapshot) => {
+                self.apply_reloaded_snapshot(*snapshot);
+                Ok(())
+            }
+            DiskCheckOutcome::ReadError(err) => anyhow::bail!("{err}"),
+            DiskCheckOutcome::Unchanged => {
+                self.external_conflict = None;
+                Ok(())
+            }
+        }
+    }
+
+    /// Resolves an active external-edit conflict by keeping all unsaved in-memory edits intact
+    /// and acknowledging the observed disk `BLAKE3` digests so the banner dismisses until a newer
+    /// external edit arrives.
+    pub fn resolve_conflict_keep_local(&mut self) -> bool {
+        let Some(conflict) = self.external_conflict.take() else {
+            return false;
+        };
+        self.last_synced_hashes = conflict.disk_hashes;
+        true
+    }
+
+    fn apply_reloaded_snapshot(&mut self, snapshot: ExternalDiskSnapshot) {
+        self.circuit = snapshot.circuit;
+        self.symbols = snapshot.symbols;
+        self.layout_state = LayoutState::from_circuit(&self.circuit, snapshot.layout);
+        let _ = self.projection.sync(&self.circuit);
+        self.undo_history = UndoHistory::new();
+        self.circuit_dirty = false;
+        self.last_synced_hashes = snapshot.hashes;
+        self.external_conflict = None;
+        self.rebuild_scene_full();
+        self.external_reload_count += 1;
     }
 
     /// Incrementally rebuilds `SceneCache`, re-routing affected orthogonal wires and updating
@@ -373,6 +501,7 @@ impl DocumentSession {
                             &err,
                         );
                     }
+                    self.record_saved_symbols_hash();
                     self.rebuild_scene_full();
                 }
                 resp.meta.dirty = self.is_dirty();
@@ -477,6 +606,7 @@ impl DocumentSession {
         if self.circuit_dirty {
             self.store.save_circuit(&self.circuit)?;
             self.circuit_dirty = false;
+            self.record_saved_circuit_hash();
             let file_name = self.store.paths().circuit_yaml.file_name().map_or_else(
                 || "circuit.yaml".to_owned(),
                 |n| n.to_string_lossy().into_owned(),
@@ -486,6 +616,7 @@ impl DocumentSession {
 
         if self.layout_state.is_dirty() {
             self.layout_state.save(&self.store)?;
+            self.record_saved_layout_hash();
             let file_name = self.store.paths().layout_yaml.file_name().map_or_else(
                 || "layout.yaml".to_owned(),
                 |n| n.to_string_lossy().into_owned(),
@@ -494,6 +625,9 @@ impl DocumentSession {
         }
 
         self.undo_history.mark_saved();
+        if !self.is_dirty() {
+            self.external_conflict = None;
+        }
 
         let saved = !saved_files.is_empty();
         Ok(SaveResult {
@@ -501,5 +635,23 @@ impl DocumentSession {
             already_saved: !saved,
             saved_files,
         })
+    }
+
+    fn record_saved_circuit_hash(&mut self) {
+        if let Ok(bytes) = std::fs::read(&self.store.paths().circuit_yaml) {
+            self.last_synced_hashes.circuit = Some(BoardFileHashes::hash_bytes(&bytes));
+        }
+    }
+
+    fn record_saved_layout_hash(&mut self) {
+        if let Ok(bytes) = std::fs::read(&self.store.paths().layout_yaml) {
+            self.last_synced_hashes.layout = Some(BoardFileHashes::hash_bytes(&bytes));
+        }
+    }
+
+    fn record_saved_symbols_hash(&mut self) {
+        if let Ok(bytes) = std::fs::read(&self.store.paths().symbols_kicad_sym) {
+            self.last_synced_hashes.symbols = Some(BoardFileHashes::hash_bytes(&bytes));
+        }
     }
 }

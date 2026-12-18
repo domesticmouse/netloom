@@ -13,13 +13,16 @@ workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 async-net.workspace = true
+blake3.workspace = true
 clap.workspace = true
 futures-channel.workspace = true
 futures-lite.workspace = true
 gpui-kit.workspace = true
 netloom-core = { path = "../netloom-core" }
+notify-debouncer-mini.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml_ng.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
