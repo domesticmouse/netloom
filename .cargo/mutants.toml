@@ -1,0 +1,25 @@
+# Configuration for cargo-mutants (https://mutants.rs/config.html)
+#
+# Local runs default to `cargo test`. CI passes `--test-tool=nextest`.
+# If you have `cargo-nextest` installed locally, you can pass `--test-tool=nextest`
+# or uncomment the line below:
+# test_tool = "nextest"
+
+# Focus mutation testing on domain, CLI, and pure GUI geometry/routing logic;
+# exclude CLI/GUI entrypoints and GPUI rendering/view glue.
+exclude_globs = [
+    "crates/netloom-cli/src/main.rs",
+    "crates/netloom-gui/src/app.rs",
+    "crates/netloom-gui/src/canvas.rs",
+    "crates/netloom-gui/src/drawers.rs",
+    "crates/netloom-gui/src/hud.rs",
+    "crates/netloom-gui/src/main.rs",
+    "crates/netloom-gui/src/overlays.rs",
+    "crates/netloom-gui/src/palette.rs",
+]
+
+# Skip Display/Debug formatting impls that rarely need mutation coverage.
+exclude_re = [
+    "impl.*fmt::Display",
+    "impl.*fmt::Debug",
+]

@@ -4,3 +4,7 @@
 !Cargo.lock
 datasheets/
 .DS_Store
+/mutants.out/
+/mutants.out.old/
+/lcov.info
+
