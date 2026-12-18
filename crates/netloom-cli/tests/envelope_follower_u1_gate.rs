@@ -24,7 +24,7 @@ use std::process::{Command, Stdio};
 
 use netloom_core::erc::run_erc;
 use netloom_core::model::{AssemblyBucket, PowerRail, Sourcing};
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::projection::CircuitProjection;
 use netloom_core::protocol::{
     BatchOp, DescribeResult, ExecutionMode, QueryResult, QueryValue, Response, ResponseData,
@@ -323,7 +323,7 @@ fn write_kicad_symbol_libraries(dir: &Path) {
 fn run_symbol_refresh(board_path: &Path, kicad_dir: &Path) {
     let mut cmd = netloom_bin();
     cmd.args([
-        "--board",
+        "--circuit",
         board_path.to_str().unwrap(),
         "--output-format",
         "json",
@@ -360,7 +360,7 @@ fn run_batch(board_path: &Path, expected_revision: u64, ops: &[BatchOp]) -> u64 
 
     let mut child = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "--output-format",
             "json",
@@ -404,7 +404,7 @@ fn run_batch(board_path: &Path, expected_revision: u64, ops: &[BatchOp]) -> u64 
 fn run_query(board_path: &Path, sql: &str) -> QueryResult {
     let out = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "--output-format",
             "json",
@@ -430,7 +430,7 @@ fn run_query(board_path: &Path, sql: &str) -> QueryResult {
 fn run_describe(board_path: &Path, search: Option<&str>) -> DescribeResult {
     let mut cmd = netloom_bin();
     cmd.args([
-        "--board",
+        "--circuit",
         board_path.to_str().unwrap(),
         "--output-format",
         "json",
@@ -1080,7 +1080,7 @@ fn build_envelope_follower_u1_from_scratch(board_path: &Path) {
     run_symbol_refresh(board_path, kicad_tmp.path());
 
     // Verify lockfile has zero `(extends ...)` before deleting external sources.
-    let store = BoardStore::new(board_path);
+    let store = CircuitStore::new(board_path);
     let lockfile_text = store
         .load_symbols()
         .expect("load lockfile")
@@ -1115,7 +1115,7 @@ fn build_envelope_follower_u1_from_scratch(board_path: &Path) {
 fn assert_erc_passes_cleanly(board_path: &Path) {
     let check_json = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "check",
             "--diagnostic-format",
@@ -1143,7 +1143,7 @@ fn assert_erc_passes_cleanly(board_path: &Path) {
 
     let check_compact = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "--output-preset",
             "agent",
@@ -1366,7 +1366,7 @@ fn assert_sql_domain_invariants(board_path: &Path) {
 }
 
 fn assert_offline_lossless_roundtrip(board_path: &Path) {
-    let store = BoardStore::new(board_path);
+    let store = CircuitStore::new(board_path);
 
     let circuit_a = store.load_circuit().expect("load circuit from disk");
     let symbols_a = store
@@ -1385,7 +1385,7 @@ fn assert_offline_lossless_roundtrip(board_path: &Path) {
     let roundtrip_board = roundtrip_dir
         .path()
         .join("envelope_follower_u1.circuit.yaml");
-    let roundtrip_store = BoardStore::new(&roundtrip_board);
+    let roundtrip_store = CircuitStore::new(&roundtrip_board);
     roundtrip_store
         .save_circuit(&circuit_a)
         .expect("save circuit roundtrip");
@@ -1438,7 +1438,7 @@ fn assert_offline_lossless_roundtrip(board_path: &Path) {
     // 4. Offline idempotent `netloom symbol refresh` with no external paths preserves lockfile bytes.
     let offline_refresh = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             roundtrip_board.to_str().unwrap(),
             "--output-format",
             "json",
@@ -1521,10 +1521,10 @@ fn phase1_gate_committed_fixture_matches_benchmark_and_roundtrips_offline() {
         "committed symbol lockfile must match `netloom symbol refresh` output byte-for-byte"
     );
 
-    let fixture_circuit = BoardStore::new(&work_circuit)
+    let fixture_circuit = CircuitStore::new(&work_circuit)
         .load_circuit()
         .expect("load fixture circuit");
-    let fresh_circuit = BoardStore::new(&fresh_board)
+    let fresh_circuit = CircuitStore::new(&fresh_board)
         .load_circuit()
         .expect("load fresh circuit");
     let fixture_proj = CircuitProjection::from_circuit(&fixture_circuit).expect("fixture proj");

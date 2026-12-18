@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use netloom_core::error::CoreError;
 use netloom_core::model::{Circuit, SheetLayout, UnitPlacement};
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 
 use crate::geometry::{SCHEMATIC_GRID_MM, rotate_step_90, snap_to_grid};
 
@@ -175,9 +175,9 @@ impl LayoutState {
         true
     }
 
-    /// Atomically saves the current `SheetLayout` to `<board>.layout.yaml` via `BoardStore`,
+    /// Atomically saves the current `SheetLayout` to `<board>.layout.yaml` via `CircuitStore`,
     /// leaving `<board>.circuit.yaml` untouched (ADR-0001).
-    pub fn save(&mut self, store: &BoardStore) -> Result<(), CoreError> {
+    pub fn save(&mut self, store: &CircuitStore) -> Result<(), CoreError> {
         store.save_layout(&self.layout)?;
         self.dirty = false;
         Ok(())

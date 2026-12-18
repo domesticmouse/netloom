@@ -47,7 +47,7 @@ netloom/
 │   ├── netloom-core/     # Pure domain model, 3-file persistence, :memory: SQLite projection,
 │   │                     # ERC engine, KiCad 10 exporters, Request/Response protocol (serde + schemars).
 │   │                     # ZERO gpui, ZERO tokio, ZERO rmcp, ZERO network I/O.
-│   ├── netloom-gui/      # Native macOS app (`Netloom.app`, binary `netloom-gui`) on gpui-kit 1.0.0.
+│   ├── netloom-gui/      # Native macOS app (binary `netloom-gui`) on gpui-kit 1.0.0.
 │   │                     # RTS Interactive Schematic canvas, A* router, minimap, HUD/drawers,
 │   │                     # AF_UNIX NDJSON server (async-net), FSEvents watcher (BLAKE3 hash).
 │   │                     # ZERO tokio, ZERO rmcp, ZERO network I/O.
@@ -56,8 +56,12 @@ netloom/
 │                         # network-optional parts lookup (`parts search`, `parts datasheet`),
 │                         # and `netloom mcp` (isolates `rmcp` + `tokio` strictly to `mcp`).
 ├── plugins/
-│   └── netloom/          # Antigravity plugin (.mcp.json + skills/netloom/SKILL.md)
+│   └── netloom/          # Antigravity plugin (plugin.json, .mcp.json, mcp_config.json,
+│                         # assets/logo.svg, skills/netloom/SKILL.md)
+├── scripts/              # Verification gate scripts (phase3_agy_gate.sh,
+│                         # phase4_envelope_follower_gate.sh)
 └── fixtures/
+    ├── envelope-follower/      # Full 80-part Envelope Follower benchmark + golden/reference outputs
     └── envelope-follower-u1/   # 35-part Envelope Follower U1 Front-End Slice benchmark
 ```
 
@@ -89,7 +93,7 @@ netloom/
                   └────────────┬────────────┘  └────────────┬────────────┘
                                │ FSEvents + BLAKE3          │
                                ▼                            ▼
-                    <board>.circuit.yaml · <board>.symbols.kicad_sym · <board>.layout.yaml
+                    <circuit>.circuit.yaml · <circuit>.symbols.kicad_sym · <circuit>.layout.yaml
 ```
 
 ---
@@ -100,14 +104,14 @@ Per [ADR-0001](adr/0001-layout-free-circuit-model.md), [ADR-0002](adr/0002-block
 
 | File | Purpose | Git Policy |
 | --- | --- | --- |
-| `<board>.circuit.yaml` | Canonical layout-free **Circuit**: **Blocks**, **Components** (eagerly owning **Units** and **Pins**), **Nets** / **Power Rails**, **ERC Waivers**, **Review Pins**, and multi-vendor sourcing metadata. | Committed (source of truth) |
-| `<board>.symbols.kicad_sym` | Flattened KiCad 10 **Symbol Definition** lockfile. Guarantees 100% offline opening, rendering, **ERC**, and export without KiCad installed. Updated explicitly via `symbol_refresh`. | Committed (lockfile) |
-| `<board>.layout.yaml` | Optional **Sheet Layout** sidecar keyed by entity IDs (**Unit** 2D coordinates & rotations, optional wire hints, optional **Review Pin** canvas anchors). Deleting or regenerating never changes electrical connectivity, **ERC**, or BOM. | Committed or regenerated |
+| `<circuit>.circuit.yaml` | Canonical layout-free **Circuit**: **Blocks**, **Components** (eagerly owning **Units** and **Pins**), **Nets** / **Power Rails**, **ERC Waivers**, **Review Pins**, and multi-vendor sourcing metadata. | Committed (source of truth) |
+| `<circuit>.symbols.kicad_sym` | Flattened KiCad 10 **Symbol Definition** lockfile. Guarantees 100% offline opening, rendering, **ERC**, and export without KiCad installed. Updated explicitly via `symbol_refresh`. | Committed (lockfile) |
+| `<circuit>.layout.yaml` | Optional **Sheet Layout** sidecar keyed by entity IDs (**Unit** 2D coordinates & rotations, optional wire hints, optional **Review Pin** canvas anchors). Deleting or regenerating never changes electrical connectivity, **ERC**, or BOM. | Committed or regenerated |
 | `datasheets/<id>.pdf` | Local datasheet PDFs downloaded via `parts_datasheet` (from LCSC) or saved from browser research, referenced by `sourcing.datasheet_path`. | Configurable (default `.gitignore`d or project-committed) |
 
 ### 3.1 Multi-Vendor Component Sourcing Schema
 
-Each **Component** in `<board>.circuit.yaml` owns a structured `sourcing` block supporting both JLCPCB/LCSC SMD parts and manually sourced THT parts (e.g., StewMac, Tayda, Thonk, Mouser):
+Each **Component** in `<circuit>.circuit.yaml` owns a structured `sourcing` block supporting both JLCPCB/LCSC SMD parts and manually sourced THT parts (e.g., StewMac, Tayda, Thonk, Mouser):
 
 ```yaml
 components:
@@ -139,7 +143,7 @@ components:
 
 ### 3.2 Derived In-Memory SQLite Read Projection
 
-`netloom-core` keeps strongly typed Rust structs as the sole authoritative write model (for clean `UndoHistory` and deterministic YAML serialization) and maintains a derived `:memory:` Turso/SQLite projection (`blocks`, `components`, `units`, `pins`, `nets`, `erc_waivers`, `review_pins`, `sourcing`) synced on load and mutation to serve read-only `query <SQL>` calls.
+`netloom-core` keeps strongly typed Rust structs as the sole authoritative write model (for clean `UndoHistory` and deterministic YAML serialization) and maintains a derived `:memory:` bundled SQLite (`rusqlite`, [`crates/netloom-core/src/projection.rs`](../crates/netloom-core/src/projection.rs)) projection (`blocks`, `components`, `units`, `pins`, `nets`, `erc_waivers`, `review_pins`, `sourcing`) synced on load and mutation to serve read-only `query <SQL>` calls.
 
 ---
 
@@ -159,7 +163,7 @@ All commands and queries serialize through `netloom-core`'s `Request` / `Respons
 
 | Aspect | Live GUI Mode (`AF_UNIX` NDJSON) | Headless Mode (GUI Closed) |
 | --- | --- | --- |
-| **Transport** | Single-instance macOS `AF_UNIX` socket + sibling `ipc.lock` (`File::try_lock()`), bridged to GPUI GCD main thread via `async_channel` + `oneshot`. | Direct `netloom-core` execution guarded by sibling `<board>.circuit.yaml.lock` (`File::lock()` / `lock_shared()`). |
+| **Transport** | Single-instance macOS `AF_UNIX` socket + sibling `ipc.lock` (`File::try_lock()`), bridged to GPUI GCD main thread via `async_channel` + `oneshot`. | Direct `netloom-core` execution guarded by sibling `<circuit>.circuit.yaml.lock` (`File::lock()` / `lock_shared()`). |
 | **Write & Undo** | Applies in-memory as **one undoable `Cmd+Z` step**, re-routes affected wires, updates minimap, calls `cx.notify()`, and marks document **dirty**. | Applies in-memory and writes atomically (`NamedTempFile::new_in` + `F_FULLFSYNC` + `persist`) immediately. |
 | **Persistence** | Saved on `Cmd+S`, `save` command/tool, or CLI `--save`. | Always saved on mutation. |
 | **Viewport ops** | Live (`viewport_state`, `viewport_focus`, `viewport_highlight`). | Returns non-fatal `{ status: "gui_not_running" }`. |
@@ -167,7 +171,7 @@ All commands and queries serialize through `netloom-core`'s `Request` / `Respons
 
 ### 4.3 BAML-Style CLI (`netloom`)
 
-Supports `--output-preset auto|human|agent` (auto-detecting TTY vs. non-TTY) and `--output-format text|json|jsonl`:
+Supports global flags `--circuit <path>` (default `main.circuit.yaml`), `--output-preset auto|human|agent` (auto-detecting TTY vs. non-TTY), `--output-format text|json|jsonl`, `--headless`, and `--ipc-socket <path>` ([`crates/netloom-cli/src/cli.rs`](../crates/netloom-cli/src/cli.rs)):
 
 - `netloom describe [--search <term>]` — compact progressive-discovery summary of **Blocks**, **Components**, **Nets**, **Sourcing**, and **Review Pins**.
 - `netloom query "<SQL>"` — read-only SQL against the derived `:memory:` SQLite projection.
@@ -175,7 +179,7 @@ Supports `--output-preset auto|human|agent` (auto-detecting TTY vs. non-TTY) and
 - `netloom batch [--file <json> | --stdin] [--expected-revision <n>] [--save]` — atomic multi-operation mutation.
 - `netloom save` — persist dirty GUI document to disk.
 - `netloom export [--net] [--sch] [--bom] [--out-dir <dir>]` — KiCad 10 handoff export.
-- `netloom symbol refresh [--kicad-lib-dir <dir>]` — refresh flattened `<board>.symbols.kicad_sym` lockfile.
+- `netloom symbol refresh [--kicad-lib-dir <dir>]` — refresh flattened `<circuit>.symbols.kicad_sym` lockfile.
 - `netloom review-pin add|reply|resolve ...` — manage **Review Pins**.
 - `netloom parts search <query> [--basic-only] [--limit <n>]` — JLCPCB/LCSC catalog search.
 - `netloom parts datasheet <lcsc-id> [--out-dir datasheets]` — fetch & cache LCSC datasheet PDF.
@@ -238,7 +242,7 @@ Ported and hardened from [Prototype D: RTS Interactive Schematic](https://github
   - **Pin numbers AND Pin names** (fixing op-amp `+` / `-` markers and IC pin function labels).
   - **Power Rail** symbols (`+12V`, `-12V`, `GND`, etc.) and **No-Connect** (`×`) markers.
 - Cached obstacle-avoiding orthogonal A* wire router (strict no-overlap routing with cached path re-tessellation on layout changes).
-- Native trackpad pinch-to-zoom (`on_pinch`), pan, drag-move **Units** (with grouped move support), and `R` rotate — updating `<board>.layout.yaml` without touching `<board>.circuit.yaml`.
+- Native trackpad pinch-to-zoom (`on_pinch`), pan, drag-move **Units** (with grouped move support), and `R` rotate — updating `<circuit>.layout.yaml` without touching `<circuit>.circuit.yaml`.
 
 ### 6.2 RTS Navigation & Bidirectional Highlighting
 - **Corner minimap**: Live scaled schematic overview with draggable viewport rectangle and synchronized **Net** / **Component** illumination.
@@ -249,7 +253,7 @@ Ported and hardened from [Prototype D: RTS Interactive Schematic](https://github
 - **Occluded Floating Part Details HUD**: Displays refdes, value, footprint, **Block**, **Assembly Bucket**, connected **Pins**/**Nets**, and full multi-vendor sourcing (`lcsc`, `vendor`, `vendor_sku`, clickable `product_url`, one-click open local `datasheet_path`, and `notes`).
 - **`Cmd+K` Command Palette (`gpui-kit` `Command`)**: Fuzzy jump to any **Component**, **Unit**, **Block**, or **Net**; toggle **ERC** / **Review Pins** drawers; trigger KiCad 10 export; switch themes.
 - **Slide-over **ERC** & **Review Pins** Drawers**: Non-intrusive overlays (zero permanent `DockArea` splits) to inspect **ERC Diagnostics**, record **ERC Waivers**, create/reply/resolve **Review Pins**, and click any entry to focus its target on the canvas.
-- **Keyboard shortcuts**: `Cmd+Z` / `Cmd+Shift+Z` (undo/redo including live AGY `batch` edits), `Cmd+S` (save), `Cmd+E` (export), `Cmd+K` (palette), `R` (rotate selected unit), `Esc` (clear selection/highlight/drawer).
+- **Keyboard shortcuts** ([`crates/netloom-gui/src/app.rs`](../crates/netloom-gui/src/app.rs)): `Cmd+Z` / `Cmd+Shift+Z` (undo/redo including live AGY `batch` edits), `Cmd+S` (save), `Cmd+E` (export), `Cmd+K` (palette), `Cmd+0` / `F` (fit view), `Cmd+=` / `Cmd+-` (or `=` / `+` / `-`, zoom in/out), `Cmd+Shift+E` (ERC drawer), `Cmd+Shift+R` (Review Pins drawer), `Cmd+Shift+T` (toggle theme), `R` (rotate selected unit), `Esc` (dismiss draft/drawer or clear selection/highlight), `Cmd+Q` (quit).
 
 ---
 
@@ -260,8 +264,8 @@ Grounded in [`docs/research/skidl-workflow-and-kicad-handoff.md`](research/skidl
 1. **KiCad 10 Netlist (`.net`, version E)**:
    - Deterministic S-expression netlist emitted directly from the layout-free **Circuit** (`components`, `libparts`, `libraries`, `nets`) with 100% pin/net fidelity and **Assembly Bucket** fabrication attributes.
 2. **KiCad 10 Schematic (`.kicad_sch`)**:
-   - Embeds flattened `lib_symbols` from `<board>.symbols.kicad_sym` (no external library lookup required).
-   - Places **Units** using `<board>.layout.yaml` coordinates/rotations when present, with a deterministic grid/block auto-layout fallback when absent.
+   - Embeds flattened `lib_symbols` from `<circuit>.symbols.kicad_sym` (no external library lookup required).
+   - Places **Units** using `<circuit>.layout.yaml` coordinates/rotations when present, with a deterministic grid/block auto-layout fallback when absent.
    - Emits isolated `PWR_FLAG` symbols on externally driven **Power Rails**, explicit `no_connect` markers on **No-Connect** pins, and `dnp` / `exclude_from_bom` flags driven by **Assembly Bucket**.
    - **Verification invariant**: `kicad-cli sch erc` exits with **0 errors**, and `kicad-cli sch export netlist` matches the direct `.net` output with **100% netlist and DNP parity**.
 3. **JLCPCB BOM CSV**:
@@ -277,7 +281,7 @@ Build `domesticmouse/netloom` in four vertical-slice phases so the `EnvelopeFoll
 ### Phase 1 — Core Domain, 3-File Persistence, ERC & Headless CLI
 - **Crates**: `netloom-core`, `netloom-cli` (headless mode + parts lookup).
 - **Deliverables**:
-  - Layout-free **Circuit** model, multi-vendor sourcing schema, `<board>.circuit.yaml` + `<board>.symbols.kicad_sym` + `<board>.layout.yaml` persistence with atomic writes and sibling `.lock` locking.
+  - Layout-free **Circuit** model, multi-vendor sourcing schema, `<circuit>.circuit.yaml` + `<circuit>.symbols.kicad_sym` + `<circuit>.layout.yaml` persistence with atomic writes and sibling `.lock` locking.
   - Derived `:memory:` SQLite read projection (`query <SQL>`).
   - Deterministic **ERC** engine (floating pins, undriven **Power Rails**, pin electrical type conflicts, missing SMD LCSC/footprint, unused multi-unit IC **Units**) + **ERC Waivers** + **Review Pins**.
   - BAML-style CLI (`describe`, `query`, `check`, `batch` with `expected_revision`, `symbol refresh`, `review-pin`, `parts search` for JLCPCB/LCSC, `parts datasheet` downloading to `datasheets/`).
@@ -289,7 +293,7 @@ Build `domesticmouse/netloom` in four vertical-slice phases so the `EnvelopeFoll
   - Port and harden `proto/rts-schematic` on `gpui-kit 1.0.0`: full-bleed `.kicad_sym` vector canvas with **Pin** names (including op-amp `+`/`-`), **Power Rail** symbols, **No-Connect** `×` markers, cached A* orthogonal router, corner minimap, net illumination, drag-move, `R` rotate, `Cmd+K` palette, occluded Part Details HUD (showing multi-vendor sourcing + one-click local datasheet open), and **ERC** / **Review Pin** overlay drawers.
   - Single-instance `AF_UNIX` NDJSON IPC server (`async-net` + `ipc.lock` + `async_channel`/`oneshot`, zero `tokio`) with single-step `Cmd+Z` undo for live `batch` edits and dirty-state tracking.
   - FSEvents file watcher (`notify-debouncer-mini`) with `BLAKE3` content-hash self-write suppression.
-- **Verification Gate**: Automated CLI ↔ GUI live round-trip test (equivalent to `scripts/eval_cli_roundtrip.sh`) verifying live mutation, canvas/minimap refresh, single-step `Cmd+Z` undo, and clean interactive layout/inspection on the 35-part U1 benchmark.
+- **Verification Gate**: Automated CLI ↔ GUI live round-trip test ([`crates/netloom-gui/tests/live_ipc_roundtrip.rs`](../crates/netloom-gui/tests/live_ipc_roundtrip.rs)) verifying live mutation, canvas/minimap refresh, single-step `Cmd+Z` undo, and clean interactive layout/inspection on the 35-part U1 benchmark.
 
 ### Phase 3 — Bidirectional `netloom mcp` & Antigravity Plugin
 - **Crates / Assets**: `netloom mcp` subcommand in `netloom-cli` (`rmcp` + `tokio`), `plugins/netloom/` (`.mcp.json` + `skills/netloom/SKILL.md`).
@@ -303,7 +307,7 @@ Build `domesticmouse/netloom` in four vertical-slice phases so the `EnvelopeFoll
 - **Crates**: Exporters in `netloom-core`, wired into CLI, MCP, and GUI (`Cmd+E` / `Cmd+K`).
 - **Deliverables**:
   - Deterministic KiCad 10 `.net` (version E) exporter.
-  - Flattened `.kicad_sch` exporter honoring `<board>.layout.yaml` with auto-layout fallback and isolated `PWR_FLAG` generation.
+  - Flattened `.kicad_sch` exporter honoring `<circuit>.layout.yaml` with auto-layout fallback and isolated `PWR_FLAG` generation.
   - 4-column JLCPCB BOM CSV exporter filtered by **Assembly Bucket**.
 - **Verification Gate**: Complete end-to-end run of the [`domesticmouse/EnvelopeFollower`](https://github.com/domesticmouse/EnvelopeFollower) tutorial replacing SKiDL with **Netloom + AGY**, verified by `kicad-cli sch erc` (0 errors) and 100% netlist/DNP/BOM parity.
 

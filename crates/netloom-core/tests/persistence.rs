@@ -6,38 +6,38 @@ use netloom_core::model::{
     AssemblyBucket, Block, Circuit, Component, Net, Pin, PinElectricalType, SheetLayout, Sourcing,
     Unit, UnitPlacement,
 };
-use netloom_core::persistence::{BoardPaths, BoardStore, EMPTY_SYMBOL_LIB};
+use netloom_core::persistence::{CircuitPaths, CircuitStore, EMPTY_SYMBOL_LIB};
 use tempfile::TempDir;
 
 #[test]
-fn board_paths_resolves_all_three_sibling_files_and_lockfile() {
-    let from_yaml = BoardPaths::from_path("/tmp/boards/env_follower.circuit.yaml");
-    let from_stem = BoardPaths::from_path("/tmp/boards/env_follower");
+fn circuit_paths_resolves_all_three_sibling_files_and_lockfile() {
+    let from_yaml = CircuitPaths::from_path("/tmp/circuits/env_follower.circuit.yaml");
+    let from_stem = CircuitPaths::from_path("/tmp/circuits/env_follower");
 
     assert_eq!(from_yaml, from_stem);
     assert_eq!(
         from_yaml.circuit_yaml.to_string_lossy(),
-        "/tmp/boards/env_follower.circuit.yaml"
+        "/tmp/circuits/env_follower.circuit.yaml"
     );
     assert_eq!(
         from_yaml.symbols_kicad_sym.to_string_lossy(),
-        "/tmp/boards/env_follower.symbols.kicad_sym"
+        "/tmp/circuits/env_follower.symbols.kicad_sym"
     );
     assert_eq!(
         from_yaml.layout_yaml.to_string_lossy(),
-        "/tmp/boards/env_follower.layout.yaml"
+        "/tmp/circuits/env_follower.layout.yaml"
     );
     assert_eq!(
         from_yaml.lock_file.to_string_lossy(),
-        "/tmp/boards/env_follower.circuit.yaml.lock"
+        "/tmp/circuits/env_follower.circuit.yaml.lock"
     );
-    assert_eq!(from_yaml.board_name(), "env_follower");
+    assert_eq!(from_yaml.circuit_name(), "env_follower");
 }
 
 #[test]
 fn save_and_load_circuit_round_trips_atomically_with_sibling_lock() {
     let dir = TempDir::new().expect("create temp dir");
-    let store = BoardStore::new(dir.path().join("demo.circuit.yaml"));
+    let store = CircuitStore::new(dir.path().join("demo.circuit.yaml"));
 
     let mut circuit = Circuit::new("demo");
     circuit.revision = 3;
@@ -78,7 +78,7 @@ fn save_and_load_circuit_round_trips_atomically_with_sibling_lock() {
 #[test]
 fn editing_or_deleting_layout_never_alters_circuit_file() {
     let dir = TempDir::new().expect("create temp dir");
-    let store = BoardStore::new(dir.path().join("env_follower"));
+    let store = CircuitStore::new(dir.path().join("env_follower"));
 
     let circuit = Circuit::new("env_follower");
     store.save_circuit(&circuit).expect("save circuit");

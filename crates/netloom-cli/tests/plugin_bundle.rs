@@ -28,9 +28,9 @@ use std::thread;
 use std::time::Duration;
 
 use netloom_core::engine::execute_with_projection;
-use netloom_core::ipc::{IPC_SOCKET_ENV, canonicalize_board_circuit_path};
+use netloom_core::ipc::{IPC_SOCKET_ENV, canonicalize_circuit_path};
 use netloom_core::model::Circuit;
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::projection::CircuitProjection;
 use netloom_core::protocol::{
     ActiveBlockInfo, ExecutionMode, Request, ResolvedViewportTarget, Response, ResponseData,
@@ -381,7 +381,7 @@ impl McpStdioClient {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_netloom"));
         cmd.env(IPC_SOCKET_ENV, sock_path)
             .env("RUST_LOG", "warn")
-            .args(["--board", board_path.to_str().unwrap()])
+            .args(["--circuit", board_path.to_str().unwrap()])
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -583,11 +583,11 @@ struct LiveGuiHarness {
 
 impl LiveGuiHarness {
     fn start(board_path: &Path) -> Self {
-        let store = BoardStore::new(board_path);
+        let store = CircuitStore::new(board_path);
         let circuit = store.load_circuit().expect("load circuit");
         let symbols = store.load_symbol_library().expect("load symbols");
         let projection = CircuitProjection::from_circuit(&circuit).expect("build projection");
-        let expected_board = canonicalize_board_circuit_path(board_path);
+        let expected_board = canonicalize_circuit_path(board_path);
 
         let sock_dir = tempfile::Builder::new()
             .prefix("nl_p3_")
@@ -627,8 +627,8 @@ impl LiveGuiHarness {
                         let wire: WireRequest =
                             serde_json::from_str(line.trim()).expect("parse WireRequest");
                         let env = wire.into_envelope();
-                        if let Some(target) = &env.board {
-                            assert_eq!(canonicalize_board_circuit_path(target), expected_board);
+                        if let Some(target) = &env.circuit {
+                            assert_eq!(canonicalize_circuit_path(target), expected_board);
                         }
 
                         let mut guard = state_bg.lock().expect("lock state");
@@ -693,7 +693,7 @@ impl Drop for LiveGuiHarness {
 }
 
 #[allow(clippy::too_many_lines)]
-fn handle_request(state: &mut LiveGuiState, request: Request, store: &BoardStore) -> Response {
+fn handle_request(state: &mut LiveGuiState, request: Request, store: &CircuitStore) -> Response {
     match request {
         Request::Save => {
             store.save_circuit(&state.circuit).expect("save circuit");

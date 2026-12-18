@@ -1,4 +1,4 @@
-//! Pure-Rust local `AF_UNIX` IPC path resolution and board-path canonicalization helpers.
+//! Pure-Rust local `AF_UNIX` IPC path resolution and Circuit-path canonicalization helpers.
 //!
 //! Enforces the macOS `sun_path[104]` byte limit without `unsafe` code or network I/O.
 
@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::CoreError;
-use crate::persistence::BoardPaths;
+use crate::persistence::CircuitPaths;
 
 /// Maximum byte length of `sockaddr_un.sun_path` on Darwin/macOS (103 usable bytes + NUL).
 pub const MAX_UNIX_SOCKET_PATH_BYTES: usize = 104;
@@ -106,14 +106,14 @@ pub fn validate_socket_path_len(sock_path: &Path) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Resolves `path` (a board stem or any sibling file) to a canonicalized `<board>.circuit.yaml`
-/// path suitable for matching CLI targets against the board currently open in `netloom-gui`.
+/// Resolves `path` (a Circuit stem or any sibling file) to a canonicalized `<circuit>.circuit.yaml`
+/// path suitable for matching CLI targets against the Circuit currently open in `netloom-gui`.
 ///
 /// Handles macOS symlinks (e.g., `/tmp` -> `/private/tmp`, `/var` -> `/private/var`) even when
-/// `<board>.circuit.yaml` has not yet been created on disk by canonicalizing the nearest existing
+/// `<circuit>.circuit.yaml` has not yet been created on disk by canonicalizing the nearest existing
 /// ancestor directory.
-pub fn canonicalize_board_circuit_path(path: &Path) -> PathBuf {
-    let circuit_path = BoardPaths::from_path(path).circuit_yaml;
+pub fn canonicalize_circuit_path(path: &Path) -> PathBuf {
+    let circuit_path = CircuitPaths::from_path(path).circuit_yaml;
     let abs = if circuit_path.is_absolute() {
         circuit_path
     } else if let Ok(cwd) = env::current_dir() {
@@ -273,19 +273,19 @@ mod tests {
     }
 
     #[test]
-    fn canonicalize_board_circuit_path_normalizes_existing_and_pending_files() {
+    fn canonicalize_circuit_path_normalizes_existing_and_pending_files() {
         let dir = TempDir::new().expect("temp dir");
-        let pending_stem = dir.path().join("my_board");
-        let canon_pending = canonicalize_board_circuit_path(&pending_stem);
+        let pending_stem = dir.path().join("my_circuit");
+        let canon_pending = canonicalize_circuit_path(&pending_stem);
         assert!(canon_pending.is_absolute());
         assert_eq!(
             canon_pending.file_name().and_then(|n| n.to_str()),
-            Some("my_board.circuit.yaml")
+            Some("my_circuit.circuit.yaml")
         );
 
-        fs::write(&canon_pending, "name: my_board\n").expect("write circuit file");
+        fs::write(&canon_pending, "name: my_circuit\n").expect("write circuit file");
         let canon_existing =
-            canonicalize_board_circuit_path(&dir.path().join("my_board.layout.yaml"));
+            canonicalize_circuit_path(&dir.path().join("my_circuit.layout.yaml"));
         assert_eq!(canon_existing, canon_pending);
     }
 }

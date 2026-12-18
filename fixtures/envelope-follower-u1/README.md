@@ -6,6 +6,8 @@ Canonical 35-Component benchmark fixture for Netloom Phase 1–4 verification ga
 
 - `envelope_follower_u1.circuit.yaml` — Canonical layout-free **Circuit** (ADR-0001 / ADR-0002 / ADR-0003).
 - `envelope_follower_u1.symbols.kicad_sym` — Flattened KiCad 10 **Symbol Definition** lockfile (10 symbols, zero `(extends ...)`), enabling 100% offline opening, **ERC**, and export without KiCad installed.
+- `golden/envelope_follower_u1.net` — Netloom deterministic KiCad 10 version E `.net` output.
+- `golden/envelope_follower_u1_jlcpcb_bom.csv` — Netloom 4-column JLCPCB PCBA BOM CSV output.
 
 ## Manifest Summary
 

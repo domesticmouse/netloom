@@ -9,9 +9,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[derive(Debug, Parser)]
 #[command(name = "netloom", version, about)]
 pub struct Cli {
-    /// Path to `<board>.circuit.yaml` or `<board>` stem.
-    #[arg(long, global = true, default_value = "board.circuit.yaml")]
-    pub board: PathBuf,
+    /// Path to `<circuit>.circuit.yaml` or `<circuit>` stem.
+    #[arg(long, global = true, default_value = "main.circuit.yaml")]
+    pub circuit: PathBuf,
 
     /// Output preset controlling verbosity and formatting (`auto` detects TTY).
     #[arg(long, global = true, value_enum, default_value_t = OutputPreset::Auto)]
@@ -103,7 +103,7 @@ pub enum Command {
     ReviewPin(ReviewPinArgs),
     /// Persist any unsaved in-memory GUI edits to disk (no-op in headless mode).
     Save,
-    /// Manage the flattened `<board>.symbols.kicad_sym` Symbol Definition lockfile.
+    /// Manage the flattened `<circuit>.symbols.kicad_sym` Symbol Definition lockfile.
     Symbol(SymbolArgs),
     /// Inspect or steer the live `netloom-gui` schematic viewport (state, focus, highlight, clear).
     Viewport(ViewportArgs),
@@ -152,7 +152,7 @@ pub struct ExportArgs {
     #[arg(long)]
     pub bom: bool,
 
-    /// Output directory for generated handoff artifacts (defaults to the board's directory).
+    /// Output directory for generated handoff artifacts (defaults to the Circuit's directory).
     #[arg(long = "out-dir")]
     pub out_dir: Option<PathBuf>,
 }
@@ -175,7 +175,7 @@ pub struct SymbolArgs {
 /// Subcommands under `netloom symbol`.
 #[derive(Debug, Subcommand)]
 pub enum SymbolSubcommand {
-    /// Refresh the flattened `<board>.symbols.kicad_sym` lockfile atomically.
+    /// Refresh the flattened `<circuit>.symbols.kicad_sym` lockfile atomically.
     Refresh(SymbolRefreshArgs),
 }
 

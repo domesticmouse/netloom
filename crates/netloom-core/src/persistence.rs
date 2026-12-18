@@ -1,5 +1,5 @@
-//! Three-file board persistence (`<board>.circuit.yaml`, `<board>.symbols.kicad_sym`,
-//! optional `<board>.layout.yaml`) with sibling `.lock` advisory locking and atomic durable writes.
+//! Three-file Circuit persistence (`<circuit>.circuit.yaml`, `<circuit>.symbols.kicad_sym`,
+//! optional `<circuit>.layout.yaml`) with sibling `.lock` advisory locking and atomic durable writes.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -11,30 +11,30 @@ use crate::error::CoreError;
 use crate::model::{Circuit, SheetLayout};
 use crate::symbol::SymbolLibrary;
 
-/// Minimal valid KiCad 10 symbol library lockfile header for newly initialized boards.
+/// Minimal valid KiCad 10 symbol library lockfile header for newly initialized Circuits.
 pub const EMPTY_SYMBOL_LIB: &str = "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"netloom\")\n\t(generator_version \"0.1\")\n)\n";
 
-/// Canonical sibling file paths for a single board workspace.
+/// Canonical sibling file paths for a single Circuit workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoardPaths {
-    /// Canonical layout-free Circuit file (`<board>.circuit.yaml`).
+pub struct CircuitPaths {
+    /// Canonical layout-free Circuit file (`<circuit>.circuit.yaml`).
     pub circuit_yaml: PathBuf,
-    /// Flattened KiCad 10 Symbol Definition lockfile (`<board>.symbols.kicad_sym`).
+    /// Flattened KiCad 10 Symbol Definition lockfile (`<circuit>.symbols.kicad_sym`).
     pub symbols_kicad_sym: PathBuf,
-    /// Optional 2D Sheet Layout sidecar (`<board>.layout.yaml`).
+    /// Optional 2D Sheet Layout sidecar (`<circuit>.layout.yaml`).
     pub layout_yaml: PathBuf,
-    /// Persistent sibling advisory lockfile (`<board>.circuit.yaml.lock`).
+    /// Persistent sibling advisory lockfile (`<circuit>.circuit.yaml.lock`).
     ///
     /// Never unlinked or renamed, avoiding POSIX `flock(2)` + `rename(2)` inode-replacement races.
     pub lock_file: PathBuf,
 }
 
-impl BoardPaths {
-    /// Resolves all sibling board paths from either a board stem (`/path/to/board`)
-    /// or any of its sibling file paths (`/path/to/board.circuit.yaml`, `.layout.yaml`, `.symbols.kicad_sym`).
+impl CircuitPaths {
+    /// Resolves all sibling Circuit paths from either a stem (`/path/to/main`)
+    /// or any of its sibling file paths (`/path/to/main.circuit.yaml`, `.layout.yaml`, `.symbols.kicad_sym`).
     pub fn from_path(path: impl AsRef<Path>) -> Self {
         let raw = path.as_ref();
-        let stem = strip_board_suffix(raw);
+        let stem = strip_circuit_suffix(raw);
         let stem_str = stem.as_os_str();
 
         let with_suffix = |suffix: &str| {
@@ -51,9 +51,9 @@ impl BoardPaths {
         }
     }
 
-    /// Returns the board's short filename stem (e.g., `"env_follower"`).
-    pub fn board_name(&self) -> String {
-        let stem = strip_board_suffix(&self.circuit_yaml);
+    /// Returns the Circuit's short filename stem (e.g., `"env_follower"`).
+    pub fn circuit_name(&self) -> String {
+        let stem = strip_circuit_suffix(&self.circuit_yaml);
         stem.file_name().map_or_else(
             || "circuit".to_owned(),
             |s| s.to_string_lossy().into_owned(),
@@ -61,7 +61,7 @@ impl BoardPaths {
     }
 }
 
-fn strip_board_suffix(path: &Path) -> PathBuf {
+fn strip_circuit_suffix(path: &Path) -> PathBuf {
     const SUFFIXES: &[&str] = &[
         ".circuit.yaml.lock",
         ".circuit.yaml",
@@ -85,22 +85,22 @@ fn strip_board_suffix(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Locked, crash-safe persistence handle for a three-file board workspace.
+/// Locked, crash-safe persistence handle for a three-file Circuit workspace.
 #[derive(Debug, Clone)]
-pub struct BoardStore {
-    paths: BoardPaths,
+pub struct CircuitStore {
+    paths: CircuitPaths,
 }
 
-impl BoardStore {
-    /// Creates a `BoardStore` from a board stem or any sibling file path.
+impl CircuitStore {
+    /// Creates a `CircuitStore` from a Circuit stem or any sibling file path.
     pub fn new(path: impl AsRef<Path>) -> Self {
         Self {
-            paths: BoardPaths::from_path(path),
+            paths: CircuitPaths::from_path(path),
         }
     }
 
-    /// Returns the resolved sibling paths for this board.
-    pub const fn paths(&self) -> &BoardPaths {
+    /// Returns the resolved sibling paths for this Circuit.
+    pub const fn paths(&self) -> &CircuitPaths {
         &self.paths
     }
 
@@ -164,10 +164,10 @@ impl BoardStore {
     }
 
     /// Runs a read-modify-write closure with both `Circuit` and `SymbolLibrary` while holding
-    /// a single exclusive lock on `<board>.circuit.yaml.lock`.
+    /// a single exclusive lock on `<circuit>.circuit.yaml.lock`.
     ///
     /// Returns `(value, save_circuit, save_symbols)`.
-    pub fn transact_board<F, T>(&self, f: F) -> Result<T, CoreError>
+    pub fn transact_with_symbols<F, T>(&self, f: F) -> Result<T, CoreError>
     where
         F: FnOnce(&mut Circuit, &mut SymbolLibrary) -> Result<(T, bool, bool), CoreError>,
     {
@@ -175,7 +175,7 @@ impl BoardStore {
         let mut circuit = match self.load_circuit_unlocked() {
             Ok(c) => c,
             Err(CoreError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
-                Circuit::new(self.paths.board_name())
+                Circuit::new(self.paths.circuit_name())
             }
             Err(err) => return Err(err),
         };
@@ -195,11 +195,11 @@ impl BoardStore {
         Ok(result)
     }
 
-    /// Runs a read-modify-write closure while holding a single exclusive lock on `<board>.circuit.yaml.lock`.
+    /// Runs a read-modify-write closure while holding a single exclusive lock on `<circuit>.circuit.yaml.lock`.
     ///
-    /// If `<board>.circuit.yaml` does not yet exist, initializes an empty `Circuit` named after the board.
+    /// If `<circuit>.circuit.yaml` does not yet exist, initializes an empty `Circuit` named after the stem.
     /// If the closure returns `Ok((value, true))`, the mutated `Circuit` is persisted atomically
-    /// (and `<board>.symbols.kicad_sym` is initialized if missing).
+    /// (and `<circuit>.symbols.kicad_sym` is initialized if missing).
     pub fn transact_circuit<F, T>(&self, f: F) -> Result<T, CoreError>
     where
         F: FnOnce(&mut Circuit) -> Result<(T, bool), CoreError>,
@@ -208,7 +208,7 @@ impl BoardStore {
         let mut circuit = match self.load_circuit_unlocked() {
             Ok(c) => c,
             Err(CoreError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
-                Circuit::new(self.paths.board_name())
+                Circuit::new(self.paths.circuit_name())
             }
             Err(err) => return Err(err),
         };
@@ -321,7 +321,7 @@ mod tests {
     #[test]
     fn load_layout_and_symbols_distinguish_not_found_from_other_io_errors() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BoardStore::new(dir.path().join("board"));
+        let store = CircuitStore::new(dir.path().join("main"));
 
         // Missing files return Ok(None) / empty library
         assert!(store.load_layout().unwrap().is_none());
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn save_and_load_symbol_library_roundtrips_and_creates_nested_dirs() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BoardStore::new(dir.path().join("nested/sub/board"));
+        let store = CircuitStore::new(dir.path().join("nested/sub/main"));
         let lib = sample_library();
 
         store.save_symbol_library(&lib).unwrap();
@@ -348,25 +348,25 @@ mod tests {
     }
 
     #[test]
-    fn transact_board_initializes_preserves_symbols_and_propagates_io_errors() {
+    fn transact_with_symbols_initializes_preserves_symbols_and_propagates_io_errors() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BoardStore::new(dir.path().join("nested_tx/board"));
+        let store = CircuitStore::new(dir.path().join("nested_tx/main"));
 
         // 1. Missing circuit initializes empty circuit + EMPTY_SYMBOL_LIB when saving circuit only
         let name = store
-            .transact_board(|circuit, _syms| Ok((circuit.name.clone(), true, false)))
+            .transact_with_symbols(|circuit, _syms| Ok((circuit.name.clone(), true, false)))
             .unwrap();
-        assert_eq!(name, "board");
+        assert_eq!(name, "main");
         assert_eq!(
             store.load_symbols().unwrap().as_deref(),
             Some(EMPTY_SYMBOL_LIB)
         );
 
-        // 2. Save a real symbol library, then transact_board(save_circuit=true, save_symbols=false)
+        // 2. Save a real symbol library, then transact_with_symbols(save_circuit=true, save_symbols=false)
         //    must NOT clobber the existing symbol library with EMPTY_SYMBOL_LIB.
         store.save_symbol_library(&sample_library()).unwrap();
         store
-            .transact_board(|circuit, _syms| {
+            .transact_with_symbols(|circuit, _syms| {
                 circuit.revision += 1;
                 Ok(((), true, false))
             })
@@ -380,10 +380,10 @@ mod tests {
         );
 
         // 3. Non-NotFound IO error on circuit_yaml must propagate
-        let bad_store = BoardStore::new(dir.path().join("bad_board"));
+        let bad_store = CircuitStore::new(dir.path().join("bad_circuit"));
         fs::create_dir(&bad_store.paths().circuit_yaml).unwrap();
         assert!(matches!(
-            bad_store.transact_board(|_, _| Ok(((), false, false))),
+            bad_store.transact_with_symbols(|_, _| Ok(((), false, false))),
             Err(CoreError::Io(_))
         ));
     }
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn transact_circuit_initializes_preserves_existing_symbols_and_propagates_io_errors() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BoardStore::new(dir.path().join("tx_circuit/board"));
+        let store = CircuitStore::new(dir.path().join("tx_circuit/main"));
 
         // Missing circuit initializes circuit + EMPTY_SYMBOL_LIB
         store
@@ -422,7 +422,7 @@ mod tests {
         );
 
         // Non-NotFound IO error on circuit_yaml must propagate
-        let bad_store = BoardStore::new(dir.path().join("bad_tx_circuit"));
+        let bad_store = CircuitStore::new(dir.path().join("bad_tx_circuit"));
         fs::create_dir(&bad_store.paths().circuit_yaml).unwrap();
         assert!(matches!(
             bad_store.transact_circuit(|_| Ok(((), false))),

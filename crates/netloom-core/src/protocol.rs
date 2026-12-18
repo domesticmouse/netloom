@@ -405,10 +405,10 @@ pub enum Request {
 /// Wire envelope sent over the `AF_UNIX` NDJSON IPC socket for single-instance routing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct IpcEnvelope {
-    /// Optional target board path (stem or `.circuit.yaml`) used to verify the running GUI
-    /// owns the requested board.
+    /// Optional target Circuit path (stem or `.circuit.yaml`) used to verify the running GUI
+    /// owns the requested Circuit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub board: Option<PathBuf>,
+    pub circuit: Option<PathBuf>,
     /// Typed core `Request` to execute.
     pub request: Request,
 }
@@ -418,7 +418,7 @@ pub struct IpcEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum WireRequest {
-    /// Routed envelope specifying an optional target board path.
+    /// Routed envelope specifying an optional target Circuit path.
     Envelope(IpcEnvelope),
     /// Bare `Request` routed directly to the active GUI document.
     Bare(Request),
@@ -430,7 +430,7 @@ impl WireRequest {
         match self {
             Self::Envelope(env) => env,
             Self::Bare(request) => IpcEnvelope {
-                board: None,
+                circuit: None,
                 request,
             },
         }

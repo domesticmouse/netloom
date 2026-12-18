@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use futures_channel::oneshot;
-use netloom_core::ipc::canonicalize_board_circuit_path;
+use netloom_core::ipc::canonicalize_circuit_path;
 use netloom_core::protocol::{
     ExecutionMode, IpcEnvelope, Request, Response, ResponseData, ViewportStatus,
 };
@@ -54,7 +54,7 @@ fn send_ipc(sock_path: &Path, board_path: &Path, request: Request) -> Response {
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("read timeout");
     let envelope = IpcEnvelope {
-        board: Some(canonicalize_board_circuit_path(board_path)),
+        circuit: Some(canonicalize_circuit_path(board_path)),
         request,
     };
     {

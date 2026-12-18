@@ -14,7 +14,7 @@ use netloom_core::export::{
 use netloom_core::model::{
     AssemblyBucket, PinState, Point2D, ReviewPin, ReviewTarget, SheetLayout, UnitPlacement,
 };
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::protocol::{ExecutionMode, ExportArtifactKind, Request, ResponseData};
 use netloom_core::symbol::sexpr::SExpr;
 
@@ -26,12 +26,12 @@ fn u1_fixture_dir() -> PathBuf {
 }
 
 fn load_u1_board() -> (
-    BoardStore,
+    CircuitStore,
     netloom_core::model::Circuit,
     netloom_core::symbol::SymbolLibrary,
 ) {
     let dir = u1_fixture_dir();
-    let store = BoardStore::new(dir.join("envelope_follower_u1.circuit.yaml"));
+    let store = CircuitStore::new(dir.join("envelope_follower_u1.circuit.yaml"));
     let circuit = store.load_circuit().expect("load U1 circuit");
     let symbols = store.load_symbol_library().expect("load U1 symbols");
     (store, circuit, symbols)
@@ -248,7 +248,7 @@ fn review_pins_and_layout_mutations_produce_byte_identical_exports() {
     )
     .expect("copy symbols");
 
-    let store = BoardStore::new(&board_path);
+    let store = CircuitStore::new(&board_path);
 
     // 1. Baseline export with NO layout.yaml on disk.
     let out_baseline = work.path().join("out_baseline");
@@ -258,7 +258,7 @@ fn review_pins_and_layout_mutations_produce_byte_identical_exports() {
         &circuit_base,
         &symbols_base,
         None,
-        &store.paths().board_name(),
+        &store.paths().circuit_name(),
         &out_baseline,
         ExportOptions::default(),
     )
@@ -297,7 +297,7 @@ fn review_pins_and_layout_mutations_produce_byte_identical_exports() {
         &circuit_after_layout,
         &symbols_base,
         Some(&layout),
-        &store.paths().board_name(),
+        &store.paths().circuit_name(),
         &out_with_layout,
         ExportOptions::default(),
     )
@@ -326,7 +326,7 @@ fn review_pins_and_layout_mutations_produce_byte_identical_exports() {
         &circuit_after_delete,
         &symbols_base,
         None,
-        &store.paths().board_name(),
+        &store.paths().circuit_name(),
         &out_deleted_layout,
         ExportOptions::default(),
     )
@@ -371,7 +371,7 @@ fn review_pins_and_layout_mutations_produce_byte_identical_exports() {
         &circuit_with_pins,
         &symbols_base,
         None,
-        &store.paths().board_name(),
+        &store.paths().circuit_name(),
         &out_with_pins,
         ExportOptions::default(),
     )

@@ -8,7 +8,7 @@ Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[
 
 - **Process Entrypoint & CLI (`main.rs`, `cli.rs`)**:
   - `[main.rs:main]`: Process entrypoint returning `std::process::ExitCode` (`ExitCode::SUCCESS` or `ExitCode::FAILURE`).
-  - `[cli.rs:Cli]`: Top-level `clap::Parser` (`name = "netloom"`) with global flags `--board <PATH>` (`Cli::board`, default `board.circuit.yaml`), `--output-preset <auto|human|agent>` (`Cli::output_preset`, default `OutputPreset::Auto`), `--output-format <text|json|jsonl>` (`Cli::output_format`, default `OutputFormat::Text`), `--headless` (`Cli::headless`), and `--ipc-socket <PATH>` (`Cli::ipc_socket`, overrides `NETLOOM_IPC_SOCKET`).
+  - `[cli.rs:Cli]`: Top-level `clap::Parser` (`name = "netloom"`) with global flags `--circuit <PATH>` (`Cli::circuit`, default `main.circuit.yaml`), `--output-preset <auto|human|agent>` (`Cli::output_preset`, default `OutputPreset::Auto`), `--output-format <text|json|jsonl>` (`Cli::output_format`, default `OutputFormat::Text`), `--headless` (`Cli::headless`), and `--ipc-socket <PATH>` (`Cli::ipc_socket`, overrides `NETLOOM_IPC_SOCKET`).
   - `[cli.rs:OutputPreset]`, `[cli.rs:OutputPreset::resolve]`, `[cli.rs:ResolvedPreset]`: Resolves `Auto | Human | Agent` to `Human | Agent`.
   - `[cli.rs:OutputFormat]`: Output serialization format (`Text`, `Json`, `Jsonl`).
   - `[cli.rs:Command]` subcommands and argument structs:
@@ -26,7 +26,7 @@ Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[
 - **Dual-Mode & Headless Dispatcher (`dispatch.rs`)**:
   - `[dispatch.rs:DispatchOptions]`: `{ force_headless: bool, ipc_socket: Option<PathBuf> }`.
   - `[dispatch.rs:dispatch_dual_mode]`: Routes `Request` over `AF_UNIX` IPC on Unix with headless fallback.
-  - `[dispatch.rs:dispatch_headless]`: Executes `Request` directly against `netloom_core::BoardStore` on disk.
+  - `[dispatch.rs:dispatch_headless]`: Executes `Request` directly against `netloom_core::CircuitStore` on disk.
 - **MCP Server (`mcp.rs`)**:
   - `[mcp.rs:NetloomMcpServer]`, `[mcp.rs:NetloomMcpServer::new]`, `[mcp.rs:NetloomMcpServer::get_info]`: `rmcp::ServerHandler` advertising tools capability and `Implementation::new("netloom", env!("CARGO_PKG_VERSION"))`.
   - `[mcp.rs:run_mcp_server]`: Runs `NetloomMcpServer` over `rmcp::transport::stdio()` on a multi-threaded Tokio runtime.
@@ -34,15 +34,15 @@ Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[
   - Registered MCP tools (13 total, all declaring `output_schema = schema_for_output::<Response>()`):
     - `describe` (`[mcp.rs:NetloomMcpServer::describe]`, `[mcp.rs:DescribeParams]`)
     - `query` (`[mcp.rs:NetloomMcpServer::query]`, `[mcp.rs:QueryParams]`)
-    - `check` (`[mcp.rs:NetloomMcpServer::check]`, `[mcp.rs:BoardOnlyParams]`)
+    - `check` (`[mcp.rs:NetloomMcpServer::check]`, `[mcp.rs:CircuitOnlyParams]`)
     - `batch` (`[mcp.rs:NetloomMcpServer::batch]`, `[mcp.rs:BatchParams]`)
-    - `save` (`[mcp.rs:NetloomMcpServer::save]`, `[mcp.rs:BoardOnlyParams]`)
+    - `save` (`[mcp.rs:NetloomMcpServer::save]`, `[mcp.rs:CircuitOnlyParams]`)
     - `export` (`[mcp.rs:NetloomMcpServer::export]`, `[mcp.rs:ExportParams]`)
     - `review_pin` (`[mcp.rs:NetloomMcpServer::review_pin]`, `[mcp.rs:ReviewPinParams]`)
     - `symbol_refresh` (`[mcp.rs:NetloomMcpServer::symbol_refresh]`, `[mcp.rs:SymbolRefreshParams]`)
     - `parts_search` (`[mcp.rs:NetloomMcpServer::parts_search]`, `[mcp.rs:PartsSearchParams]`)
     - `parts_datasheet` (`[mcp.rs:NetloomMcpServer::parts_datasheet]`, `[mcp.rs:PartsDatasheetParams]`)
-    - `viewport_state` (`[mcp.rs:NetloomMcpServer::viewport_state]`, `[mcp.rs:BoardOnlyParams]`)
+    - `viewport_state` (`[mcp.rs:NetloomMcpServer::viewport_state]`, `[mcp.rs:CircuitOnlyParams]`)
     - `viewport_focus` (`[mcp.rs:NetloomMcpServer::viewport_focus]`, `[mcp.rs:ViewportFocusParams]`)
     - `viewport_highlight` (`[mcp.rs:NetloomMcpServer::viewport_highlight]`, `[mcp.rs:ViewportHighlightParams]`)
 - **Parts Catalog & Datasheet Client (`parts.rs`)**:
@@ -68,12 +68,12 @@ Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[
   - `[cli.rs:OutputPreset::resolve]`: `OutputPreset::Auto` resolves to `ResolvedPreset::Human` iff `std::io::stdout().is_terminal()`, else `ResolvedPreset::Agent`.
 - **IPC & Headless Dispatch (`dispatch.rs`)**:
   - `[dispatch.rs:dispatch_dual_mode]`: On Unix when `!options.force_headless`, uses `options.ipc_socket` or `netloom_core::ipc::resolve_ipc_socket_path()`; on non-Unix or when `force_headless` is `true`, bypasses IPC.
-  - `[dispatch.rs:try_dispatch_ipc]`: Enforces a 15-second read/write timeout (`Duration::from_secs(15)`) on `UnixStream`, sends a newline-delimited JSON `IpcEnvelope { board: Some(canonicalize_board_circuit_path(board_path)), request }`, and falls back to headless (`IpcAttempt::FallbackHeadless`) only on `NotFound`, `ConnectionRefused`, or `!response.ok` with `ErrorCode::BoardMismatch`; all other IPC errors return `Response::failure_payload` with `ExecutionMode::Ipc` and `ErrorCode::Ipc` without falling back.
+  - `[dispatch.rs:try_dispatch_ipc]`: Enforces a 15-second read/write timeout (`Duration::from_secs(15)`) on `UnixStream`, sends a newline-delimited JSON `IpcEnvelope { board: Some(canonicalize_circuit_path(board_path)), request }`, and falls back to headless (`IpcAttempt::FallbackHeadless`) only on `NotFound`, `ConnectionRefused`, or `!response.ok` with `ErrorCode::CircuitMismatch`; all other IPC errors return `Response::failure_payload` with `ExecutionMode::Ipc` and `ErrorCode::Ipc` without falling back.
   - `[dispatch.rs:dispatch_headless]`: Persists only the circuit on `Batch`/`ReviewPin` (`save_circuit = resp.ok`, `save_symbols = false`), only symbols on `SymbolRefresh` (`save_circuit = false`, `save_symbols = resp.ok`), loads read-only on `Describe`/`Query`/`Check`, treats `Save` as a no-op (`saved: false, already_saved: true, saved_files: []`), and returns `gui_not_running()` payloads for `ViewportState`/`ViewportFocus`/`ViewportHighlight`.
   - `[dispatch.rs:resolve_export_out_dir]`: Blank or `None` `out_dir` defaults to the non-empty parent directory of `store.paths().circuit_yaml`, or `.`.
 - **MCP Server (`mcp.rs`)**:
   - `[mcp.rs:run_mcp_server]`: Strict stdout purity—`tracing_subscriber` writes exclusively to `std::io::stderr` with `with_ansi(false)` and default `warn` filter (overridable via `EnvFilter::try_from_default_env()`), reserving `stdout` for `rmcp::transport::stdio()`.
-  - `[mcp.rs:NetloomMcpServer::resolve_board]`: Trimmed non-empty per-tool `board` overrides `default_board`; `None` or whitespace-only falls back to `default_board`.
+  - `[mcp.rs:NetloomMcpServer::resolve_circuit]`: Trimmed non-empty per-tool `circuit` overrides `default_circuit`; `None` or whitespace-only falls back to `default_circuit`.
   - `[mcp.rs:NetloomMcpServer::dispatch]` / `[mcp.rs:NetloomMcpServer::batch]` / `[mcp.rs:NetloomMcpServer::parts_search]` / `[mcp.rs:NetloomMcpServer::parts_datasheet]`: Blocking `dispatch_dual_mode` calls (via `dispatch` and directly in `batch`) and `PartsClient` calls (directly in `parts_search` and `parts_datasheet`) always run inside `tokio::task::spawn_blocking`; join panics/cancellations map via `[mcp.rs:internal_join_error]` to `Response::failure_payload` (`ErrorCode::Io`, `ExecutionMode::Headless`, `revision: 0`, `dirty: false`).
   - `[mcp.rs:response_to_call_tool_result]`: Populates `content` with a single `ContentBlock::text` (`ResolvedPreset::Agent`, `OutputFormat::Text`, falling back to JSON or `ok=...`) and `structuredContent` with serialized `Response`, setting `isError: true` whenever `response.ok == false`.
 - **Parts Search & Datasheet Download (`parts.rs`)**:
@@ -98,7 +98,7 @@ Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[
 
 - **Process I/O & Tracing**: `[main.rs:run]` writes formatted output to `stdout`; `[main.rs:main]` writes errors (`netloom: {err:#}`) to `stderr`; `[main.rs:parse_batch_request]` reads `stdin` when `--stdin` is set; `[mcp.rs:run_mcp_server]` initializes global `tracing_subscriber` to `stderr`, reads `RUST_LOG`, starts a multi-threaded Tokio runtime, and performs JSON-RPC 2.0 I/O on `stdin`/`stdout`.
 - **Environment Reads**: `[parts.rs:PartsConfig::from_env]` reads `NETLOOM_JLCPCB_API_URL` and `NETLOOM_JLCSEARCH_API_URL`; `[dispatch.rs:dispatch_dual_mode]` delegates to `netloom_core::ipc::resolve_ipc_socket_path()` (reading `NETLOOM_IPC_SOCKET`) when `--ipc-socket` is unset.
-- **IPC & Filesystem Access**: `[dispatch.rs:try_dispatch_ipc]` connects to an `AF_UNIX` `UnixStream` and exchanges NDJSON envelopes; `[dispatch.rs:dispatch_headless]` reads board YAML/symbol/layout files and persists circuit or symbol lockfile updates via `BoardStore::transact_board`; `[dispatch.rs:dispatch_headless_export]` writes exported KiCad `.net`, `.kicad_sch`, and BOM CSV artifacts via `netloom_core::export::export_to_dir`; `[main.rs:parse_batch_request]` and `[main.rs:parse_symbol_refresh_request]` read JSON files from disk.
+- **IPC & Filesystem Access**: `[dispatch.rs:try_dispatch_ipc]` connects to an `AF_UNIX` `UnixStream` and exchanges NDJSON envelopes; `[dispatch.rs:dispatch_headless]` reads board YAML/symbol/layout files and persists circuit or symbol lockfile updates via `CircuitStore::transact_with_symbols`; `[dispatch.rs:dispatch_headless_export]` writes exported KiCad `.net`, `.kicad_sch`, and BOM CSV artifacts via `netloom_core::export::export_to_dir`; `[main.rs:parse_batch_request]` and `[main.rs:parse_symbol_refresh_request]` read JSON files from disk.
 - **Network & Datasheet Cache**: `[parts.rs:PartsClient::query_jlcpcb]` sends synchronous HTTPS POST requests; `[parts.rs:PartsClient::query_jlcsearch]` and `[parts.rs:PartsClient::download_pdf]` send synchronous HTTP(S) GET requests; `[parts.rs:is_valid_pdf_file]` reads existing PDF headers; `[parts.rs:write_file_atomically]` creates `out_dir` (`fs::create_dir_all`), creates/syncs a temporary file, and atomically persists `<out_dir>/<lcsc>.pdf`.
 
 ## Verification

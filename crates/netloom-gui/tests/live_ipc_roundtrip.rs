@@ -10,7 +10,7 @@
 //! - Incremental orthogonal wire re-routing and corner minimap / scene refresh
 //! - `expected_revision` optimistic concurrency `CONFLICT` over live IPC
 //! - Single-step `Cmd+Z` undo and `Cmd+Shift+Z` redo across live `batch` edits
-//! - Live `review-pin` and `save` persistence to disk, plus `BoardMismatch` routing guard.
+//! - Live `review-pin` and `save` persistence to disk, plus `CircuitMismatch` routing guard.
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, BufWriter, Write as _};
@@ -22,9 +22,9 @@ use std::time::Duration;
 
 use futures_channel::oneshot;
 use netloom_core::error::ErrorCode;
-use netloom_core::ipc::canonicalize_board_circuit_path;
+use netloom_core::ipc::canonicalize_circuit_path;
 use netloom_core::model::{AssemblyBucket, Sourcing};
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::protocol::{
     BatchOp, ExecutionMode, IpcEnvelope, PinSpec, QueryValue, Request, Response, ResponseData,
     ReviewPinAction, ReviewTargetSpec, UnitSpec,
@@ -211,7 +211,7 @@ impl LiveTestGuiServer {
             .expect("set write timeout");
 
         let envelope = IpcEnvelope {
-            board: board_path.map(canonicalize_board_circuit_path),
+            circuit: board_path.map(canonicalize_circuit_path),
             request,
         };
         let mut line = serde_json::to_string(&envelope).expect("serialize envelope");
@@ -524,13 +524,13 @@ fn phase2_envelope_follower_u1_live_ipc_roundtrip_gate() {
     assert_eq!(rp_resp.meta.mode, ExecutionMode::Ipc);
     assert!(rp_resp.meta.dirty);
 
-    // 10. Verify BoardMismatch when targeting a different board path.
+    // 10. Verify CircuitMismatch when targeting a different board path.
     let other_board = board_dir.path().join("other_board.circuit.yaml");
     let mismatch_resp = server.send(Some(&other_board), Request::Describe { search: None });
     assert!(!mismatch_resp.ok);
     assert_eq!(
         mismatch_resp.error.as_ref().map(|e| e.code),
-        Some(ErrorCode::BoardMismatch)
+        Some(ErrorCode::CircuitMismatch)
     );
 
     // 11. Persist via live `Request::Save` and confirm disk parity.
@@ -550,7 +550,7 @@ fn phase2_envelope_follower_u1_live_ipc_roundtrip_gate() {
             .any(|f| f.ends_with(".circuit.yaml"))
     );
 
-    let reloaded = BoardStore::new(&board_path)
+    let reloaded = CircuitStore::new(&board_path)
         .load_circuit()
         .expect("reload saved circuit from disk");
     assert_eq!(reloaded.components.len(), 37);

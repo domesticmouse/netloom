@@ -9,9 +9,9 @@ use anyhow::{Context as _, Result};
 use netloom_core::engine::execute_with_projection;
 use netloom_core::error::{CoreError, ErrorCode};
 use netloom_core::export::{ExportOptions, export_to_dir};
-use netloom_core::ipc::canonicalize_board_circuit_path;
+use netloom_core::ipc::canonicalize_circuit_path;
 use netloom_core::model::{Circuit, SheetLayout};
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::projection::CircuitProjection;
 use netloom_core::protocol::{
     ErrorPayload, ExecutionMode, ExportResult, IpcEnvelope, Request, Response, ResponseData,
@@ -23,7 +23,7 @@ use netloom_core::symbol::SymbolLibrary;
 use crate::layout_state::LayoutState;
 use crate::scene::SceneCache;
 use crate::watcher::{
-    BoardFileHashes, DiskCheckOutcome, ExternalConflict, ExternalDiskSnapshot, inspect_disk_changes,
+    CircuitFileHashes, DiskCheckOutcome, ExternalConflict, ExternalDiskSnapshot, inspect_disk_changes,
 };
 
 /// Outcome of reconciling an external disk-watcher check against a live [`DocumentSession`].
@@ -154,10 +154,10 @@ impl UndoHistory {
 /// - `Circuit` + `SymbolLibrary` + `:memory:` SQLite `CircuitProjection`
 /// - `LayoutState` + incrementally re-routed `SceneCache` (canvas & corner minimap source)
 /// - Unified `UndoHistory` (`Cmd+Z` / `Cmd+Shift+Z`)
-/// - Dirty-state tracking and atomic persistence via `BoardStore`
+/// - Dirty-state tracking and atomic persistence via `CircuitStore`
 pub struct DocumentSession {
     /// Persistence store bound to `<board>.circuit.yaml`, `.symbols.kicad_sym`, `.layout.yaml`.
-    pub store: BoardStore,
+    pub store: CircuitStore,
     /// Canonicalized `<board>.circuit.yaml` path for single-instance IPC board matching.
     canonical_circuit_path: PathBuf,
     /// Authoritative in-memory layout-free Circuit.
@@ -177,7 +177,7 @@ pub struct DocumentSession {
     /// Monotonic counter incremented every time `scene` is rebuilt (for refresh verification).
     scene_refresh_count: u64,
     /// `BLAKE3` content digests of the three sibling files last loaded from or written to disk.
-    last_synced_hashes: BoardFileHashes,
+    last_synced_hashes: CircuitFileHashes,
     /// Active non-destructive conflict when external disk edits arrive on a dirty document.
     external_conflict: Option<ExternalConflict>,
     /// Monotonic counter incremented every time the session reloads from external disk edits.
@@ -185,15 +185,15 @@ pub struct DocumentSession {
 }
 
 impl DocumentSession {
-    /// Initializes a live `DocumentSession` from an already-loaded `BoardStore`, `Circuit`,
+    /// Initializes a live `DocumentSession` from an already-loaded `CircuitStore`, `Circuit`,
     /// `SymbolLibrary`, and `LayoutState`.
     pub fn new(
-        store: BoardStore,
+        store: CircuitStore,
         circuit: Circuit,
         symbols: SymbolLibrary,
         layout_state: LayoutState,
     ) -> Result<Self> {
-        let canonical_circuit_path = canonicalize_board_circuit_path(&store.paths().circuit_yaml);
+        let canonical_circuit_path = canonicalize_circuit_path(&store.paths().circuit_yaml);
         let projection = CircuitProjection::from_circuit(&circuit)
             .context("failed to initialize :memory: SQLite projection")?;
         let scene = Rc::new(SceneCache::build(
@@ -202,7 +202,7 @@ impl DocumentSession {
             layout_state.layout(),
             layout_state.version(),
         ));
-        let last_synced_hashes = BoardFileHashes::read_from_disk(store.paths()).unwrap_or_default();
+        let last_synced_hashes = CircuitFileHashes::read_from_disk(store.paths()).unwrap_or_default();
 
         Ok(Self {
             store,
@@ -223,7 +223,7 @@ impl DocumentSession {
 
     /// Loads a three-file board from disk and constructs a live `DocumentSession`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let store = BoardStore::new(path.as_ref());
+        let store = CircuitStore::new(path.as_ref());
         let circuit = store.load_circuit().with_context(|| {
             format!(
                 "failed to load circuit from {}",
@@ -267,7 +267,7 @@ impl DocumentSession {
     }
 
     /// Last-synced `BLAKE3` digests for `<board>.circuit.yaml`, `.symbols.kicad_sym`, and `.layout.yaml`.
-    pub const fn last_synced_hashes(&self) -> BoardFileHashes {
+    pub const fn last_synced_hashes(&self) -> CircuitFileHashes {
         self.last_synced_hashes
     }
 
@@ -328,7 +328,7 @@ impl DocumentSession {
     /// Resolves an active external-edit conflict by discarding local unsaved edits and reloading
     /// the latest three-file state from disk.
     pub fn resolve_conflict_reload(&mut self) -> Result<()> {
-        match inspect_disk_changes(self.store.paths(), &BoardFileHashes::default()) {
+        match inspect_disk_changes(self.store.paths(), &CircuitFileHashes::default()) {
             DiskCheckOutcome::ExternalChange(snapshot) => {
                 self.apply_reloaded_snapshot(*snapshot);
                 Ok(())
@@ -430,11 +430,11 @@ impl DocumentSession {
         self.handle_ipc_envelope(wire_request.into_envelope())
     }
 
-    /// Validates `envelope.board` against this session's canonical circuit path, returning
-    /// `Some(BoardMismatch)` if the request targets a different board.
-    pub fn validate_ipc_board(&self, envelope: &IpcEnvelope) -> Option<Response> {
-        let target_board = envelope.board.as_ref()?;
-        let requested_canon = canonicalize_board_circuit_path(target_board);
+    /// Validates `envelope.circuit` against this session's canonical circuit path, returning
+    /// `Some(CircuitMismatch)` if the request targets a different board.
+    pub fn validate_ipc_circuit(&self, envelope: &IpcEnvelope) -> Option<Response> {
+        let target_board = envelope.circuit.as_ref()?;
+        let requested_canon = canonicalize_circuit_path(target_board);
         if requested_canon != self.canonical_circuit_path {
             return Some(Response::failure_payload(
                 ResponseMeta {
@@ -443,7 +443,7 @@ impl DocumentSession {
                     dirty: self.is_dirty(),
                 },
                 ErrorPayload {
-                    code: ErrorCode::BoardMismatch,
+                    code: ErrorCode::CircuitMismatch,
                     message: format!(
                         "GUI has '{}' open, which does not match requested board '{}'",
                         self.canonical_circuit_path.display(),
@@ -460,7 +460,7 @@ impl DocumentSession {
     /// Handles an `IpcEnvelope`, validating optional `board` target path matching before
     /// executing the inner `Request` against live in-memory state.
     pub fn handle_ipc_envelope(&mut self, envelope: IpcEnvelope) -> Response {
-        if let Some(mismatch) = self.validate_ipc_board(&envelope) {
+        if let Some(mismatch) = self.validate_ipc_circuit(&envelope) {
             return mismatch;
         }
         self.handle_ipc_request(envelope.request)
@@ -716,7 +716,7 @@ impl DocumentSession {
             &self.circuit,
             &self.symbols,
             Some(self.layout_state.layout()),
-            &self.store.paths().board_name(),
+            &self.store.paths().circuit_name(),
             target_dir,
             ExportOptions { net, sch, bom },
         )
@@ -724,19 +724,19 @@ impl DocumentSession {
 
     fn record_saved_circuit_hash(&mut self) {
         if let Ok(bytes) = std::fs::read(&self.store.paths().circuit_yaml) {
-            self.last_synced_hashes.circuit = Some(BoardFileHashes::hash_bytes(&bytes));
+            self.last_synced_hashes.circuit = Some(CircuitFileHashes::hash_bytes(&bytes));
         }
     }
 
     fn record_saved_layout_hash(&mut self) {
         if let Ok(bytes) = std::fs::read(&self.store.paths().layout_yaml) {
-            self.last_synced_hashes.layout = Some(BoardFileHashes::hash_bytes(&bytes));
+            self.last_synced_hashes.layout = Some(CircuitFileHashes::hash_bytes(&bytes));
         }
     }
 
     fn record_saved_symbols_hash(&mut self) {
         if let Ok(bytes) = std::fs::read(&self.store.paths().symbols_kicad_sym) {
-            self.last_synced_hashes.symbols = Some(BoardFileHashes::hash_bytes(&bytes));
+            self.last_synced_hashes.symbols = Some(CircuitFileHashes::hash_bytes(&bytes));
         }
     }
 }
@@ -753,7 +753,7 @@ mod tests {
 
     fn sample_session() -> (TempDir, DocumentSession) {
         let dir = TempDir::new().unwrap();
-        let store = BoardStore::new(dir.path().join("sess_test"));
+        let store = CircuitStore::new(dir.path().join("sess_test"));
 
         let mut circuit = Circuit::new("sess_test");
         circuit.blocks.push(Block::new("B1", None, None));
@@ -855,7 +855,7 @@ mod tests {
         assert_eq!(session.undo_history.undo_len(), 3);
         session.external_conflict = Some(ExternalConflict::new(
             vec![WatchedFileKind::Circuit],
-            BoardFileHashes::default(),
+            CircuitFileHashes::default(),
             session.store.paths(),
         ));
         session.save_to_disk().unwrap();
@@ -879,7 +879,7 @@ mod tests {
         session.record_saved_symbols_hash();
         assert_eq!(
             session.last_synced_hashes().symbols,
-            Some(BoardFileHashes::hash_bytes(new_sym))
+            Some(CircuitFileHashes::hash_bytes(new_sym))
         );
     }
 }

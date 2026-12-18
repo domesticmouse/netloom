@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use futures_channel::oneshot;
-use netloom_core::ipc::canonicalize_board_circuit_path;
+use netloom_core::ipc::canonicalize_circuit_path;
 use netloom_core::model::{AssemblyBucket, Sourcing};
 use netloom_core::protocol::{
     BatchOp, ExecutionMode, IpcEnvelope, Request, Response, ResponseData, UnitSpec, ViewportStatus,
@@ -265,9 +265,9 @@ impl LiveGuiGateServer {
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("read timeout");
-        let canonical = canonicalize_board_circuit_path(board_path);
+        let canonical = canonicalize_circuit_path(board_path);
         let wire = IpcEnvelope {
-            board: Some(canonical),
+            circuit: Some(canonical),
             request,
         };
         let mut writer = BufWriter::new(stream.try_clone().expect("clone stream"));

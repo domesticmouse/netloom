@@ -16,7 +16,7 @@ use netloom_core::engine::execute;
 use netloom_core::erc::ErcRule;
 use netloom_core::model::{AssemblyBucket, PinState};
 use netloom_core::protocol::{BatchOp, ExecutionMode, Request, ReviewTargetSpec};
-use netloom_gui::app::LoadedBoard;
+use netloom_gui::app::LoadedCircuit;
 use netloom_gui::camera::Camera;
 use netloom_gui::drawers::{
     ActiveDrawer, DrawerState, ErcFilter, ReviewPinFilter, default_review_target_for_selection,
@@ -35,8 +35,8 @@ fn fixture_board_path() -> PathBuf {
         .join("../../fixtures/envelope-follower-u1/envelope_follower_u1.circuit.yaml")
 }
 
-fn load_u1_fixture() -> (LoadedBoard, SceneCache) {
-    let board = LoadedBoard::open(fixture_board_path()).expect("load envelope-follower-u1 fixture");
+fn load_u1_fixture() -> (LoadedCircuit, SceneCache) {
+    let board = LoadedCircuit::open(fixture_board_path()).expect("load envelope-follower-u1 fixture");
     let scene = SceneCache::build(
         &board.circuit,
         &board.symbols,

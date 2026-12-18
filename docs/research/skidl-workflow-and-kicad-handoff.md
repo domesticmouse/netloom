@@ -1,5 +1,7 @@
 # SKiDL Circuit-Capture Workflows & KiCad 10 Handoff Contracts
 
+> **Historical research note:** Pre-implementation research carried over from `gpui-kit-exploration`. See [`docs/spec.md`](../spec.md) and [`docs/adr/`](../adr/) for the implemented Netloom architecture.
+
 **Ticket:** Wayfinder Research #4 (`domesticmouse/gpui-kit-exploration`)  
 **Primary Sources Audited:**
 - `domesticmouse/EnvelopeFollowerWithSkewLimiter` (`envelope_follower.py`, `envelope_follower.net`, `envelope_follower.kicad_sch`, `jlcpcb_bom.csv`)

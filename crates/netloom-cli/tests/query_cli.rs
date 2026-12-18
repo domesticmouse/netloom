@@ -18,7 +18,7 @@ fn netloom_bin() -> Command {
 fn run_batch_stdin(board: &Path, json: &str) -> Response {
     let mut child = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-format",
             "json",
@@ -115,7 +115,7 @@ fn cli_query_works_across_presets_formats_and_batch_mutations() {
 fn run_query(board_str: &str, preset: &str, format: &str, sql: &str) -> Vec<u8> {
     let out = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board_str,
             "--output-preset",
             preset,
@@ -198,7 +198,7 @@ fn assert_post_mutation_query_parity(board: &Path, board_str: &str) {
 
     let after_out = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board_str,
             "--output-format",
             "json",
@@ -258,7 +258,7 @@ fn cli_query_rejects_mutating_dml_and_ddl_statements() {
     ] {
         let out = netloom_bin()
             .args([
-                "--board",
+                "--circuit",
                 board_str,
                 "--output-format",
                 "json",

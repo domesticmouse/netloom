@@ -16,9 +16,9 @@ use std::thread;
 use std::time::Duration;
 
 use netloom_core::error::ErrorCode;
-use netloom_core::ipc::{IPC_SOCKET_ENV, canonicalize_board_circuit_path};
+use netloom_core::ipc::{IPC_SOCKET_ENV, canonicalize_circuit_path};
 use netloom_core::model::Circuit;
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::protocol::{
     ErrorPayload, ExecutionMode, Request, ResolvedViewportTarget, Response, ResponseData,
     ResponseMeta, SelectedComponentInfo, ViewportCameraBounds, ViewportFocusResult,
@@ -63,10 +63,10 @@ struct MockViewportGui {
 
 impl MockViewportGui {
     fn open(board_path: &Path) -> Self {
-        let store = BoardStore::new(board_path);
+        let store = CircuitStore::new(board_path);
         let circuit = store.load_circuit().expect("load circuit");
         Self {
-            canonical_circuit: canonicalize_board_circuit_path(board_path),
+            canonical_circuit: canonicalize_circuit_path(board_path),
             circuit,
             highlighted: Vec::new(),
             camera: ViewportCameraBounds {
@@ -87,13 +87,13 @@ impl MockViewportGui {
             revision: self.circuit.revision,
             dirty: false,
         };
-        if let Some(target) = &env.board
-            && canonicalize_board_circuit_path(target) != self.canonical_circuit
+        if let Some(target) = &env.circuit
+            && canonicalize_circuit_path(target) != self.canonical_circuit
         {
             return Response::failure_payload(
                 meta,
                 ErrorPayload {
-                    code: ErrorCode::BoardMismatch,
+                    code: ErrorCode::CircuitMismatch,
                     message: "different board open".to_owned(),
                     expected_revision: None,
                     actual_revision: None,
@@ -259,7 +259,7 @@ fn run_cli(
     let out = netloom_bin()
         .env(IPC_SOCKET_ENV, sock_path)
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "--output-preset",
             preset,
@@ -285,7 +285,7 @@ fn headless_viewport_commands_return_non_fatal_gui_not_running() {
 
     let board_dir = TempDir::new().expect("board temp dir");
     let board_path = copy_u1_fixture_to(board_dir.path());
-    let expected_rev = BoardStore::new(&board_path)
+    let expected_rev = CircuitStore::new(&board_path)
         .load_circuit()
         .expect("load circuit")
         .revision;

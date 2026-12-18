@@ -1,5 +1,7 @@
 # GPUI Local IPC, File Watching, and Dual-Mode CLI Ergonomics
 
+> **Historical research note:** Pre-implementation research carried over from `gpui-kit-exploration`. See [`docs/spec.md`](../spec.md) and [`docs/adr/`](../adr/) for the implemented Netloom architecture.
+
 > Research findings for macOS personal-tooling GPUI desktop applications with a companion `--json` CLI and future `stdio` MCP server. Every architectural recommendation is grounded in primary documentation, OS specifications, and crate source behavior.
 
 ## Executive Summary

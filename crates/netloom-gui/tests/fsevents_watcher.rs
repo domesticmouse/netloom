@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use netloom_core::model::{
     AssemblyBucket, Component, Net, Pin, PinElectricalType, PinState, Sourcing, Unit,
 };
-use netloom_core::persistence::{BoardPaths, BoardStore};
+use netloom_core::persistence::{CircuitPaths, CircuitStore};
 use netloom_core::protocol::{
     BatchOp, PinSpec, QueryValue, Request, ResponseData, ReviewPinAction, ReviewTargetSpec,
     UnitSpec,
@@ -19,7 +19,7 @@ use netloom_gui::minimap::{MINIMAP_HEIGHT_PX, MINIMAP_WIDTH_PX, MinimapTransform
 use netloom_gui::selection::SelectionState;
 use netloom_gui::session::{DocumentSession, ExternalSyncAction};
 use netloom_gui::watcher::{
-    BoardFileHashes, BoardFileWatcher, WatchedFileKind, event_touches_watched_board,
+    CircuitFileHashes, CircuitFileWatcher, WatchedFileKind, event_touches_watched_circuit,
     inspect_disk_changes,
 };
 use tempfile::TempDir;
@@ -132,7 +132,7 @@ fn blake3_self_write_suppression_across_cmd_s_save_and_batch_save() {
     let board_path = copy_u1_fixture_to(tmp.path());
     let mut session = DocumentSession::open(&board_path).expect("open session");
     let (_watcher, rx) =
-        BoardFileWatcher::start(session.store.paths().clone(), Duration::from_millis(50))
+        CircuitFileWatcher::start(session.store.paths().clone(), Duration::from_millis(50))
             .expect("start FSEvents watcher");
 
     // Allow FSEvents stream to settle before making mutations.
@@ -203,12 +203,12 @@ fn clean_document_auto_reloads_on_external_circuit_layout_and_symbol_edits() {
     selection.select_unit(&kept_unit_id, &kept_comp_id, false);
 
     let (_watcher, rx) =
-        BoardFileWatcher::start(session.store.paths().clone(), Duration::from_millis(50))
+        CircuitFileWatcher::start(session.store.paths().clone(), Duration::from_millis(50))
             .expect("start FSEvents watcher");
     std::thread::sleep(Duration::from_millis(120));
     while rx.try_recv().is_ok() {}
 
-    let external_store = BoardStore::new(&board_path);
+    let external_store = CircuitStore::new(&board_path);
     let initial_refresh = session.scene_refresh_count();
 
     // 1. External edit to `<board>.circuit.yaml` (e.g., headless CLI or `git checkout`).
@@ -366,7 +366,7 @@ fn dirty_document_surfaces_conflict_and_supports_keep_local_and_reload_without_d
     let mut session = DocumentSession::open(&board_path).expect("open session");
 
     let (_watcher, rx) =
-        BoardFileWatcher::start(session.store.paths().clone(), Duration::from_millis(50))
+        CircuitFileWatcher::start(session.store.paths().clone(), Duration::from_millis(50))
             .expect("start FSEvents watcher");
     std::thread::sleep(Duration::from_millis(120));
     while rx.try_recv().is_ok() {}
@@ -385,7 +385,7 @@ fn dirty_document_surfaces_conflict_and_supports_keep_local_and_reload_without_d
     assert!(session.is_dirty());
 
     // External process edits `<board>.circuit.yaml` on disk while GUI document is dirty.
-    let external_store = BoardStore::new(&board_path);
+    let external_store = CircuitStore::new(&board_path);
     external_store
         .transact_circuit(|circuit| {
             circuit.name = "external_v1".to_owned();
@@ -512,45 +512,45 @@ fn malformed_external_yaml_returns_read_error_without_corrupting_session() {
 
 #[test]
 fn watched_board_path_filter_and_hash_diff_cover_all_three_sibling_files() {
-    let paths = BoardPaths::from_path("/tmp/demo/env_follower.circuit.yaml");
+    let paths = CircuitPaths::from_path("/tmp/demo/env_follower.circuit.yaml");
     let dir = Path::new("/tmp/demo");
 
-    assert!(event_touches_watched_board(
+    assert!(event_touches_watched_circuit(
         &paths,
         dir,
         Path::new("/tmp/demo/env_follower.circuit.yaml")
     ));
-    assert!(event_touches_watched_board(
+    assert!(event_touches_watched_circuit(
         &paths,
         dir,
         Path::new("/tmp/demo/env_follower.symbols.kicad_sym")
     ));
-    assert!(event_touches_watched_board(
+    assert!(event_touches_watched_circuit(
         &paths,
         dir,
         Path::new("/tmp/demo/env_follower.layout.yaml")
     ));
-    assert!(event_touches_watched_board(&paths, dir, dir));
-    assert!(!event_touches_watched_board(
+    assert!(event_touches_watched_circuit(&paths, dir, dir));
+    assert!(!event_touches_watched_circuit(
         &paths,
         dir,
         Path::new("/tmp/demo/env_follower.circuit.yaml.lock")
     ));
-    assert!(!event_touches_watched_board(
+    assert!(!event_touches_watched_circuit(
         &paths,
         dir,
         Path::new("/tmp/demo/other_board.circuit.yaml")
     ));
 
-    let h0 = BoardFileHashes {
-        circuit: Some(BoardFileHashes::hash_bytes(b"c0")),
-        symbols: Some(BoardFileHashes::hash_bytes(b"s0")),
+    let h0 = CircuitFileHashes {
+        circuit: Some(CircuitFileHashes::hash_bytes(b"c0")),
+        symbols: Some(CircuitFileHashes::hash_bytes(b"s0")),
         layout: None,
     };
-    let h1 = BoardFileHashes {
-        circuit: Some(BoardFileHashes::hash_bytes(b"c1")),
-        symbols: Some(BoardFileHashes::hash_bytes(b"s0")),
-        layout: Some(BoardFileHashes::hash_bytes(b"l1")),
+    let h1 = CircuitFileHashes {
+        circuit: Some(CircuitFileHashes::hash_bytes(b"c1")),
+        symbols: Some(CircuitFileHashes::hash_bytes(b"s0")),
+        layout: Some(CircuitFileHashes::hash_bytes(b"l1")),
     };
     assert_eq!(
         h0.diff(&h1),

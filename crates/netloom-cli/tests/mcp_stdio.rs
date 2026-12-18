@@ -26,9 +26,9 @@ use std::time::Duration;
 
 use netloom_core::engine::execute_with_projection;
 use netloom_core::error::ErrorCode;
-use netloom_core::ipc::{IPC_SOCKET_ENV, canonicalize_board_circuit_path};
+use netloom_core::ipc::{IPC_SOCKET_ENV, canonicalize_circuit_path};
 use netloom_core::model::Circuit;
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::projection::CircuitProjection;
 use netloom_core::protocol::{
     ErrorPayload, ExecutionMode, Request, ResolvedViewportTarget, Response, ResponseData,
@@ -98,7 +98,7 @@ impl McpStdioClient {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_netloom"));
         cmd.env(IPC_SOCKET_ENV, sock_path)
             .env("RUST_LOG", "info")
-            .args(["--board", board_path.to_str().unwrap()])
+            .args(["--circuit", board_path.to_str().unwrap()])
             .args(extra_args)
             .arg("mcp")
             .stdin(Stdio::piped())
@@ -316,7 +316,7 @@ impl Drop for MockPartsHttpServer {
 }
 
 struct MockLiveGui {
-    store: BoardStore,
+    store: CircuitStore,
     canonical_circuit: PathBuf,
     circuit: Circuit,
     symbols: SymbolLibrary,
@@ -329,13 +329,13 @@ struct MockLiveGui {
 
 impl MockLiveGui {
     fn open(board_path: &Path) -> Self {
-        let store = BoardStore::new(board_path);
+        let store = CircuitStore::new(board_path);
         let circuit = store.load_circuit().expect("load circuit");
         let symbols = store.load_symbol_library().expect("load symbols");
         let projection = CircuitProjection::from_circuit(&circuit).expect("init projection");
         Self {
             store,
-            canonical_circuit: canonicalize_board_circuit_path(board_path),
+            canonical_circuit: canonicalize_circuit_path(board_path),
             circuit,
             symbols,
             projection,
@@ -360,13 +360,13 @@ impl MockLiveGui {
             revision: self.circuit.revision,
             dirty: self.dirty,
         };
-        if let Some(target) = &env.board
-            && canonicalize_board_circuit_path(target) != self.canonical_circuit
+        if let Some(target) = &env.circuit
+            && canonicalize_circuit_path(target) != self.canonical_circuit
         {
             return Response::failure_payload(
                 meta,
                 ErrorPayload {
-                    code: ErrorCode::BoardMismatch,
+                    code: ErrorCode::CircuitMismatch,
                     message: "different board open".to_owned(),
                     expected_revision: None,
                     actual_revision: None,

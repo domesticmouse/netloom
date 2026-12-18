@@ -1,6 +1,6 @@
 # Netloom Blueprint
 
-A native macOS circuit-capture desktop app (`netloom-gui` / `Netloom.app`), companion CLI (`netloom`), and bidirectional `rmcp` MCP server (`netloom mcp`) built on [`gpui-kit`](https://crates.io/crates/gpui-kit) for Antigravity (AGY)-driven schematic design and deterministic KiCad 10 handoff.
+A native macOS circuit-capture desktop app (`netloom-gui`), companion CLI (`netloom`), and bidirectional `rmcp` MCP server (`netloom mcp`) built on [`gpui-kit`](https://crates.io/crates/gpui-kit) for Antigravity (AGY)-driven schematic design and deterministic KiCad 10 handoff.
 
 ## System Overview
 
@@ -20,17 +20,20 @@ Netloom grew out of the architecture research and throwaway prototype evaluation
 ## Subdirectories & System Boundaries
 
 - `crates`: [./crates/README.md](./crates/README.md) — Rust workspace crates (`netloom-core`, `netloom-cli`, `netloom-gui`) implementing the electrical domain model, command engine, ERC, KiCad 10 / JLCPCB exporters, dual-mode CLI & 13-tool stdio MCP server, and native macOS GPUI schematic editor.
+- `docs`: [`./docs/spec.md`](./docs/spec.md) — Architecture specification, ADRs (`./docs/adr/`), agent guides (`./docs/agents/`), and background research (`./docs/research/`).
+- `fixtures`: [./fixtures/envelope-follower/README.md](./fixtures/envelope-follower/README.md), [./fixtures/envelope-follower-u1/README.md](./fixtures/envelope-follower-u1/README.md) — Committed 80-part and 35-part Envelope Follower benchmark circuits, flattened symbol lockfiles, and golden/reference KiCad 10 & JLCPCB BOM artifacts.
+- `plugins`: [./plugins/netloom/README.md](./plugins/netloom/README.md) — Antigravity plugin bundle (`plugin.json`, `.mcp.json`, `mcp_config.json`, `assets/logo.svg`, and `skills/netloom/SKILL.md`).
 - `scripts`: [./scripts/README.md](./scripts/README.md) — Shell gate scripts (`phase3_agy_gate.sh`, `phase4_envelope_follower_gate.sh`) running `--locked` Rust integration tests for `netloom-cli` and (on macOS `Darwin`) `netloom-gui`, plus optional `agy` plugin validation and `kicad-cli` presence checks.
 
 ## Global Invariants
 
 - **Workspace Safety & Lints**: `Cargo.toml` enforces `unsafe_code = "forbid"` across all workspace crates (`netloom-core`, `netloom-cli`, `netloom-gui`).
-- **Layout-Free Circuit vs. Sidecar Layout Separation**: `netloom-core` keeps electrical connectivity in `Circuit` (`schema_version = 1`) and 2D sheet placements in a separate optional `SheetLayout` (`schema_version = 1`), with `1.27 mm` schematic grid snapping and `-0.0` normalized to `0.0` in both `netloom-core` schematic export and `netloom-gui` geometry.
-- **Transactional Optimistic Concurrency & Determinism**: `Request::Batch` enforces `expected_revision` and atomic clone-and-commit with `revision += 1`; ERC diagnostics, KiCad 10 `.kicad_sym` / `.net` / `.kicad_sch` outputs, and JLCPCB BOM CSV exports are deterministically ordered.
-- **Advisory-Locked Atomic Persistence & Conflict Protection**: `BoardStore` locks a persistent, never-unlinked `.circuit.yaml.lock` file and writes via `NamedTempFile` + `flush` + `sync_all` + atomic rename; `netloom-gui` reads all three sibling files under a shared advisory lock, hashes with BLAKE3, and records an `ExternalConflict` instead of overwriting dirty local edits.
-- **Read-Only SQL Projection**: `CircuitProjection` enforces `PRAGMA query_only = ON` at rest and rejects non-read-only or multi-statement SQL with `CoreError::ReadOnly`.
-- **Single-Instance AF_UNIX IPC & Dual-Mode Fallback**: `AF_UNIX` socket paths must be strictly `< 104` bytes; `netloom-gui` guards socket binding with a non-blocking exclusive `ipc.lock` (`0o700` dir, `0o600` socket) and rejects mismatched board paths with `ErrorCode::BoardMismatch`; `netloom-cli` falls back to headless execution only on `NotFound`, `ConnectionRefused`, or `BoardMismatch`.
-- **MCP Stdout Purity**: `netloom mcp` restricts tracing logs to `stderr` so `stdout` carries exclusively JSON-RPC 2.0 traffic over `rmcp::transport::stdio()`.
+- **Layout-Free Circuit vs. Sidecar Layout Separation**: `netloom-core` keeps electrical connectivity in `Circuit` (`schema_version = 1`, [`crates/netloom-core/src/model/mod.rs`](./crates/netloom-core/src/model/mod.rs)) and 2D sheet placements in a separate optional `SheetLayout` (`schema_version = 1`, [`crates/netloom-core/src/model/layout.rs`](./crates/netloom-core/src/model/layout.rs)), with `1.27 mm` schematic grid snapping and `-0.0` normalized to `0.0` in both `netloom-core` schematic export and `netloom-gui` geometry.
+- **Transactional Optimistic Concurrency & Determinism**: `Request::Batch` ([`crates/netloom-core/src/engine.rs`](./crates/netloom-core/src/engine.rs)) enforces `expected_revision` and atomic clone-and-commit with `revision += 1`; ERC diagnostics ([`crates/netloom-core/src/erc.rs`](./crates/netloom-core/src/erc.rs)), KiCad 10 `.kicad_sym` / `.net` / `.kicad_sch` outputs, and JLCPCB BOM CSV exports ([`crates/netloom-core/src/export.rs`](./crates/netloom-core/src/export.rs)) are deterministically ordered.
+- **Advisory-Locked Atomic Persistence & Conflict Protection**: `CircuitStore` ([`crates/netloom-core/src/persistence.rs`](./crates/netloom-core/src/persistence.rs)) locks a persistent, never-unlinked `.circuit.yaml.lock` file and writes via `NamedTempFile` + `flush` + `sync_all` + atomic rename; `netloom-gui` ([`crates/netloom-gui/src/session.rs`](./crates/netloom-gui/src/session.rs), [`crates/netloom-gui/src/watcher.rs`](./crates/netloom-gui/src/watcher.rs)) reads all three sibling files under a shared advisory lock, hashes with BLAKE3, and records an `ExternalConflict` instead of overwriting dirty local edits.
+- **Read-Only SQL Projection**: `CircuitProjection` ([`crates/netloom-core/src/projection.rs`](./crates/netloom-core/src/projection.rs)) enforces `PRAGMA query_only = ON` at rest and rejects non-read-only or multi-statement SQL with `CoreError::ReadOnly`.
+- **Single-Instance AF_UNIX IPC & Dual-Mode Fallback**: `AF_UNIX` socket paths must be strictly `< 104` bytes ([`crates/netloom-core/src/ipc.rs`](./crates/netloom-core/src/ipc.rs)); `netloom-gui` ([`crates/netloom-gui/src/ipc.rs`](./crates/netloom-gui/src/ipc.rs)) guards socket binding with a non-blocking exclusive `ipc.lock` (`0o700` dir, `0o600` socket) and rejects mismatched board paths with `ErrorCode::CircuitMismatch`; `netloom-cli` ([`crates/netloom-cli/src/dispatch.rs`](./crates/netloom-cli/src/dispatch.rs)) falls back to headless execution only on `NotFound`, `ConnectionRefused`, or `CircuitMismatch`.
+- **MCP Stdout Purity**: `netloom mcp` ([`crates/netloom-cli/src/mcp.rs`](./crates/netloom-cli/src/mcp.rs)) restricts tracing logs to `stderr` so `stdout` carries exclusively JSON-RPC 2.0 traffic over `rmcp::transport::stdio()`.
 
 ## Global Side Effects
 
