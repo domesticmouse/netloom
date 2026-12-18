@@ -22,8 +22,8 @@ pub enum ErrorCode {
     Network,
     /// Upstream catalog or datasheet server rate-limited the request (HTTP 429).
     RateLimited,
-    /// Running GUI instance has a different board open than the target requested over IPC.
-    BoardMismatch,
+    /// Running GUI instance has a different Circuit open than the target requested over IPC.
+    CircuitMismatch,
     /// Local `AF_UNIX` IPC transport or server lifecycle failure.
     Ipc,
     /// Filesystem or serialization I/O failure.

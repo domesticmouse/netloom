@@ -16,7 +16,7 @@ use netloom_core::symbol::{
     FillType, PinGraphicStyle, Point, Stroke, SymbolDefinition, SymbolGraphic, SymbolLibrary,
     SymbolPin, SymbolUnit,
 };
-use netloom_gui::app::LoadedBoard;
+use netloom_gui::app::LoadedCircuit;
 use netloom_gui::camera::Camera;
 use netloom_gui::geometry::WorldPoint;
 use netloom_gui::minimap::{MINIMAP_HEIGHT_PX, MINIMAP_WIDTH_PX, MinimapTransform};
@@ -316,7 +316,7 @@ fn astar_routes_orthogonally_around_intervening_obstacle_body() {
 
 #[test]
 fn envelope_follower_u1_routes_all_signal_nets_with_zero_overlaps() {
-    let loaded = LoadedBoard::open(fixture_board_path()).expect("open U1 fixture");
+    let loaded = LoadedCircuit::open(fixture_board_path()).expect("open U1 fixture");
     let scene = SceneCache::build(
         &loaded.circuit,
         &loaded.symbols,
@@ -340,7 +340,7 @@ fn envelope_follower_u1_routes_all_signal_nets_with_zero_overlaps() {
 
 #[test]
 fn incremental_cache_invalidation_reroutes_only_affected_nets_on_move_and_rotate() {
-    let mut loaded = LoadedBoard::open(fixture_board_path()).expect("open U1 fixture");
+    let mut loaded = LoadedCircuit::open(fixture_board_path()).expect("open U1 fixture");
     let v1 = loaded.layout_state.version();
     let scene_v1 = SceneCache::build(
         &loaded.circuit,
@@ -411,7 +411,7 @@ fn incremental_cache_invalidation_reroutes_only_affected_nets_on_move_and_rotate
 #[test]
 #[allow(clippy::similar_names)]
 fn minimap_transform_synchronizes_bidirectionally_with_camera() {
-    let loaded = LoadedBoard::open(fixture_board_path()).expect("open U1 fixture");
+    let loaded = LoadedCircuit::open(fixture_board_path()).expect("open U1 fixture");
     let scene = SceneCache::build(
         &loaded.circuit,
         &loaded.symbols,
@@ -460,7 +460,7 @@ fn minimap_transform_synchronizes_bidirectionally_with_camera() {
 
 #[test]
 fn hit_testing_and_selection_state_transitions_on_multi_unit_fixture() {
-    let loaded = LoadedBoard::open(fixture_board_path()).expect("open U1 fixture");
+    let loaded = LoadedCircuit::open(fixture_board_path()).expect("open U1 fixture");
     let scene = SceneCache::build(
         &loaded.circuit,
         &loaded.symbols,

@@ -6,7 +6,7 @@ Pure, deterministic KiCad 10 `.kicad_sch` schematic rendering submodule under `n
 ## Interface
 - `pub const KICAD_SCH_VERSION: u32 = 2025_1024` (`[schematic.rs:KICAD_SCH_VERSION]`) — KiCad 10 schematic format version emitted in the root S-expression header.
 - `pub struct SchematicStats` (`[schematic.rs:SchematicStats]`) — Summary counts (`unit_count`, `pwr_flag_count`, `no_connect_count`, `layout_placed_units`, `auto_placed_units`) returned alongside rendered schematic text.
-- `pub fn render_kicad_schematic(circuit: &Circuit, symbols: &SymbolLibrary, layout: Option<&SheetLayout>, board_stem: &str) -> (String, SchematicStats)` (`[schematic.rs:render_kicad_schematic]`) — Renders a complete `.kicad_sch` S-expression document and placement statistics.
+- `pub fn render_kicad_schematic(circuit: &Circuit, symbols: &SymbolLibrary, layout: Option<&SheetLayout>, circuit_stem: &str) -> (String, SchematicStats)` (`[schematic.rs:render_kicad_schematic]`) — Renders a complete `.kicad_sch` S-expression document and placement statistics.
 
 ## Invariants
 - Virtual components (`is_virtual_refdes`) are excluded; physical components are sorted by natural refdes order then component ID, units by `unit_number`, and pins by natural pin number (`[schematic.rs:render_kicad_schematic]`, `[schematic.rs:resolve_unit_pin_geometries]`).

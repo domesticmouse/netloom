@@ -8,10 +8,10 @@ Core implementation of the native macOS `netloom-gui` desktop application and li
 
 ### Crate Root & CLI Entrypoint
 - `[lib.rs:pub mod ...]` Exports `pub mod`s `app`, `camera`, `canvas`, `drawers`, `focus`, `geometry`, `hud`, `ipc`, `layout_state`, `minimap`, `palette`, `router`, `scene`, `selection`, `session`, `viewport`, and `watcher`; `mod overlays;` is crate-private.
-- `[main.rs:main]` Binary entrypoint `fn main() -> Result<()>`; accepts optional positional `[main.rs:Cli::board]` (defaults to `[main.rs:DEFAULT_FIXTURE_BOARD]`) and optional `[main.rs:Cli::ipc_socket]` (`--ipc-socket`) flag overriding `NETLOOM_IPC_SOCKET`.
+- `[main.rs:main]` Binary entrypoint `fn main() -> Result<()>`; accepts optional positional `[main.rs:Cli::circuit]` (defaults to `[main.rs:DEFAULT_FIXTURE_CIRCUIT]`) and optional `[main.rs:Cli::ipc_socket]` (`--ipc-socket`) flag overriding `NETLOOM_IPC_SOCKET`.
 
 ### Application View & Window Lifecycle (`app.rs`, private `overlays.rs`)
-- `[app.rs:LoadedBoard]` `pub struct { store: BoardStore, circuit: Circuit, symbols: SymbolLibrary, layout_state: LayoutState }` with `[app.rs:LoadedBoard::open]`.
+- `[app.rs:LoadedCircuit]` `pub struct { store: CircuitStore, circuit: Circuit, symbols: SymbolLibrary, layout_state: LayoutState }` with `[app.rs:LoadedCircuit::open]`.
 - `[app.rs:SchematicView]` `pub struct` implementing `gpui_kit::Render`, with `[app.rs:SchematicView::new]`, `[app.rs:SchematicView::handle_ipc_wire_request]`, and `[app.rs:SchematicView::render]`.
 - `[app.rs:run_app]` / `[app.rs:run_app_with_socket]` Launch the GPUI application, bind keys, open the main window, and start the IPC server and file watcher.
 - Crate-internal overlay builders in private `mod overlays`: `[overlays.rs:SchematicView::render_conflict_banner]`, `[overlays.rs:SchematicView::open_command_palette]`, `[overlays.rs:SchematicView::render_part_details_hud]`, and `[overlays.rs:SchematicView::render_active_drawer]`.
@@ -35,10 +35,10 @@ Core implementation of the native macOS `netloom-gui` desktop application and li
 
 ### Document Session, Layout State, IPC, Viewport & File Watcher (`layout_state.rs`, `session.rs`, `viewport.rs`, `ipc.rs`, `watcher.rs`)
 - `[layout_state.rs:LayoutState]` (`from_circuit`, `layout`, `is_dirty`, `version`, `placement`, `snapshot`, `set_unit_positions_snapped`, `move_units_by`, `commit_drag_snapshot`, `rotate_units`, `undo`, `redo`, `save`, `sync_with_circuit`, `replace_layout`, `set_dirty`) and `[layout_state.rs:ensure_all_units_placed]`.
-- `[session.rs:ExternalSyncAction]`, `[session.rs:UndoHistory]`, and `[session.rs:DocumentSession]` (`new`, `open`, `canonical_circuit_path`, `is_dirty`, `is_circuit_dirty`, `scene_refresh_count`, `last_synced_hashes`, `external_conflict`, `external_reload_count`, `check_external_disk_changes`, `apply_disk_check`, `resolve_conflict_reload`, `resolve_conflict_keep_local`, `rebuild_scene`, `rebuild_scene_full`, `commit_layout_drag`, `rotate_units`, `record_circuit_edit`, `handle_ipc_wire_request`, `validate_ipc_board`, `handle_ipc_envelope`, `handle_ipc_request`, `undo`, `redo`, `save_to_disk`, `export_handoff`).
+- `[session.rs:ExternalSyncAction]`, `[session.rs:UndoHistory]`, and `[session.rs:DocumentSession]` (`new`, `open`, `canonical_circuit_path`, `is_dirty`, `is_circuit_dirty`, `scene_refresh_count`, `last_synced_hashes`, `external_conflict`, `external_reload_count`, `check_external_disk_changes`, `apply_disk_check`, `resolve_conflict_reload`, `resolve_conflict_keep_local`, `rebuild_scene`, `rebuild_scene_full`, `commit_layout_drag`, `rotate_units`, `record_circuit_edit`, `handle_ipc_wire_request`, `validate_ipc_circuit`, `handle_ipc_envelope`, `handle_ipc_request`, `undo`, `redo`, `save_to_disk`, `export_handoff`).
 - `[viewport.rs:DEFAULT_VIEWPORT_WIDTH_PX]` (`1440.0`), `[viewport.rs:DEFAULT_VIEWPORT_HEIGHT_PX]` (`900.0`), `[viewport.rs:camera_bounds]`, `[viewport.rs:build_viewport_state]`, `[viewport.rs:handle_live_ipc_wire_request]`, and `[viewport.rs:handle_viewport_request]`.
 - `[ipc.rs:IpcCommand]`, `[ipc.rs:IpcBindError]`, `[ipc.rs:IpcSocketLock]`, `[ipc.rs:BoundIpcListener]`, `[ipc.rs:bind_single_instance_listener]`, `[ipc.rs:handle_ipc_connection]`, `[ipc.rs:IpcRuntime]`, and `[ipc.rs:start_gpui_ipc_server]`.
-- `[watcher.rs:DEFAULT_DEBOUNCE_MS]` (`150`), `[watcher.rs:WatchedFileKind]`, `[watcher.rs:BoardFileHashes]`, `[watcher.rs:ExternalDiskSnapshot]`, `[watcher.rs:DiskCheckOutcome]`, `[watcher.rs:ExternalConflict]`, `[watcher.rs:inspect_disk_changes]`, `[watcher.rs:event_touches_watched_board]`, `[watcher.rs:BoardFileWatcher]`, `[watcher.rs:WatcherRuntime]`, and `[watcher.rs:start_gpui_file_watcher]`.
+- `[watcher.rs:DEFAULT_DEBOUNCE_MS]` (`150`), `[watcher.rs:WatchedFileKind]`, `[watcher.rs:CircuitFileHashes]`, `[watcher.rs:ExternalDiskSnapshot]`, `[watcher.rs:DiskCheckOutcome]`, `[watcher.rs:ExternalConflict]`, `[watcher.rs:inspect_disk_changes]`, `[watcher.rs:event_touches_watched_circuit]`, `[watcher.rs:CircuitFileWatcher]`, `[watcher.rs:WatcherRuntime]`, and `[watcher.rs:start_gpui_file_watcher]`.
 
 ## Invariants
 
@@ -62,19 +62,19 @@ Core implementation of the native macOS `netloom-gui` desktop application and li
 - **Session Undo/Dirty Tracking, External Sync & IPC**:
   - `[session.rs:DocumentSession::is_dirty]` is true iff `circuit_dirty || layout_state.is_dirty()`. `[session.rs:UndoHistory::push]` clears `redo_stack` and invalidates `saved_depth` when branching past a saved state.
   - `[session.rs:DocumentSession::apply_disk_check]` suppresses unchanged BLAKE3 hashes; if `is_dirty()`, preserves in-memory edits and records `ExternalConflict` instead of reloading; if clean, reloads from disk, resets `undo_history`, and increments `external_reload_count`.
-  - `[session.rs:DocumentSession::validate_ipc_board]` canonicalizes `envelope.board` and rejects mismatches against `canonical_circuit_path` with `ErrorCode::BoardMismatch`. `[viewport.rs:handle_live_ipc_wire_request]` validates the board path before routing viewport requests to `[viewport.rs:handle_viewport_request]` and all other requests to `[session.rs:DocumentSession::handle_ipc_request]`.
+  - `[session.rs:DocumentSession::validate_ipc_circuit]` canonicalizes `envelope.circuit` and rejects mismatches against `canonical_circuit_path` with `ErrorCode::CircuitMismatch`. `[viewport.rs:handle_live_ipc_wire_request]` validates the board path before routing viewport requests to `[viewport.rs:handle_viewport_request]` and all other requests to `[session.rs:DocumentSession::handle_ipc_request]`.
   - `[ipc.rs:bind_single_instance_listener]` acquires a non-blocking exclusive `File::try_lock()` on `ipc_lock_path(&sock_path)` before unlinking any stale socket, returning `IpcBindError::AlreadyRunning` on contention, and enforces `0o700` on the parent directory and `0o600` on the socket.
   - `[watcher.rs:inspect_disk_changes]` reads all three sibling board files (`circuit_yaml`, `symbols_kicad_sym`, `layout_yaml`) under a single shared advisory lock before hashing, returning `DiskCheckOutcome::Unchanged` without parsing when hashes match `last_synced`.
 
 ## Side Effects
 
 - **Disk I/O & Advisory File Locking**:
-  - `[app.rs:LoadedBoard::open]` and `[session.rs:DocumentSession::open]` read board files from disk via `BoardStore`.
-  - `[session.rs:DocumentSession::save_to_disk]` writes dirty `circuit.yaml` and/or `layout.yaml` via `BoardStore` / `[layout_state.rs:LayoutState::save]` and re-reads written files (`std::fs::read`) to update `last_synced_hashes`.
+  - `[app.rs:LoadedCircuit::open]` and `[session.rs:DocumentSession::open]` read board files from disk via `CircuitStore`.
+  - `[session.rs:DocumentSession::save_to_disk]` writes dirty `circuit.yaml` and/or `layout.yaml` via `CircuitStore` / `[layout_state.rs:LayoutState::save]` and re-reads written files (`std::fs::read`) to update `last_synced_hashes`.
   - `[session.rs:DocumentSession::handle_ipc_request]` writes `symbols.kicad_sym` on successful `Request::SymbolRefresh`, writes dirty files on `Request::Save`, and exports KiCad handoff artifacts on `Request::Export` (`[session.rs:DocumentSession::export_handoff]`).
-  - `[watcher.rs:acquire_shared_lock_if_possible]` creates/opens `paths.lock_file` and acquires `File::lock_shared()` for `[watcher.rs:BoardFileHashes::read_from_disk]` and `[watcher.rs:inspect_disk_changes]`.
+  - `[watcher.rs:acquire_shared_lock_if_possible]` creates/opens `paths.lock_file` and acquires `File::lock_shared()` for `[watcher.rs:CircuitFileHashes::read_from_disk]` and `[watcher.rs:inspect_disk_changes]`.
 - **OS Watchers, Unix Sockets & Subprocesses**:
-  - `[watcher.rs:BoardFileWatcher::start]` registers a non-recursive OS filesystem watcher via `notify_debouncer_mini` on the board's parent directory; `[watcher.rs:start_gpui_file_watcher]` spawns foreground and background GPUI async tasks that deliver disk-check outcomes to `SchematicView::handle_disk_check_outcome`.
+  - `[watcher.rs:CircuitFileWatcher::start]` registers a non-recursive OS filesystem watcher via `notify_debouncer_mini` on the board's parent directory; `[watcher.rs:start_gpui_file_watcher]` spawns foreground and background GPUI async tasks that deliver disk-check outcomes to `SchematicView::handle_disk_check_outcome`.
   - `[ipc.rs:bind_single_instance_listener]` creates parent dirs (`0o700`), creates/exclusively locks `ipc.lock`, unlinks stale sockets, binds `AF_UNIX` `UnixListener` (`0o600`); `[ipc.rs:IpcSocketLock::drop]` removes `sock_path` from the filesystem. `[ipc.rs:start_gpui_ipc_server]` spawns detached background accept/connection tasks and a foreground GPUI dispatcher task.
   - `[hud.rs:open_local_datasheet]` and `[hud.rs:open_external_url]` spawn macOS `open` subprocesses via `std::process::Command`.
 - **In-Memory Database, UI & Global State**:

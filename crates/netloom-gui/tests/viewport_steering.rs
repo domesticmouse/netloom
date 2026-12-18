@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use futures_channel::oneshot;
 use netloom_core::error::ErrorCode;
-use netloom_core::ipc::canonicalize_board_circuit_path;
+use netloom_core::ipc::canonicalize_circuit_path;
 use netloom_core::protocol::{
     ExecutionMode, IpcEnvelope, Request, Response, ResponseData, ReviewTargetSpec, ViewportDrawer,
     ViewportStatus, ViewportTargetKind,
@@ -289,7 +289,7 @@ impl LiveViewportTestServer {
             .expect("set write timeout");
 
         let envelope = IpcEnvelope {
-            board: board_path.map(canonicalize_board_circuit_path),
+            circuit: board_path.map(canonicalize_circuit_path),
             request,
         };
         let mut line = serde_json::to_string(&envelope).expect("serialize envelope");
@@ -698,6 +698,6 @@ fn live_ipc_viewport_state_focus_highlight_and_clear_gate() {
     assert!(!mismatch.ok);
     assert_eq!(
         mismatch.error.as_ref().map(|e| e.code),
-        Some(ErrorCode::BoardMismatch)
+        Some(ErrorCode::CircuitMismatch)
     );
 }

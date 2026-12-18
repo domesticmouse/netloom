@@ -16,7 +16,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use gpui_kit::{App, AsyncApp, Global, Task, WeakEntity};
 use netloom_core::model::{Circuit, SheetLayout};
-use netloom_core::persistence::BoardPaths;
+use netloom_core::persistence::CircuitPaths;
 use netloom_core::symbol::SymbolLibrary;
 use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, Debouncer, new_debouncer};
@@ -42,7 +42,7 @@ pub enum WatchedFileKind {
 
 impl WatchedFileKind {
     /// Returns the concrete sibling filename for this file kind on `paths`.
-    pub fn file_name(self, paths: &BoardPaths) -> String {
+    pub fn file_name(self, paths: &CircuitPaths) -> String {
         let path = match self {
             Self::Circuit => &paths.circuit_yaml,
             Self::Symbols => &paths.symbols_kicad_sym,
@@ -68,7 +68,7 @@ impl WatchedFileKind {
 /// `None` indicates the file did not exist on disk at the time of the snapshot (for example,
 /// `<board>.layout.yaml` is optional).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct BoardFileHashes {
+pub struct CircuitFileHashes {
     /// `BLAKE3` digest of `<board>.circuit.yaml`, or `None` if absent.
     pub circuit: Option<[u8; 32]>,
     /// `BLAKE3` digest of `<board>.symbols.kicad_sym`, or `None` if absent.
@@ -77,7 +77,7 @@ pub struct BoardFileHashes {
     pub layout: Option<[u8; 32]>,
 }
 
-impl BoardFileHashes {
+impl CircuitFileHashes {
     /// Computes the `BLAKE3` content hash of raw file bytes.
     pub fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
         *blake3::hash(bytes).as_bytes()
@@ -85,7 +85,7 @@ impl BoardFileHashes {
 
     /// Reads and hashes all three sibling board files from disk under a shared advisory lock
     /// on `<board>.circuit.yaml.lock`.
-    pub fn read_from_disk(paths: &BoardPaths) -> Result<Self, io::Error> {
+    pub fn read_from_disk(paths: &CircuitPaths) -> Result<Self, io::Error> {
         let _lock = acquire_shared_lock_if_possible(paths)?;
         let circuit = read_optional_bytes(&paths.circuit_yaml)?.map(|b| Self::hash_bytes(&b));
         let symbols = read_optional_bytes(&paths.symbols_kicad_sym)?.map(|b| Self::hash_bytes(&b));
@@ -122,7 +122,7 @@ impl BoardFileHashes {
 #[derive(Debug, Clone)]
 pub struct ExternalDiskSnapshot {
     /// `BLAKE3` digests of the exact raw bytes parsed into this snapshot.
-    pub hashes: BoardFileHashes,
+    pub hashes: CircuitFileHashes,
     /// Which sibling file kinds changed relative to the previously synced hashes.
     pub changed_files: Vec<WatchedFileKind>,
     /// Parsed `<board>.circuit.yaml`.
@@ -153,15 +153,15 @@ pub struct ExternalConflict {
     /// Human-readable filenames of the changed sibling files.
     pub changed_file_names: Vec<String>,
     /// Disk `BLAKE3` digests observed for this conflict.
-    pub disk_hashes: BoardFileHashes,
+    pub disk_hashes: CircuitFileHashes,
 }
 
 impl ExternalConflict {
     /// Builds conflict metadata from `changed_files`, `disk_hashes`, and `paths`.
     pub fn new(
         changed_files: Vec<WatchedFileKind>,
-        disk_hashes: BoardFileHashes,
-        paths: &BoardPaths,
+        disk_hashes: CircuitFileHashes,
+        paths: &CircuitPaths,
     ) -> Self {
         let changed_file_names = changed_files
             .iter()
@@ -177,7 +177,7 @@ impl ExternalConflict {
     /// Returns a concise summary string listing the externally modified files.
     pub fn summary(&self) -> String {
         if self.changed_file_names.is_empty() {
-            "Board files changed on disk".to_owned()
+            "Circuit files changed on disk".to_owned()
         } else {
             format!("{} changed on disk", self.changed_file_names.join(", "))
         }
@@ -187,7 +187,10 @@ impl ExternalConflict {
 /// Acquires a shared advisory lock on `<board>.circuit.yaml.lock`, reads the raw bytes of all
 /// three sibling files, computes their `BLAKE3` hashes, and parses the board only when the
 /// content hashes actually differ from `last_synced`.
-pub fn inspect_disk_changes(paths: &BoardPaths, last_synced: &BoardFileHashes) -> DiskCheckOutcome {
+pub fn inspect_disk_changes(
+    paths: &CircuitPaths,
+    last_synced: &CircuitFileHashes,
+) -> DiskCheckOutcome {
     let _lock = match acquire_shared_lock_if_possible(paths) {
         Ok(guard) => guard,
         Err(err) => {
@@ -226,10 +229,10 @@ pub fn inspect_disk_changes(paths: &BoardPaths, last_synced: &BoardFileHashes) -
         }
     };
 
-    let disk_hashes = BoardFileHashes {
-        circuit: circuit_bytes.as_deref().map(BoardFileHashes::hash_bytes),
-        symbols: symbols_bytes.as_deref().map(BoardFileHashes::hash_bytes),
-        layout: layout_bytes.as_deref().map(BoardFileHashes::hash_bytes),
+    let disk_hashes = CircuitFileHashes {
+        circuit: circuit_bytes.as_deref().map(CircuitFileHashes::hash_bytes),
+        symbols: symbols_bytes.as_deref().map(CircuitFileHashes::hash_bytes),
+        layout: layout_bytes.as_deref().map(CircuitFileHashes::hash_bytes),
     };
 
     if !last_synced.is_changed(&disk_hashes) {
@@ -251,8 +254,8 @@ pub fn inspect_disk_changes(paths: &BoardPaths, last_synced: &BoardFileHashes) -
 }
 
 fn parse_external_snapshot(
-    paths: &BoardPaths,
-    hashes: BoardFileHashes,
+    paths: &CircuitPaths,
+    hashes: CircuitFileHashes,
     changed_files: Vec<WatchedFileKind>,
     circuit_bytes: Option<&[u8]>,
     symbols_bytes: Option<&[u8]>,
@@ -308,8 +311,8 @@ fn parse_external_snapshot(
 
 /// Returns `true` if a filesystem event for `event_path` could affect any of the three watched
 /// sibling board files (or is a parent-directory rescan event).
-pub fn event_touches_watched_board(
-    paths: &BoardPaths,
+pub fn event_touches_watched_circuit(
+    paths: &CircuitPaths,
     watched_dir: &Path,
     event_path: &Path,
 ) -> bool {
@@ -331,17 +334,17 @@ pub fn event_touches_watched_board(
 /// directory without `tokio`.
 ///
 /// Dropping this handle stops the underlying OS file watcher and closes the notification channel.
-pub struct BoardFileWatcher {
+pub struct CircuitFileWatcher {
     _debouncer: Debouncer<RecommendedWatcher>,
     watched_dir: PathBuf,
 }
 
-impl BoardFileWatcher {
+impl CircuitFileWatcher {
     /// Starts watching the parent directory of `paths` via `notify-debouncer-mini` (`FSEvents` on
     /// macOS) and returns the watcher guard paired with an `async_channel::Receiver<()>` signaled
     /// whenever any watched sibling file (or rescan event) occurs.
     pub fn start(
-        paths: BoardPaths,
+        paths: CircuitPaths,
         debounce: Duration,
     ) -> Result<(Self, async_channel::Receiver<()>)> {
         let raw_parent = paths
@@ -358,7 +361,7 @@ impl BoardFileWatcher {
             Ok(DebouncedEventBatch::Events(events)) => {
                 let relevant = events.is_empty()
                     || events.iter().any(|ev| {
-                        event_touches_watched_board(&paths, &watched_dir_for_cb, &ev.path)
+                        event_touches_watched_circuit(&paths, &watched_dir_for_cb, &ev.path)
                     });
                 if relevant {
                     let _ = tx.try_send(());
@@ -393,10 +396,10 @@ impl BoardFileWatcher {
     }
 }
 
-/// GPUI `Global` owning the active `FSEvents` [`BoardFileWatcher`] and foreground GCD dispatcher
+/// GPUI `Global` owning the active `FSEvents` [`CircuitFileWatcher`] and foreground GCD dispatcher
 /// `Task` so the watcher stays alive for the application lifetime and cancels cleanly on exit.
 pub struct WatcherRuntime {
-    watcher: BoardFileWatcher,
+    watcher: CircuitFileWatcher,
     _dispatcher_task: Task<()>,
 }
 
@@ -413,12 +416,12 @@ impl WatcherRuntime {
 /// over `async_channel` onto GPUI's foreground main thread while running locked `BLAKE3` hashing
 /// and parsing on `BackgroundExecutor`.
 pub fn start_gpui_file_watcher(
-    paths: BoardPaths,
+    paths: CircuitPaths,
     view: WeakEntity<SchematicView>,
     cx: &mut App,
 ) -> Result<WatcherRuntime> {
     let (watcher, rx) =
-        BoardFileWatcher::start(paths.clone(), Duration::from_millis(DEFAULT_DEBOUNCE_MS))?;
+        CircuitFileWatcher::start(paths.clone(), Duration::from_millis(DEFAULT_DEBOUNCE_MS))?;
 
     let dispatcher_task = cx.spawn(async move |cx: &mut AsyncApp| {
         while rx.recv().await.is_ok() {
@@ -461,7 +464,7 @@ fn read_optional_bytes(path: &Path) -> Result<Option<Vec<u8>>, io::Error> {
     }
 }
 
-fn acquire_shared_lock_if_possible(paths: &BoardPaths) -> Result<Option<File>, io::Error> {
+fn acquire_shared_lock_if_possible(paths: &CircuitPaths) -> Result<Option<File>, io::Error> {
     if let Some(parent) = paths.lock_file.parent()
         && !parent.as_os_str().is_empty()
         && !parent.exists()
@@ -510,12 +513,12 @@ mod tests {
         let dir = TempDir::new().unwrap();
 
         // Existing parent directory acquires a shared lock
-        let existing_paths = BoardPaths::from_path(dir.path().join("board"));
+        let existing_paths = CircuitPaths::from_path(dir.path().join("board"));
         let lock = acquire_shared_lock_if_possible(&existing_paths).unwrap();
         assert!(lock.is_some());
 
         // Missing parent directory returns Ok(None) without failing
-        let missing_paths = BoardPaths::from_path(dir.path().join("no_such_dir").join("board"));
+        let missing_paths = CircuitPaths::from_path(dir.path().join("no_such_dir").join("board"));
         let no_lock = acquire_shared_lock_if_possible(&missing_paths).unwrap();
         assert!(no_lock.is_none());
     }

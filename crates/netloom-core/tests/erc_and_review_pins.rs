@@ -6,7 +6,7 @@ use netloom_core::engine::{execute, execute_with_projection};
 use netloom_core::erc::ErcRule;
 use netloom_core::error::ErrorCode;
 use netloom_core::model::{AssemblyBucket, Circuit, PinElectricalType, ReviewTarget, Sourcing};
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::projection::CircuitProjection;
 use netloom_core::protocol::{
     BatchOp, ExecutionMode, PinSpec, QueryValue, Request, Response, ResponseData, ReviewPinAction,
@@ -191,7 +191,7 @@ fn protocol_check_and_waiver_batch_ops_round_trip_yaml_and_sqlite() {
 
     // 5. Round-trip through <board>.circuit.yaml.
     let dir = TempDir::new().expect("temp dir");
-    let store = BoardStore::new(dir.path().join("board.circuit.yaml"));
+    let store = CircuitStore::new(dir.path().join("main.circuit.yaml"));
     store.save_circuit(&circuit).expect("save circuit");
     let reloaded = store.load_circuit().expect("reload circuit");
     assert_eq!(reloaded.erc_waivers, circuit.erc_waivers);
@@ -499,7 +499,7 @@ fn review_pins_add_reply_resolve_orphan_preservation_yaml_and_sqlite() {
     assert!(reply_orphan.ok);
 
     let dir = TempDir::new().expect("temp dir");
-    let store = BoardStore::new(dir.path().join("board.circuit.yaml"));
+    let store = CircuitStore::new(dir.path().join("main.circuit.yaml"));
     store.save_circuit(&circuit).expect("save circuit");
     let reloaded = store.load_circuit().expect("reload circuit");
     assert_eq!(reloaded.review_pins, circuit.review_pins);

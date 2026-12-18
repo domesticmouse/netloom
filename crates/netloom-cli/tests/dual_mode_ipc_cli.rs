@@ -20,9 +20,9 @@ use std::time::Duration;
 
 use netloom_core::engine::execute_with_projection;
 use netloom_core::error::ErrorCode;
-use netloom_core::ipc::{IPC_SOCKET_ENV, canonicalize_board_circuit_path};
+use netloom_core::ipc::{IPC_SOCKET_ENV, canonicalize_circuit_path};
 use netloom_core::model::Circuit;
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::projection::CircuitProjection;
 use netloom_core::protocol::{
     ErrorPayload, ExecutionMode, QueryValue, Request, Response, ResponseData, ResponseMeta,
@@ -59,7 +59,7 @@ fn copy_u1_fixture_to(dir: &Path) -> PathBuf {
 }
 
 struct MockLiveGuiState {
-    store: BoardStore,
+    store: CircuitStore,
     canonical_circuit: PathBuf,
     circuit: Circuit,
     symbols: SymbolLibrary,
@@ -69,11 +69,11 @@ struct MockLiveGuiState {
 
 impl MockLiveGuiState {
     fn open(board_path: &Path) -> Self {
-        let store = BoardStore::new(board_path);
+        let store = CircuitStore::new(board_path);
         let circuit = store.load_circuit().expect("load circuit");
         let symbols = store.load_symbol_library().expect("load symbols");
         let projection = CircuitProjection::from_circuit(&circuit).expect("init projection");
-        let canonical_circuit = canonicalize_board_circuit_path(board_path);
+        let canonical_circuit = canonicalize_circuit_path(board_path);
         Self {
             store,
             canonical_circuit,
@@ -86,8 +86,8 @@ impl MockLiveGuiState {
 
     fn handle(&mut self, wire: WireRequest) -> Response {
         let env = wire.into_envelope();
-        if let Some(target) = &env.board
-            && canonicalize_board_circuit_path(target) != self.canonical_circuit
+        if let Some(target) = &env.circuit
+            && canonicalize_circuit_path(target) != self.canonical_circuit
         {
             return Response::failure_payload(
                 ResponseMeta {
@@ -96,7 +96,7 @@ impl MockLiveGuiState {
                     dirty: self.dirty,
                 },
                 ErrorPayload {
-                    code: ErrorCode::BoardMismatch,
+                    code: ErrorCode::CircuitMismatch,
                     message: "different board open".to_owned(),
                     expected_revision: None,
                     actual_revision: None,
@@ -219,7 +219,7 @@ fn run_cli_json(board_path: &Path, sock_path: &Path, extra_args: &[&str]) -> (bo
     let out = netloom_bin()
         .env(IPC_SOCKET_ENV, sock_path)
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "--output-preset",
             "agent",
@@ -289,7 +289,7 @@ fn cli_dual_mode_routes_live_ipc_and_falls_back_to_headless() {
     let mut child = netloom_bin()
         .env(IPC_SOCKET_ENV, &sock_path)
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "--output-preset",
             "agent",
@@ -342,11 +342,11 @@ fn cli_dual_mode_routes_live_ipc_and_falls_back_to_headless() {
     assert!(ok);
     assert_eq!(check_live.meta.mode, ExecutionMode::Ipc);
 
-    // Non-BoardMismatch domain error (e.g. CONFLICT on stale revision) returns over IPC without headless fallback.
+    // Non-CircuitMismatch domain error (e.g. CONFLICT on stale revision) returns over IPC without headless fallback.
     let mut conflict_child = netloom_bin()
         .env(IPC_SOCKET_ENV, &sock_path)
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "--output-preset",
             "agent",
@@ -407,7 +407,7 @@ fn cli_dual_mode_routes_live_ipc_and_falls_back_to_headless() {
     let mut child2 = netloom_bin()
         .env(IPC_SOCKET_ENV, &sock_path)
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "--output-preset",
             "agent",
@@ -443,7 +443,7 @@ fn cli_dual_mode_routes_live_ipc_and_falls_back_to_headless() {
     assert_eq!(
         other_desc.meta.mode,
         ExecutionMode::Headless,
-        "BoardMismatch must transparently fall back to headless"
+        "CircuitMismatch must transparently fall back to headless"
     );
 
     // 5. Shut down GUI IPC server -> CLI falls back to headless and sees persisted nets on disk.

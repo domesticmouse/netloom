@@ -56,7 +56,7 @@ fn cli_check_exit_codes_diagnostic_formats_and_waiver_roundtrip() {
 
     let seed = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "batch",
             "--file",
@@ -70,7 +70,7 @@ fn cli_check_exit_codes_diagnostic_formats_and_waiver_roundtrip() {
     //    yet outputs a valid structured JSON Response with passed=false and 2 errors.
     let check_json = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-preset",
             "agent",
@@ -108,7 +108,7 @@ fn cli_check_exit_codes_diagnostic_formats_and_waiver_roundtrip() {
     // 2. Compact human & agent text outputs + JSONL output.
     let check_human = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-preset",
             "human",
@@ -126,7 +126,7 @@ fn cli_check_exit_codes_diagnostic_formats_and_waiver_roundtrip() {
 
     let check_agent = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-preset",
             "agent",
@@ -140,7 +140,7 @@ fn cli_check_exit_codes_diagnostic_formats_and_waiver_roundtrip() {
 
     let check_jsonl = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-format",
             "jsonl",
@@ -178,7 +178,7 @@ fn cli_check_exit_codes_diagnostic_formats_and_waiver_roundtrip() {
 
     let apply_wvr = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "batch",
             "--file",
@@ -190,7 +190,7 @@ fn cli_check_exit_codes_diagnostic_formats_and_waiver_roundtrip() {
 
     let check_pass = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-preset",
             "agent",
@@ -223,7 +223,7 @@ fn cli_review_pin_add_reply_resolve_orphan_and_sqlite_query() {
 
     let seed = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "batch",
             "--file",
@@ -236,7 +236,7 @@ fn cli_review_pin_add_reply_resolve_orphan_and_sqlite_query() {
     // 1. Add a Review Pin anchored to Component R1.
     let add = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-format",
             "json",
@@ -274,7 +274,7 @@ fn cli_review_pin_add_reply_resolve_orphan_and_sqlite_query() {
     // 2. Reply in agent text mode.
     let reply = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-preset",
             "agent",
@@ -296,7 +296,7 @@ fn cli_review_pin_add_reply_resolve_orphan_and_sqlite_query() {
     // 3. Resolve in human text mode with a note.
     let resolve = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-preset",
             "human",
@@ -324,7 +324,7 @@ fn cli_review_pin_add_reply_resolve_orphan_and_sqlite_query() {
     .unwrap();
     let del = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "batch",
             "--file",
@@ -336,7 +336,7 @@ fn cli_review_pin_add_reply_resolve_orphan_and_sqlite_query() {
 
     let query = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-format",
             "json",
@@ -365,7 +365,7 @@ fn cli_review_pin_add_reply_resolve_orphan_and_sqlite_query() {
     // 5. Reopen the orphaned review pin and add a circuit-wide review pin without --target.
     let reopen = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-format",
             "json",
@@ -386,7 +386,7 @@ fn cli_review_pin_add_reply_resolve_orphan_and_sqlite_query() {
 
     let circuit_pin = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-format",
             "jsonl",
@@ -406,7 +406,7 @@ fn cli_review_pin_add_reply_resolve_orphan_and_sqlite_query() {
     // 6. Missing --target for non-circuit target kind exits non-zero.
     let missing_target = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "review-pin",
             "add",

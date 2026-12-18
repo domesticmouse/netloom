@@ -11,7 +11,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 use netloom_core::model::{PinElectricalType, PinState};
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::protocol::{Response, ResponseData};
 use tempfile::TempDir;
 
@@ -159,7 +159,7 @@ fn cli_symbol_refresh_and_100_percent_offline_multi_unit_instantiation() {
     // 1. Refresh lockfile from KiCad lib dir + local .kicad_sym + inline custom symbol JSON
     let refresh_out = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "--output-format",
             "json",
@@ -194,7 +194,7 @@ fn cli_symbol_refresh_and_100_percent_offline_multi_unit_instantiation() {
     assert_eq!(report.total_locked, 3);
     assert_eq!(report.materialized_custom, vec!["Custom:PJ398SM"]);
 
-    let store = BoardStore::new(&board_path);
+    let store = CircuitStore::new(&board_path);
     let lockfile_before = store
         .load_symbols()
         .expect("load symbols")
@@ -216,7 +216,7 @@ fn cli_symbol_refresh_and_100_percent_offline_multi_unit_instantiation() {
     // 5. Idempotent offline `netloom symbol refresh` with no external paths preserves lockfile bytes
     let offline_refresh = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "--output-preset",
             "agent",
@@ -242,7 +242,7 @@ fn cli_symbol_refresh_and_100_percent_offline_multi_unit_instantiation() {
 fn run_batch_stdin(board_path: &std::path::Path, payload: &str) {
     let mut child = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "--output-format",
             "json",
@@ -269,7 +269,7 @@ fn run_batch_stdin(board_path: &std::path::Path, payload: &str) {
     );
 }
 
-fn assert_offline_loaded_circuit(store: &BoardStore) {
+fn assert_offline_loaded_circuit(store: &CircuitStore) {
     let loaded = store.load_circuit().expect("load circuit offline");
     assert_eq!(loaded.components.len(), 3);
 

@@ -33,7 +33,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use netloom_core::export::JLCPCB_BOM_HEADER;
 use netloom_core::ipc::IPC_SOCKET_ENV;
 use netloom_core::model::{SheetLayout, UnitPlacement};
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::symbol::sexpr::SExpr;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -73,7 +73,7 @@ fn copy_fixture_to(dest: &Path) -> PathBuf {
 fn run_netloom_json(board: &Path, args: &[&str]) -> Value {
     let output = Command::new(netloom_bin())
         .arg("--headless")
-        .arg("--board")
+        .arg("--circuit")
         .arg(board)
         .args(["--output-format", "json"])
         .args(args)
@@ -535,7 +535,7 @@ fn phase4_committed_fixture_erc_export_and_full_reference_parity() {
 
     // 6. Populate custom `<board>.layout.yaml` with rotations/mirrors -> `.net`/BOM remain
     //    byte-identical and `kicad-cli` ERC + netlist parity still pass 100%.
-    let store = BoardStore::new(&board);
+    let store = CircuitStore::new(&board);
     let circuit = store.load_circuit().expect("load circuit");
     let mut layout = SheetLayout::default();
     let mut idx = 0usize;
@@ -610,7 +610,7 @@ impl McpClient {
             .env(IPC_SOCKET_ENV, sock)
             .args([
                 "--headless",
-                "--board",
+                "--circuit",
                 board.to_str().expect("board"),
                 "mcp",
             ])

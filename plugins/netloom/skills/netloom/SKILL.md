@@ -30,7 +30,7 @@ Before calling `batch`:
 
 1. Call `describe` (with `search` for targeted lookups) or `query` (read-only SQL against `blocks`, `components`, `units`, `pins`, `nets`, `erc_waivers`, `review_pins`, `sourcing`).
 2. Record the exact entity IDs/names and the current `meta.revision`.
-3. If the stage requires new KiCad **Symbol Definitions** not yet in `<board>.symbols.kicad_sym`, call `symbol_refresh` first so **Component** instantiation eagerly populates all **Units** and **Pins**.
+3. If the stage requires new KiCad **Symbol Definitions** not yet in `<circuit>.symbols.kicad_sym`, call `symbol_refresh` first so **Component** instantiation eagerly populates all **Units** and **Pins**.
 
 **Done when:** Every target **Block**, **Component**, **Unit**, **Pin**, **Net**, and `expected_revision` in the planned `batch` is verified against live state.
 

@@ -43,18 +43,18 @@ fn default_datasheets_dir() -> String {
 
 /// Parameters for tools that only accept an optional board path override (`check`, `save`, `viewport_state`).
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct BoardOnlyParams {
-    /// Optional path to `<board>.circuit.yaml` or `<board>` stem (defaults to server `--board`).
+pub struct CircuitOnlyParams {
+    /// Optional path to `<circuit>.circuit.yaml` or `<circuit>` stem (defaults to server `--circuit`).
     #[serde(default)]
-    pub board: Option<String>,
+    pub circuit: Option<String>,
 }
 
 /// Parameters for the `describe` tool.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct DescribeParams {
-    /// Optional path to `<board>.circuit.yaml` or `<board>` stem (defaults to server `--board`).
+    /// Optional path to `<circuit>.circuit.yaml` or `<circuit>` stem (defaults to server `--circuit`).
     #[serde(default)]
-    pub board: Option<String>,
+    pub circuit: Option<String>,
     /// Optional case-insensitive substring filter across Blocks, Components, Sourcing, and Nets.
     #[serde(default)]
     pub search: Option<String>,
@@ -63,9 +63,9 @@ pub struct DescribeParams {
 /// Parameters for the `query` tool.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QueryParams {
-    /// Optional path to `<board>.circuit.yaml` or `<board>` stem (defaults to server `--board`).
+    /// Optional path to `<circuit>.circuit.yaml` or `<circuit>` stem (defaults to server `--circuit`).
     #[serde(default)]
-    pub board: Option<String>,
+    pub circuit: Option<String>,
     /// Read-only SQL query (`SELECT`, `WITH`, `VALUES`, `EXPLAIN`) against the `:memory:` Circuit projection.
     pub sql: String,
 }
@@ -73,9 +73,9 @@ pub struct QueryParams {
 /// Parameters for the `batch` tool.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct BatchParams {
-    /// Optional path to `<board>.circuit.yaml` or `<board>` stem (defaults to server `--board`).
+    /// Optional path to `<circuit>.circuit.yaml` or `<circuit>` stem (defaults to server `--circuit`).
     #[serde(default)]
-    pub board: Option<String>,
+    pub circuit: Option<String>,
     /// Optional optimistic concurrency guard; fails with `CONFLICT` if Circuit revision differs.
     #[serde(default)]
     pub expected_revision: Option<u64>,
@@ -89,9 +89,9 @@ pub struct BatchParams {
 /// Parameters for the `export` tool (KiCad 10 `.net`, `.kicad_sch`, and JLCPCB BOM CSV handoff).
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ExportParams {
-    /// Optional path to `<board>.circuit.yaml` or `<board>` stem (defaults to server `--board`).
+    /// Optional path to `<circuit>.circuit.yaml` or `<circuit>` stem (defaults to server `--circuit`).
     #[serde(default)]
-    pub board: Option<String>,
+    pub circuit: Option<String>,
     /// Export deterministic KiCad 10 netlist (`.net`, version E).
     #[serde(default)]
     pub net: bool,
@@ -109,9 +109,9 @@ pub struct ExportParams {
 /// Parameters for the `review_pin` tool.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReviewPinParams {
-    /// Optional path to `<board>.circuit.yaml` or `<board>` stem (defaults to server `--board`).
+    /// Optional path to `<circuit>.circuit.yaml` or `<circuit>` stem (defaults to server `--circuit`).
     #[serde(default)]
-    pub board: Option<String>,
+    pub circuit: Option<String>,
     /// Review Pin collaboration action (`add`, `reply`, or `resolve`).
     #[serde(flatten)]
     pub action: ReviewPinAction,
@@ -120,9 +120,9 @@ pub struct ReviewPinParams {
 /// Parameters for the `symbol_refresh` tool.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct SymbolRefreshParams {
-    /// Optional path to `<board>.circuit.yaml` or `<board>` stem (defaults to server `--board`).
+    /// Optional path to `<circuit>.circuit.yaml` or `<circuit>` stem (defaults to server `--circuit`).
     #[serde(default)]
-    pub board: Option<String>,
+    pub circuit: Option<String>,
     /// KiCad 10 symbol library directories containing `<LibName>.kicad_sym` files.
     #[serde(default)]
     pub kicad_lib_dirs: Vec<String>,
@@ -163,9 +163,9 @@ pub struct PartsDatasheetParams {
 /// Parameters for the `viewport_focus` tool.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ViewportFocusParams {
-    /// Optional path to `<board>.circuit.yaml` or `<board>` stem (defaults to server `--board`).
+    /// Optional path to `<circuit>.circuit.yaml` or `<circuit>` stem (defaults to server `--circuit`).
     #[serde(default)]
-    pub board: Option<String>,
+    pub circuit: Option<String>,
     /// Target Component, Unit, Block, or Net addressed by UUID or name (e.g., `"U1"`, `"U1.1"`, `"PRE"`).
     pub target: String,
 }
@@ -173,9 +173,9 @@ pub struct ViewportFocusParams {
 /// Parameters for the `viewport_highlight` tool.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ViewportHighlightParams {
-    /// Optional path to `<board>.circuit.yaml` or `<board>` stem (defaults to server `--board`).
+    /// Optional path to `<circuit>.circuit.yaml` or `<circuit>` stem (defaults to server `--circuit`).
     #[serde(default)]
-    pub board: Option<String>,
+    pub circuit: Option<String>,
     /// One or more target Components, Units, or Nets addressed by UUID or name.
     #[serde(default)]
     pub targets: Vec<String>,
@@ -187,33 +187,33 @@ pub struct ViewportHighlightParams {
 /// MCP server handler exposing all 13 dual-mode Netloom tools over `stdio`.
 #[derive(Clone)]
 pub struct NetloomMcpServer {
-    default_board: PathBuf,
+    default_circuit: PathBuf,
     dispatch_options: DispatchOptions,
     tool_router: ToolRouter<Self>,
 }
 
 impl NetloomMcpServer {
-    /// Creates a new `NetloomMcpServer` bound to `default_board` and `dispatch_options`.
-    pub fn new(default_board: PathBuf, dispatch_options: DispatchOptions) -> Self {
+    /// Creates a new `NetloomMcpServer` bound to `default_circuit` and `dispatch_options`.
+    pub fn new(default_circuit: PathBuf, dispatch_options: DispatchOptions) -> Self {
         Self {
-            default_board,
+            default_circuit,
             dispatch_options,
             tool_router: Self::tool_router(),
         }
     }
 
-    fn resolve_board(&self, override_board: Option<&str>) -> PathBuf {
-        override_board
+    fn resolve_circuit(&self, override_circuit: Option<&str>) -> PathBuf {
+        override_circuit
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map_or_else(|| self.default_board.clone(), PathBuf::from)
+            .map_or_else(|| self.default_circuit.clone(), PathBuf::from)
     }
 
-    async fn dispatch(&self, board: Option<&str>, request: Request) -> CallToolResult {
-        let board_path = self.resolve_board(board);
+    async fn dispatch(&self, circuit: Option<&str>, request: Request) -> CallToolResult {
+        let circuit_path = self.resolve_circuit(circuit);
         let opts = self.dispatch_options.clone();
         let response = match tokio::task::spawn_blocking(move || {
-            dispatch_dual_mode(&board_path, request, &opts)
+            dispatch_dual_mode(&circuit_path, request, &opts)
         })
         .await
         {
@@ -235,7 +235,7 @@ impl NetloomMcpServer {
     )]
     async fn describe(&self, Parameters(params): Parameters<DescribeParams>) -> CallToolResult {
         self.dispatch(
-            params.board.as_deref(),
+            params.circuit.as_deref(),
             Request::Describe {
                 search: params.search,
             },
@@ -251,8 +251,11 @@ impl NetloomMcpServer {
         annotations(read_only_hint = true, idempotent_hint = true)
     )]
     async fn query(&self, Parameters(params): Parameters<QueryParams>) -> CallToolResult {
-        self.dispatch(params.board.as_deref(), Request::Query { sql: params.sql })
-            .await
+        self.dispatch(
+            params.circuit.as_deref(),
+            Request::Query { sql: params.sql },
+        )
+        .await
     }
 
     /// Evaluates deterministic Electrical Rules Check (ERC) against the Circuit.
@@ -262,8 +265,9 @@ impl NetloomMcpServer {
         output_schema = schema_for_output::<Response>(),
         annotations(read_only_hint = true, idempotent_hint = true)
     )]
-    async fn check(&self, Parameters(params): Parameters<BoardOnlyParams>) -> CallToolResult {
-        self.dispatch(params.board.as_deref(), Request::Check).await
+    async fn check(&self, Parameters(params): Parameters<CircuitOnlyParams>) -> CallToolResult {
+        self.dispatch(params.circuit.as_deref(), Request::Check)
+            .await
     }
 
     /// Atomically applies a batch of Circuit mutations with optional optimistic concurrency check.
@@ -274,7 +278,7 @@ impl NetloomMcpServer {
         annotations(destructive_hint = false, idempotent_hint = false)
     )]
     async fn batch(&self, Parameters(params): Parameters<BatchParams>) -> CallToolResult {
-        let board_path = self.resolve_board(params.board.as_deref());
+        let circuit_path = self.resolve_circuit(params.circuit.as_deref());
         let opts = self.dispatch_options.clone();
         let save_after = params.save;
         let request = Request::Batch {
@@ -282,9 +286,9 @@ impl NetloomMcpServer {
             ops: params.ops,
         };
         let response = match tokio::task::spawn_blocking(move || {
-            let mut resp = dispatch_dual_mode(&board_path, request, &opts);
+            let mut resp = dispatch_dual_mode(&circuit_path, request, &opts);
             if save_after && resp.ok && resp.meta.mode == ExecutionMode::Ipc {
-                let save_resp = dispatch_dual_mode(&board_path, Request::Save, &opts);
+                let save_resp = dispatch_dual_mode(&circuit_path, Request::Save, &opts);
                 if save_resp.ok {
                     resp.meta.dirty = save_resp.meta.dirty;
                 } else {
@@ -308,8 +312,9 @@ impl NetloomMcpServer {
         output_schema = schema_for_output::<Response>(),
         annotations(idempotent_hint = true)
     )]
-    async fn save(&self, Parameters(params): Parameters<BoardOnlyParams>) -> CallToolResult {
-        self.dispatch(params.board.as_deref(), Request::Save).await
+    async fn save(&self, Parameters(params): Parameters<CircuitOnlyParams>) -> CallToolResult {
+        self.dispatch(params.circuit.as_deref(), Request::Save)
+            .await
     }
 
     /// Exports deterministic KiCad 10 handoff artifacts (`.net` netlist, flattened `.kicad_sch`
@@ -322,7 +327,7 @@ impl NetloomMcpServer {
     )]
     async fn export(&self, Parameters(params): Parameters<ExportParams>) -> CallToolResult {
         self.dispatch(
-            params.board.as_deref(),
+            params.circuit.as_deref(),
             Request::Export {
                 net: params.net,
                 sch: params.sch,
@@ -342,7 +347,7 @@ impl NetloomMcpServer {
     )]
     async fn review_pin(&self, Parameters(params): Parameters<ReviewPinParams>) -> CallToolResult {
         self.dispatch(
-            params.board.as_deref(),
+            params.circuit.as_deref(),
             Request::ReviewPin {
                 action: params.action,
             },
@@ -350,10 +355,10 @@ impl NetloomMcpServer {
         .await
     }
 
-    /// Refreshes the flattened `<board>.symbols.kicad_sym` lockfile.
+    /// Refreshes the flattened `<circuit>.symbols.kicad_sym` lockfile.
     #[tool(
         name = "symbol_refresh",
-        description = "Refresh the flattened <board>.symbols.kicad_sym Symbol Definition lockfile from KiCad 10 library directories, local .kicad_sym files, and/or inline custom symbol specs.",
+        description = "Refresh the flattened <circuit>.symbols.kicad_sym Symbol Definition lockfile from KiCad 10 library directories, local .kicad_sym files, and/or inline custom symbol specs.",
         output_schema = schema_for_output::<Response>(),
         annotations(destructive_hint = false, idempotent_hint = true)
     )]
@@ -362,7 +367,7 @@ impl NetloomMcpServer {
         Parameters(params): Parameters<SymbolRefreshParams>,
     ) -> CallToolResult {
         self.dispatch(
-            params.board.as_deref(),
+            params.circuit.as_deref(),
             Request::SymbolRefresh {
                 kicad_lib_dirs: params.kicad_lib_dirs,
                 local_sym_files: params.local_sym_files,
@@ -434,9 +439,9 @@ impl NetloomMcpServer {
     )]
     async fn viewport_state(
         &self,
-        Parameters(params): Parameters<BoardOnlyParams>,
+        Parameters(params): Parameters<CircuitOnlyParams>,
     ) -> CallToolResult {
-        self.dispatch(params.board.as_deref(), Request::ViewportState)
+        self.dispatch(params.circuit.as_deref(), Request::ViewportState)
             .await
     }
 
@@ -452,7 +457,7 @@ impl NetloomMcpServer {
         Parameters(params): Parameters<ViewportFocusParams>,
     ) -> CallToolResult {
         self.dispatch(
-            params.board.as_deref(),
+            params.circuit.as_deref(),
             Request::ViewportFocus {
                 target: params.target,
             },
@@ -472,7 +477,7 @@ impl NetloomMcpServer {
         Parameters(params): Parameters<ViewportHighlightParams>,
     ) -> CallToolResult {
         self.dispatch(
-            params.board.as_deref(),
+            params.circuit.as_deref(),
             Request::ViewportHighlight {
                 targets: params.targets,
                 clear: params.clear,
@@ -530,7 +535,7 @@ fn internal_join_error(err: &tokio::task::JoinError) -> Response {
 }
 
 /// Initializes `stderr`-only `tracing_subscriber` and runs the `netloom mcp` stdio server.
-pub fn run_mcp_server(default_board: PathBuf, dispatch_options: DispatchOptions) -> Result<()> {
+pub fn run_mcp_server(default_circuit: PathBuf, dispatch_options: DispatchOptions) -> Result<()> {
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -539,7 +544,7 @@ pub fn run_mcp_server(default_board: PathBuf, dispatch_options: DispatchOptions)
         .try_init();
 
     tracing::info!(
-        board = %default_board.display(),
+        circuit = %default_circuit.display(),
         force_headless = dispatch_options.force_headless,
         "starting netloom stdio MCP server"
     );
@@ -550,7 +555,7 @@ pub fn run_mcp_server(default_board: PathBuf, dispatch_options: DispatchOptions)
         .context("failed to initialize Tokio runtime for netloom mcp")?;
 
     runtime.block_on(async move {
-        let server = NetloomMcpServer::new(default_board, dispatch_options);
+        let server = NetloomMcpServer::new(default_circuit, dispatch_options);
         let service = server
             .serve(rmcp::transport::stdio())
             .await
@@ -589,7 +594,7 @@ mod tests {
     #[test]
     fn server_info_and_tool_router_expose_all_13_tools_with_schemas() {
         let server = NetloomMcpServer::new(
-            PathBuf::from("board.circuit.yaml"),
+            PathBuf::from("main.circuit.yaml"),
             DispatchOptions::default(),
         );
 
@@ -623,21 +628,21 @@ mod tests {
     }
 
     #[test]
-    fn resolve_board_honors_override_and_trims_whitespace() {
+    fn resolve_circuit_honors_override_and_trims_whitespace() {
         let server = NetloomMcpServer::new(
             PathBuf::from("default.circuit.yaml"),
             DispatchOptions::default(),
         );
         assert_eq!(
-            server.resolve_board(None),
+            server.resolve_circuit(None),
             PathBuf::from("default.circuit.yaml")
         );
         assert_eq!(
-            server.resolve_board(Some("   ")),
+            server.resolve_circuit(Some("   ")),
             PathBuf::from("default.circuit.yaml")
         );
         assert_eq!(
-            server.resolve_board(Some("  custom.circuit.yaml  ")),
+            server.resolve_circuit(Some("  custom.circuit.yaml  ")),
             PathBuf::from("custom.circuit.yaml")
         );
     }

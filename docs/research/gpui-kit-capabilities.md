@@ -1,5 +1,7 @@
 # GPUI Kit Capabilities, API, and Gaps
 
+> **Historical research note:** Pre-implementation research carried over from `gpui-kit-exploration`. See [`docs/spec.md`](../spec.md) and [`docs/adr/`](../adr/) for the implemented Netloom architecture.
+
 **Research date:** 2026-12-16  
 **Target crate:** `gpui-kit` `1.0.0` ([crates.io](https://crates.io/crates/gpui-kit), [GitHub `longbridge/gpui-kit`](https://github.com/longbridge/gpui-kit), [docs](https://gpui-kit.com))  
 **Local environment verified:** `rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo 1.100.0`, macOS 27.2.1 (`aarch64-apple-darwin`), Xcode Command Line Tools at `/Applications/Xcode.app/Contents/Developer`.

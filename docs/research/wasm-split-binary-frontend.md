@@ -1,5 +1,7 @@
 # Split-Binary Architecture: Local CLI Server + GPUI Kit WASM Frontend
 
+> **Historical research note:** Exploratory post-v1 research carried over from `gpui-kit-exploration`. See [`docs/spec.md`](../spec.md) and [`docs/adr/`](../adr/) for the implemented Netloom architecture.
+
 **Status:** Area for further exploration (validated via spikes on `proto/wasm-dual-pane-ide` and `proto/wasm-rts-schematic`)  
 **Date:** 2026-12-18
 

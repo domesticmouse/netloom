@@ -41,7 +41,7 @@ fn cli_export_headless_default_and_individual_formats() {
     let output = Command::new(netloom_bin())
         .args([
             "--headless",
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-format",
             "json",
@@ -85,7 +85,7 @@ fn cli_export_headless_default_and_individual_formats() {
     let net_out = Command::new(netloom_bin())
         .args([
             "--headless",
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-preset",
             "agent",
@@ -107,7 +107,7 @@ fn cli_export_headless_default_and_individual_formats() {
     let bom_out = Command::new(netloom_bin())
         .args([
             "--headless",
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-preset",
             "human",
@@ -129,7 +129,7 @@ fn cli_export_headless_default_and_individual_formats() {
     let sch_out = Command::new(netloom_bin())
         .args([
             "--headless",
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "--output-format",
             "json",
@@ -167,7 +167,7 @@ fn cli_export_is_byte_identical_across_layout_mutation_and_deletion() {
     let status_a = Command::new(netloom_bin())
         .args([
             "--headless",
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "export",
             "--out-dir",
@@ -188,7 +188,7 @@ fn cli_export_is_byte_identical_across_layout_mutation_and_deletion() {
     let status_b = Command::new(netloom_bin())
         .args([
             "--headless",
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "export",
             "--out-dir",
@@ -205,7 +205,7 @@ fn cli_export_is_byte_identical_across_layout_mutation_and_deletion() {
     let status_c = Command::new(netloom_bin())
         .args([
             "--headless",
-            "--board",
+            "--circuit",
             board.to_str().unwrap(),
             "export",
             "--out-dir",

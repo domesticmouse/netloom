@@ -124,7 +124,7 @@ pub fn handle_live_ipc_wire_request(
     wire_request: WireRequest,
 ) -> Response {
     let envelope = wire_request.into_envelope();
-    if let Some(mismatch) = session.validate_ipc_board(&envelope) {
+    if let Some(mismatch) = session.validate_ipc_circuit(&envelope) {
         return mismatch;
     }
 
@@ -293,14 +293,14 @@ mod tests {
     use netloom_core::model::{
         AssemblyBucket, Block, Component, SheetLayout, Sourcing, Unit, UnitPlacement,
     };
-    use netloom_core::persistence::BoardStore;
+    use netloom_core::persistence::CircuitStore;
     use tempfile::TempDir;
 
     use super::*;
 
     fn sample_session() -> (TempDir, DocumentSession) {
         let dir = TempDir::new().unwrap();
-        let store = BoardStore::new(dir.path().join("vp_test"));
+        let store = CircuitStore::new(dir.path().join("vp_test"));
 
         let mut circuit = Circuit::new("vp_test");
         let mut b1 = Block::new("B1", None, None);

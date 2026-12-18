@@ -9,7 +9,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 use netloom_core::error::ErrorCode;
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::protocol::{ExecutionMode, Response, ResponseData};
 use tempfile::TempDir;
 
@@ -108,7 +108,7 @@ fn cli_batch_conflict_roundtrip_and_describe_presets() {
     // 1. Construct multi-unit Circuit via `netloom batch --file --expected-revision 0 --output-format json`
     let out = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "--output-preset",
             "agent",
@@ -136,7 +136,7 @@ fn cli_batch_conflict_roundtrip_and_describe_presets() {
     assert!(!resp.meta.dirty);
 
     // Verify 3-file persistence created .circuit.yaml, .symbols.kicad_sym, and .lock
-    let store = BoardStore::new(&board_path);
+    let store = CircuitStore::new(&board_path);
     assert!(store.paths().circuit_yaml.exists());
     assert!(store.paths().symbols_kicad_sym.exists());
     assert!(store.paths().lock_file.exists());
@@ -144,7 +144,7 @@ fn cli_batch_conflict_roundtrip_and_describe_presets() {
     // 2. Verify CONFLICT on stale expected_revision via `--stdin`
     let mut child = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board_path.to_str().unwrap(),
             "--output-format",
             "json",
@@ -197,7 +197,7 @@ fn assert_describe_outputs(board_path: &std::path::Path) {
     // Human preset with --search TL074
     let human_out = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board,
             "--output-preset",
             "human",
@@ -219,7 +219,7 @@ fn assert_describe_outputs(board_path: &std::path::Path) {
     // Agent preset with --search Thonk
     let agent_out = netloom_bin()
         .args([
-            "--board",
+            "--circuit",
             board,
             "--output-preset",
             "agent",
@@ -240,7 +240,7 @@ fn assert_describe_outputs(board_path: &std::path::Path) {
 
     // JSONL format
     let stream_out = netloom_bin()
-        .args(["--board", board, "--output-format", "jsonl", "describe"])
+        .args(["--circuit", board, "--output-format", "jsonl", "describe"])
         .output()
         .expect("run describe jsonl");
     assert!(stream_out.status.success());
@@ -257,7 +257,7 @@ fn assert_describe_outputs(board_path: &std::path::Path) {
 
     // JSON format
     let envelope_out = netloom_bin()
-        .args(["--board", board, "--output-format", "json", "describe"])
+        .args(["--circuit", board, "--output-format", "json", "describe"])
         .output()
         .expect("run describe json");
     assert!(envelope_out.status.success());

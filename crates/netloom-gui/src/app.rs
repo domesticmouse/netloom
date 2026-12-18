@@ -26,7 +26,7 @@ use gpui_kit::{
 use netloom_core::erc::ErcDiagnostic;
 use netloom_core::ipc::resolve_ipc_socket_path;
 use netloom_core::model::{Circuit, SheetLayout};
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::protocol::{Response, ResponseData, WireRequest};
 use netloom_core::symbol::SymbolLibrary;
 
@@ -81,9 +81,9 @@ use gui_actions::{
 
 /// Loaded board workspace passed into the GPUI window on launch.
 #[derive(Debug, Clone)]
-pub struct LoadedBoard {
+pub struct LoadedCircuit {
     /// Persistence store bound to `<board>.circuit.yaml` / `.symbols.kicad_sym` / `.layout.yaml`.
-    pub store: BoardStore,
+    pub store: CircuitStore,
     /// Canonical layout-free Circuit (read-only in Phase 2 GUI Sheet Layout editing).
     pub circuit: Circuit,
     /// Flattened KiCad 10 Symbol Definition lockfile.
@@ -92,12 +92,12 @@ pub struct LoadedBoard {
     pub layout_state: LayoutState,
 }
 
-impl LoadedBoard {
+impl LoadedCircuit {
     /// Loads a three-file board workspace from disk (`<board>.circuit.yaml`,
     /// `<board>.symbols.kicad_sym`, and optional `<board>.layout.yaml`).
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
-        let store = BoardStore::new(&path);
+        let store = CircuitStore::new(&path);
         let circuit = store.load_circuit().with_context(|| {
             format!(
                 "failed to load circuit from {}",
@@ -170,7 +170,7 @@ pub struct SchematicView {
 
 impl SchematicView {
     /// Constructs the root schematic view from a loaded board workspace.
-    pub fn new(board: LoadedBoard, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(board: LoadedCircuit, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = DocumentSession::new(
             board.store,
             board.circuit,
@@ -1513,13 +1513,13 @@ impl Render for SchematicView {
 
 /// Launches the native macOS `netloom-gui` application window for `board` using the default
 /// single-instance `AF_UNIX` IPC socket path.
-pub fn run_app(board: LoadedBoard) {
+pub fn run_app(board: LoadedCircuit) {
     run_app_with_socket(board, None);
 }
 
 /// Launches the native macOS `netloom-gui` application window for `board`, optionally binding
 /// the single-instance `AF_UNIX` NDJSON IPC server at `ipc_socket`.
-pub fn run_app_with_socket(board: LoadedBoard, ipc_socket: Option<PathBuf>) {
+pub fn run_app_with_socket(board: LoadedCircuit, ipc_socket: Option<PathBuf>) {
     let window_title = format!("Netloom — {}", board.circuit.name);
     let sock_path = ipc_socket.unwrap_or_else(resolve_ipc_socket_path);
     let app = gpui_kit::platform::application().with_assets(gpui_kit::assets::Assets);

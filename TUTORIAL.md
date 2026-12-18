@@ -64,19 +64,19 @@ fp-info-cache
 
 Open this `my-module` directory as your workspace in **Antigravity**.
 
-### Naming Your Board & Initializing `<board>.circuit.yaml`
+### Naming Your Board & Initializing `<circuit>.circuit.yaml`
 
-The Netloom plugin launches `netloom mcp` targeting `board.circuit.yaml` in the workspace root by default, though every MCP tool also accepts an explicit `board` path (for example, `my_module.circuit.yaml`). Using `board.circuit.yaml` is the zero-configuration default; if you prefer a custom name, just tell Antigravity the filename in your first prompt.
+The Netloom plugin launches `netloom mcp` targeting `main.circuit.yaml` in the workspace root by default, though every MCP tool also accepts an explicit `circuit` path (for example, `my_module.circuit.yaml`). Using `main.circuit.yaml` is the zero-configuration default; if you prefer a custom name, just tell Antigravity the filename in your first prompt.
 
-Because `netloom-gui` expects `<board>.circuit.yaml` to exist when it opens, you have two clean ways to start:
+Because `netloom-gui` expects `<circuit>.circuit.yaml` to exist when it opens, you have two clean ways to start:
 
-- **Option A — Watch live from minute zero (recommended):** Create a 3-line starter `board.circuit.yaml` in your project root:
+- **Option A — Watch live from minute zero (recommended):** Create a 3-line starter `main.circuit.yaml` in your project root:
   ```yaml
   schema_version: 1
   name: my_module
   revision: 0
   ```
-- **Option B — Start headless, open the GUI later:** Skip creating the file. Antigravity's first `symbol_refresh` or `batch` call automatically initializes `board.circuit.yaml` and `board.symbols.kicad_sym` on disk, and you can launch `netloom-gui` right after.
+- **Option B — Start headless, open the GUI later:** Skip creating the file. Antigravity's first `symbol_refresh` or `batch` call automatically initializes `main.circuit.yaml` and `main.symbols.kicad_sym` on disk, and you can launch `netloom-gui` right after.
 
 ---
 
@@ -85,10 +85,10 @@ Because `netloom-gui` expects `<board>.circuit.yaml` to exist when it opens, you
 If you created the starter file in Option A (or right after Antigravity's first edit in Option B), launch `netloom-gui` from your project root in a terminal:
 
 ```bash
-netloom-gui board.circuit.yaml
+netloom-gui main.circuit.yaml
 ```
 
-*(Replace `board.circuit.yaml` with your chosen filename if you used a custom stem.)*
+*(Replace `main.circuit.yaml` with your chosen filename if you used a custom stem.)*
 
 When `netloom-gui` is running for that board:
 
@@ -104,7 +104,7 @@ When `netloom-gui` is running for that board:
 In Antigravity chat, point Antigravity at your circuit diagram (or attach the image) and tell it your high-level module constraints **before** it starts adding components.
 
 Key things to specify upfront:
-1. **Board filename** (e.g., `board.circuit.yaml` or `my_module.circuit.yaml`).
+1. **Board filename** (e.g., `main.circuit.yaml` or `my_module.circuit.yaml`).
 2. **Power Rails**: What supply rails the module uses (e.g., Eurorack `+12V` / `-12V` / `GND`, `+9V` guitar pedal, `+5V` / `+3.3V`), and which rails enter passively via a power header (so Netloom marks them `externally_driven` and emits `PWR_FLAG` on KiCad export).
 3. **Fabrication & Assembly Buckets**:
    - **`basic_smd`** — Prefer JLCPCB Basic SMD parts (e.g., 0603 resistors/capacitors) to avoid extended-part reel fees.
@@ -115,7 +115,7 @@ Key things to specify upfront:
 
 ### Example Starter Prompt
 
-> Look at `reference/circuit-diagram.png`. I want to build this as a Eurorack module in `board.circuit.yaml` (powered by a 10-pin Eurorack header with externally driven `+12V`, `-12V`, and `GND` **Power Rails**).
+> Look at `reference/circuit-diagram.png`. I want to build this as a Eurorack module in `main.circuit.yaml` (powered by a 10-pin Eurorack header with externally driven `+12V`, `-12V`, and `GND` **Power Rails**).
 >
 > Before mutating anything:
 > 1. Break the circuit diagram down into logical **Blocks** (for example `power_supply`, `input_stage`, `core_stage`, `output_stage`).
@@ -128,15 +128,15 @@ Review Antigravity's breakdown and confirm any ambiguous component values or pin
 
 ## Step 4: Lock KiCad Symbol Definitions (`symbol_refresh`)
 
-Before instantiating **Components**, Netloom needs their flattened **Symbol Definitions** locked in `<board>.symbols.kicad_sym`. This lockfile stores exact **Unit** counts, **Pin** numbers, **Pin** names, and **Pin** electrical types so your **Circuit** is deterministic and 100% offline-capable.
+Before instantiating **Components**, Netloom needs their flattened **Symbol Definitions** locked in `<circuit>.symbols.kicad_sym`. This lockfile stores exact **Unit** counts, **Pin** numbers, **Pin** names, and **Pin** electrical types so your **Circuit** is deterministic and 100% offline-capable.
 
 Ask Antigravity to lock all required symbols:
 
-> Lock all required **Symbol Definitions** for `board.circuit.yaml` using `symbol_refresh` from `/Applications/KiCad/KiCad.app/Contents/SharedSupport/symbols`. If any part (like a specialty jack, switch, or header) isn't in the standard KiCad libraries, either use a project-local `.kicad_sym` file or create an inline custom **Symbol Definition** for it.
+> Lock all required **Symbol Definitions** for `main.circuit.yaml` using `symbol_refresh` from `/Applications/KiCad/KiCad.app/Contents/SharedSupport/symbols`. If any part (like a specialty jack, switch, or header) isn't in the standard KiCad libraries, either use a project-local `.kicad_sym` file or create an inline custom **Symbol Definition** for it.
 
 What happens:
 - Antigravity calls `symbol_refresh`, pulling standard symbols from KiCad 10's library directory (and resolving symbol `extends` inheritance automatically) and/or materializing inline custom symbols.
-- `<board>.symbols.kicad_sym` is written atomically and your live `netloom-gui` window refreshes its symbol cache.
+- `<circuit>.symbols.kicad_sym` is written atomically and your live `netloom-gui` window refreshes its symbol cache.
 
 ---
 
@@ -163,7 +163,7 @@ Build your module **one functional Block at a time** rather than dumping the ent
 
 ### Example Stage-Build Prompt
 
-> Let's build the `power_supply` **Block** in `board.circuit.yaml` in one atomic `batch`:
+> Let's build the `power_supply` **Block** in `main.circuit.yaml` in one atomic `batch`:
 > - Add the `power_supply` **Block**, instantiate the power header, protection diodes/ferrites, decoupling capacitors, and any IC power **Units** assigned to `power_supply`.
 > - Create the `+12V`, `-12V`, and `GND` **Power Rails** (marking the header-fed rails `externally_driven`).
 > - Connect all **Pins** according to `reference/circuit-diagram.png`, include the sourced footprints and `sourcing` metadata, and mark any intentionally unused **Pins** as **No-Connect**.
@@ -188,9 +188,9 @@ Once your stages are captured, use `netloom-gui` and Antigravity together to ver
 - Drag **Units** (or multi-selected groups) to mirror the left-to-right signal flow of your reference diagram.
 - Press `R` to rotate the selected **Unit**.
 - Use trackpad pinch-to-zoom (`Cmd+=` / `Cmd+-`), scroll/drag to pan, drag the corner minimap viewport box, or press `Cmd+0` to fit the whole schematic.
-- Press `Cmd+S` to persist your layout to `<board>.layout.yaml`.
+- Press `Cmd+S` to persist your layout to `<circuit>.layout.yaml`.
 
-Because **Sheet Layout** (`<board>.layout.yaml`) is strictly separate from the electrical **Circuit** (`<board>.circuit.yaml`), moving or rotating **Units** can **never** alter electrical connectivity, **ERC**, or BOM output.
+Because **Sheet Layout** (`<circuit>.layout.yaml`) is strictly separate from the electrical **Circuit** (`<circuit>.circuit.yaml`), moving or rotating **Units** can **never** alter electrical connectivity, **ERC**, or BOM output.
 
 ### Bidirectional Live Steering (GUI ↔ AGY)
 
@@ -203,9 +203,11 @@ Because **Sheet Layout** (`<board>.layout.yaml`) is strictly separate from the e
   
   Antigravity calls `viewport_focus` and `viewport_highlight` to pan, zoom, and illuminate each stage live on your canvas and minimap.
 - **Inspect sourcing & datasheets in the HUD:** Click any **Component** to open the floating Part Details HUD showing its refdes, value, footprint, **Block**, **Assembly Bucket**, connected **Pins**/**Nets**, vendor SKU, clickable product URL, and one-click local datasheet PDF open.
-- **Anchor design notes with Review Pins:** Press `Cmd+Shift+R` (or ask Antigravity to call `review_pin`) to attach persistent discussion threads to any **Component**, **Net**, or **Block** (for example, *"Double-check R12 gain ratio on breadboard"*). **Review Pins** are saved in `<board>.circuit.yaml` and strictly excluded from KiCad and BOM exports.
+- **Anchor design notes with Review Pins:** Press `Cmd+Shift+R` (or ask Antigravity to call `review_pin`) to attach persistent discussion threads to any **Component**, **Net**, or **Block** (for example, *"Double-check R12 gain ratio on breadboard"*). **Review Pins** are saved in `<circuit>.circuit.yaml` and strictly excluded from KiCad and BOM exports.
 
 ### `netloom-gui` Keyboard Shortcuts
+
+Implemented in [`crates/netloom-gui/src/app.rs`](crates/netloom-gui/src/app.rs):
 
 | Shortcut | Action |
 | --- | --- |
@@ -213,13 +215,14 @@ Because **Sheet Layout** (`<board>.layout.yaml`) is strictly separate from the e
 | `Cmd+S` | Save dirty **Circuit** and/or **Sheet Layout** to disk |
 | `Cmd+Z` / `Cmd+Shift+Z` | Undo / Redo (including live Antigravity `batch` edits) |
 | `R` | Rotate selected **Unit** |
-| `Cmd+0` | Fit entire schematic to view |
-| `Cmd+=` / `Cmd+-` | Zoom in / Zoom out (or trackpad pinch-to-zoom) |
+| `Cmd+0` / `F` | Fit entire schematic to view |
+| `Cmd+=` / `Cmd+-` (or `=` / `+` / `-`) | Zoom in / Zoom out (or trackpad pinch-to-zoom) |
 | `Cmd+Shift+E` | Toggle **ERC Diagnostics** drawer |
 | `Cmd+Shift+R` | Toggle **Review Pins** drawer |
 | `Cmd+Shift+T` | Toggle light / dark theme |
-| `Cmd+E` | Export KiCad 10 handoff artifacts |
-| `Esc` | Dismiss active drawer / clear selection and highlights |
+| `Cmd+E` | Export KiCad 10 handoff artifacts into the board's parent directory |
+| `Esc` | Dismiss active draft/drawer, or clear selection and highlights |
+| `Cmd+Q` | Quit `netloom-gui` |
 
 ---
 
@@ -227,7 +230,7 @@ Because **Sheet Layout** (`<board>.layout.yaml`) is strictly separate from the e
 
 Before exporting, gate your design on a clean Electrical Rules Check (**ERC**). Ask Antigravity:
 
-> Run **ERC** (`check`) on `board.circuit.yaml`. For every **ERC Diagnostic**, focus the viewport on the affected entity, explain the root cause, and let's fix all real issues (or record an explicit **ERC Waiver** only where intentional).
+> Run **ERC** (`check`) on `main.circuit.yaml`. For every **ERC Diagnostic**, focus the viewport on the affected entity, explain the root cause, and let's fix all real issues (or record an explicit **ERC Waiver** only where intentional).
 
 Netloom's deterministic **ERC** checks for:
 - Floating **Pins** (unconnected pins not explicitly marked **No-Connect**)
@@ -242,33 +245,33 @@ You can also open the **ERC** drawer directly in `netloom-gui` with `Cmd+Shift+E
 
 ## Step 9: Export KiCad 10 Handoff Artifacts & Finish in KiCad
 
-Once **ERC** is clean, ask Antigravity to export (or press `Cmd+E` in `netloom-gui`):
+Once **ERC** is clean, ask Antigravity to export into a dedicated `kicad/` subdirectory (note: pressing `Cmd+E` directly in `netloom-gui` exports to the board's parent directory rather than `kicad/`, per [`crates/netloom-gui/src/app.rs`](crates/netloom-gui/src/app.rs) and [`crates/netloom-gui/src/session.rs`](crates/netloom-gui/src/session.rs)):
 
-> Export KiCad 10 handoff artifacts (`export`) for `board.circuit.yaml` into `kicad/`.
+> Export KiCad 10 handoff artifacts (`export`) for `main.circuit.yaml` into `kicad/`.
 
-Netloom writes three deterministic handoff files into `kicad/` (for board stem `board`):
+Netloom writes three deterministic handoff files into `kicad/` (or the board's parent directory when triggered via `Cmd+E`, for board stem `circuit`):
 
 | Artifact | Description |
 | --- | --- |
-| `kicad/board.net` | Deterministic KiCad 10 netlist (version E) with complete pin/net connectivity and fabrication attributes. |
-| `kicad/board.kicad_sch` | Self-contained KiCad 10 schematic with embedded flattened `lib_symbols`, honoring your `board.layout.yaml` placements (or deterministic auto-layout fallback), isolated `PWR_FLAG` symbols, `no_connect` markers, and `dnp` / `exclude_from_bom` flags. |
-| `kicad/board_jlcpcb_bom.csv` | 4-column JLCPCB PCBA BOM (`Comment,Designator,Footprint,LCSC Part #`) containing `basic_smd` and `extended_smd` **Components** only (grouped, ready for JLCPCB upload; `manual_tht` and `dnp` excluded). |
+| `kicad/main.net` | Deterministic KiCad 10 netlist (version E) with complete pin/net connectivity and fabrication attributes. |
+| `kicad/main.kicad_sch` | Self-contained KiCad 10 schematic with embedded flattened `lib_symbols`, honoring your `main.layout.yaml` placements (or deterministic auto-layout fallback), isolated `PWR_FLAG` symbols, `no_connect` markers, and `dnp` / `exclude_from_bom` flags. |
+| `kicad/main_jlcpcb_bom.csv` | 4-column JLCPCB PCBA BOM (`Comment,Designator,Footprint,LCSC Part #`) containing `basic_smd` and `extended_smd` **Components** only (grouped, ready for JLCPCB upload; `manual_tht` and `dnp` excluded). |
 
 ### Optional: Independent KiCad 10 CLI Verification
 
 If KiCad 10 is installed, you can independently verify the exported schematic from the terminal:
 
 ```bash
-/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli sch erc kicad/board.kicad_sch
-/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli sch export netlist kicad/board.kicad_sch -o kicad/kicad_check.net
+/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli sch erc kicad/main.kicad_sch
+/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli sch export netlist kicad/main.kicad_sch -o kicad/kicad_check.net
 ```
 
 ### Continuing to PCB Layout & Manufacturing
 
-1. Open `kicad/board.kicad_sch` in **KiCad 10** to inspect the schematic.
-2. Open the **PCB Editor** (`board.kicad_pcb`), run **Tools → Update PCB from Schematic** (`F8`), define your board outline (for example, Eurorack PCB dimensions and mounting holes), place footprints, route copper traces, add silkscreen, and run DRC.
-3. Export Gerbers, drill files, and the CPL (Pick & Place) file from KiCad 10, and upload them alongside `kicad/board_jlcpcb_bom.csv` to JLCPCB for SMD assembly.
-4. Order your `manual_tht` parts using the vendor SKUs and links stored in `board.circuit.yaml` (you can ask Antigravity to run a `query` SQL report over `components` + `sourcing` to print a clean THT shopping list!).
+1. Open `kicad/main.kicad_sch` in **KiCad 10** to inspect the schematic.
+2. Open the **PCB Editor** (`main.kicad_pcb`), run **Tools → Update PCB from Schematic** (`F8`), define your board outline (for example, Eurorack PCB dimensions and mounting holes), place footprints, route copper traces, add silkscreen, and run DRC.
+3. Export Gerbers, drill files, and the CPL (Pick & Place) file from KiCad 10, and upload them alongside `kicad/main_jlcpcb_bom.csv` to JLCPCB for SMD assembly.
+4. Order your `manual_tht` parts using the vendor SKUs and links stored in `main.circuit.yaml` (you can ask Antigravity to run a `query` SQL report over `components` + `sourcing` to print a clean THT shopping list!).
 
 ---
 
@@ -279,9 +282,9 @@ When you finish, your clean project directory looks like this:
 ```text
 my-module/
 ├── .gitignore
-├── board.circuit.yaml          # Source of truth (commit to Git)
-├── board.symbols.kicad_sym     # Flattened KiCad 10 symbol lockfile (commit to Git)
-├── board.layout.yaml           # 2D Sheet Layout sidecar (commit or regenerate anytime)
+├── main.circuit.yaml          # Source of truth (commit to Git)
+├── main.symbols.kicad_sym     # Flattened KiCad 10 symbol lockfile (commit to Git)
+├── main.layout.yaml           # 2D Sheet Layout sidecar (commit or regenerate anytime)
 ├── reference/
 │   └── circuit-diagram.png     # Original circuit diagram
 ├── datasheets/
@@ -296,7 +299,7 @@ my-module/
 
 ## Troubleshooting
 
-- **`netloom-gui` fails to open with "No such file or directory":** `netloom-gui` requires `<board>.circuit.yaml` to exist first. Either create the 3-line starter YAML from [Step 1](#step-1-create-a-clean-project-folder), or let Antigravity run its first `symbol_refresh` / `batch` headless and then launch `netloom-gui`.
-- **Antigravity edits aren't appearing live in `netloom-gui`:** Make sure both `netloom-gui` and Antigravity are targeting the exact same board path (`board.circuit.yaml` by default). If `netloom-gui` has a different board file open, `netloom mcp` safely falls back to headless disk mode (`mode: "headless"`).
+- **`netloom-gui` fails to open with "No such file or directory":** `netloom-gui` requires `<circuit>.circuit.yaml` to exist first. Either create the 3-line starter YAML from [Step 1](#step-1-create-a-clean-project-folder), or let Antigravity run its first `symbol_refresh` / `batch` headless and then launch `netloom-gui`.
+- **Antigravity edits aren't appearing live in `netloom-gui`:** Make sure both `netloom-gui` and Antigravity are targeting the exact same board path (`main.circuit.yaml` by default). If `netloom-gui` has a different board file open, `netloom mcp` safely falls back to headless disk mode (`mode: "headless"`).
 - **A `batch` call returns `CONFLICT`:** Normal optimistic-concurrency protection when the board revision changed. Antigravity will re-read `describe` to get the latest `revision` and retry cleanly.
 - **A symbol from the diagram isn't in KiCad's standard libraries:** Ask Antigravity to pass a project-local `.kicad_sym` file (`local_sym_files`) or an inline custom pin specification (`custom_symbols`) to `symbol_refresh`.

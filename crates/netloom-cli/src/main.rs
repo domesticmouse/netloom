@@ -46,7 +46,7 @@ fn run() -> Result<bool> {
             force_headless: args.headless,
             ipc_socket: args.ipc_socket,
         };
-        mcp::run_mcp_server(args.board, dispatch_opts)?;
+        mcp::run_mcp_server(args.circuit, dispatch_opts)?;
         return Ok(true);
     }
 
@@ -128,9 +128,9 @@ fn run() -> Result<bool> {
                 },
                 Command::Mcp | Command::Parts(_) => unreachable!(),
             };
-            let mut resp = dispatch_dual_mode(&args.board, request, &dispatch_opts);
+            let mut resp = dispatch_dual_mode(&args.circuit, request, &dispatch_opts);
             if save_after_batch && resp.ok && resp.meta.mode == ExecutionMode::Ipc {
-                let save_resp = dispatch_dual_mode(&args.board, Request::Save, &dispatch_opts);
+                let save_resp = dispatch_dual_mode(&args.circuit, Request::Save, &dispatch_opts);
                 if save_resp.ok {
                     resp.meta.dirty = save_resp.meta.dirty;
                 } else {

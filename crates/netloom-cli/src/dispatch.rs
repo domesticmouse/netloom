@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use netloom_core::engine::{execute, execute_with_symbols};
 use netloom_core::error::ErrorCode;
 use netloom_core::export::{ExportOptions, export_to_dir};
-use netloom_core::ipc::{canonicalize_board_circuit_path, resolve_ipc_socket_path};
-use netloom_core::persistence::BoardStore;
+use netloom_core::ipc::{canonicalize_circuit_path, resolve_ipc_socket_path};
+use netloom_core::persistence::CircuitStore;
 use netloom_core::protocol::{
     ErrorPayload, ExecutionMode, IpcEnvelope, Request, Response, ResponseData, ResponseMeta,
     SaveResult, ViewportFocusResult, ViewportHighlightResult, ViewportStateResult,
@@ -27,7 +27,7 @@ pub struct DispatchOptions {
 /// running for `board_path`, falling back transparently to locked headless disk execution
 /// (`mode: "headless"`) when the GUI is closed or serving a different board.
 pub fn dispatch_dual_mode(
-    board_path: &Path,
+    circuit_path: &Path,
     request: Request,
     options: &DispatchOptions,
 ) -> Response {
@@ -37,7 +37,7 @@ pub fn dispatch_dual_mode(
             .ipc_socket
             .clone()
             .unwrap_or_else(resolve_ipc_socket_path);
-        match try_dispatch_ipc(&sock_path, board_path, &request) {
+        match try_dispatch_ipc(&sock_path, circuit_path, &request) {
             IpcAttempt::Responded(resp) => return *resp,
             IpcAttempt::FallbackHeadless => {}
             IpcAttempt::TransportError(message) => {
@@ -58,7 +58,7 @@ pub fn dispatch_dual_mode(
         }
     }
 
-    dispatch_headless(board_path, request)
+    dispatch_headless(circuit_path, request)
 }
 
 #[cfg(unix)]
@@ -69,7 +69,7 @@ enum IpcAttempt {
 }
 
 #[cfg(unix)]
-fn try_dispatch_ipc(sock_path: &Path, board_path: &Path, request: &Request) -> IpcAttempt {
+fn try_dispatch_ipc(sock_path: &Path, circuit_path: &Path, request: &Request) -> IpcAttempt {
     use std::io::{self, BufRead as _, BufReader, BufWriter, Write as _};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
@@ -97,7 +97,7 @@ fn try_dispatch_ipc(sock_path: &Path, board_path: &Path, request: &Request) -> I
     let _ = stream.set_write_timeout(Some(timeout));
 
     let envelope = IpcEnvelope {
-        board: Some(canonicalize_board_circuit_path(board_path)),
+        circuit: Some(canonicalize_circuit_path(circuit_path)),
         request: request.clone(),
     };
     let Ok(mut payload) = serde_json::to_string(&envelope) else {
@@ -142,7 +142,7 @@ fn try_dispatch_ipc(sock_path: &Path, board_path: &Path, request: &Request) -> I
         && response
             .error
             .as_ref()
-            .is_some_and(|e| e.code == ErrorCode::BoardMismatch)
+            .is_some_and(|e| e.code == ErrorCode::CircuitMismatch)
     {
         return IpcAttempt::FallbackHeadless;
     }
@@ -152,11 +152,11 @@ fn try_dispatch_ipc(sock_path: &Path, board_path: &Path, request: &Request) -> I
 
 /// Dispatches a `Request` in headless mode against the three-file board at `board_path`.
 #[allow(clippy::too_many_lines)]
-pub fn dispatch_headless(board_path: &Path, request: Request) -> Response {
-    let store = BoardStore::new(board_path);
+pub fn dispatch_headless(circuit_path: &Path, request: Request) -> Response {
+    let store = CircuitStore::new(circuit_path);
     match request {
         Request::Batch { .. } | Request::ReviewPin { .. } => {
-            let outcome = store.transact_board(|circuit, symbols| {
+            let outcome = store.transact_with_symbols(|circuit, symbols| {
                 let resp = execute_with_symbols(circuit, symbols, request, ExecutionMode::Headless);
                 let save_circuit = resp.ok;
                 Ok((resp, save_circuit, false))
@@ -174,7 +174,7 @@ pub fn dispatch_headless(board_path: &Path, request: Request) -> Response {
             }
         }
         Request::SymbolRefresh { .. } => {
-            let outcome = store.transact_board(|circuit, symbols| {
+            let outcome = store.transact_with_symbols(|circuit, symbols| {
                 let resp = execute_with_symbols(circuit, symbols, request, ExecutionMode::Headless);
                 let save_symbols = resp.ok;
                 Ok((resp, false, save_symbols))
@@ -262,7 +262,7 @@ pub fn dispatch_headless(board_path: &Path, request: Request) -> Response {
 }
 
 fn dispatch_headless_export(
-    store: &BoardStore,
+    store: &CircuitStore,
     net: bool,
     sch: bool,
     bom: bool,
@@ -317,7 +317,7 @@ fn dispatch_headless_export(
         &circuit,
         &symbols,
         layout.as_ref(),
-        &store.paths().board_name(),
+        &store.paths().circuit_name(),
         &target_dir,
         ExportOptions { net, sch, bom },
     ) {
@@ -326,7 +326,7 @@ fn dispatch_headless_export(
     }
 }
 
-fn resolve_export_out_dir(out_dir: Option<&str>, store: &BoardStore) -> PathBuf {
+fn resolve_export_out_dir(out_dir: Option<&str>, store: &CircuitStore) -> PathBuf {
     out_dir
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -350,21 +350,21 @@ mod tests {
 
     #[test]
     fn resolve_export_out_dir_prefers_explicit_non_empty_and_falls_back_to_board_parent() {
-        let store = BoardStore::new("/tmp/boards/demo.circuit.yaml");
+        let store = CircuitStore::new("/tmp/circuits/demo.circuit.yaml");
         assert_eq!(
             resolve_export_out_dir(Some("  /tmp/out  "), &store),
             PathBuf::from("/tmp/out")
         );
         assert_eq!(
             resolve_export_out_dir(Some("   "), &store),
-            PathBuf::from("/tmp/boards")
+            PathBuf::from("/tmp/circuits")
         );
         assert_eq!(
             resolve_export_out_dir(None, &store),
-            PathBuf::from("/tmp/boards")
+            PathBuf::from("/tmp/circuits")
         );
 
-        let bare_store = BoardStore::new("demo.circuit.yaml");
+        let bare_store = CircuitStore::new("demo.circuit.yaml");
         assert_eq!(
             resolve_export_out_dir(None, &bare_store),
             PathBuf::from(".")

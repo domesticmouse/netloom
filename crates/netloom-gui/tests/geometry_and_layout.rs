@@ -9,12 +9,12 @@ use netloom_core::model::{
     AssemblyBucket, Circuit, Component, Pin, PinElectricalType, PinState, SheetLayout, Sourcing,
     Unit, UnitPlacement,
 };
-use netloom_core::persistence::BoardStore;
+use netloom_core::persistence::CircuitStore;
 use netloom_core::symbol::{
     FillType, PinGraphicStyle, Point, Stroke, SymbolDefinition, SymbolGraphic, SymbolLibrary,
     SymbolPin, SymbolUnit,
 };
-use netloom_gui::app::LoadedBoard;
+use netloom_gui::app::LoadedCircuit;
 use netloom_gui::camera::Camera;
 use netloom_gui::geometry::{
     SCHEMATIC_GRID_MM, WorldPoint, WorldRect, compute_unit_world_bounds, normalize_rotation_deg,
@@ -40,7 +40,7 @@ fn assert_approx(actual: f64, expected: f64, eps: f64) {
 
 #[test]
 fn tl074_pin_transforms_are_exact_across_all_rotations() {
-    let loaded = LoadedBoard::open(fixture_board_path()).expect("open U1 fixture");
+    let loaded = LoadedCircuit::open(fixture_board_path()).expect("open U1 fixture");
     let tl074 = loaded
         .symbols
         .get("Amplifier_Operational:TL074")
@@ -303,7 +303,7 @@ fn scene_renders_all_kicad_graphic_primitive_kinds() {
 
 #[test]
 fn envelope_follower_u1_fixture_renders_all_units_power_rails_and_no_connect() {
-    let loaded = LoadedBoard::open(fixture_board_path()).expect("open U1 fixture");
+    let loaded = LoadedCircuit::open(fixture_board_path()).expect("open U1 fixture");
     let scene = SceneCache::build(
         &loaded.circuit,
         &loaded.symbols,
@@ -410,7 +410,7 @@ fn layout_edit_and_atomic_save_leave_circuit_yaml_byte_identical() {
     let symbols_bytes_before = fs::read(&dst_symbols).expect("read symbols bytes");
     assert!(!dst_layout.exists());
 
-    let mut loaded = LoadedBoard::open(&dst_circuit).expect("open temp board");
+    let mut loaded = LoadedCircuit::open(&dst_circuit).expect("open temp board");
     assert!(!loaded.layout_state.is_dirty());
 
     // Pick two units (U1A and U1B) for grouped move + rotate tests.
@@ -515,14 +515,14 @@ fn layout_edit_and_atomic_save_leave_circuit_yaml_byte_identical() {
     );
 
     // Re-loading from disk preserves exact placements and rotations.
-    let store = BoardStore::new(&dst_circuit);
+    let store = CircuitStore::new(&dst_circuit);
     let reloaded_layout = store
         .load_layout()
         .expect("load layout")
         .expect("layout exists");
     assert_eq!(reloaded_layout, *loaded.layout_state.layout());
 
-    let reopened = LoadedBoard::open(&dst_circuit).expect("reopen board");
+    let reopened = LoadedCircuit::open(&dst_circuit).expect("reopen board");
     assert_eq!(
         reopened.layout_state.placement(&first_unit_id).unwrap(),
         loaded.layout_state.placement(&first_unit_id).unwrap()
