@@ -1,0 +1,382 @@
+//! Live scaled corner minimap sharing `Rc<SceneCache>` with the main canvas,
+//! displaying Blocks, Units, routed Nets, synchronized Net illumination, and a
+//! bidirectionally synchronized draggable viewport rectangle (ADR-0005).
+
+use gpui_kit::{
+    BorderStyle, Bounds, Corners, Edges, Hsla, PaintQuad, Pixels, Window, fill, hsla, point, px,
+    rgb, size,
+};
+use netloom_core::model::PinState;
+
+use crate::camera::Camera;
+use crate::geometry::{WorldPoint, WorldRect};
+use crate::scene::SceneCache;
+use crate::selection::SelectionState;
+
+/// Default width of the floating corner minimap in logical pixels.
+pub const MINIMAP_WIDTH_PX: f32 = 240.0;
+/// Default height of the floating corner minimap in logical pixels.
+pub const MINIMAP_HEIGHT_PX: f32 = 158.0;
+/// Inner padding inside the minimap frame in logical pixels.
+const MINIMAP_PADDING_PX: f64 = 10.0;
+
+/// Pure-Rust coordinate transform mapping schematic world space (mm) ↔ minimap local pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MinimapTransform {
+    /// Padded schematic world bounds shown inside the minimap.
+    pub world_bounds: WorldRect,
+    /// Minimap width in pixels.
+    pub width_px: f64,
+    /// Minimap height in pixels.
+    pub height_px: f64,
+    /// Uniform pixels-per-mm scale factor inside the minimap.
+    pub scale: f64,
+    /// Minimap-local X offset of `world_bounds.min_x`.
+    pub offset_x: f64,
+    /// Minimap-local Y offset of `world_bounds.min_y`.
+    pub offset_y: f64,
+}
+
+impl MinimapTransform {
+    /// Computes an aspect-preserving fit of `world_bounds` inside `(width_px, height_px)`.
+    pub fn new(world_bounds: WorldRect, width_px: f64, height_px: f64) -> Self {
+        let padded = world_bounds.padded(8.0);
+        let world_w = padded.width().max(20.0);
+        let world_h = padded.height().max(20.0);
+        let avail_w = (width_px - 2.0 * MINIMAP_PADDING_PX).max(1.0);
+        let avail_h = (height_px - 2.0 * MINIMAP_PADDING_PX).max(1.0);
+
+        let scale = (avail_w / world_w).min(avail_h / world_h);
+        let drawn_w = world_w * scale;
+        let drawn_h = world_h * scale;
+
+        let offset_x = (width_px - drawn_w) * 0.5;
+        let offset_y = (height_px - drawn_h) * 0.5;
+
+        Self {
+            world_bounds: padded,
+            width_px,
+            height_px,
+            scale,
+            offset_x,
+            offset_y,
+        }
+    }
+
+    /// Projects a world-space point (mm) into minimap-local pixel coordinates `(mx, my)`.
+    pub fn world_to_local(self, pt: WorldPoint) -> (f64, f64) {
+        (
+            self.offset_x + (pt.x - self.world_bounds.min_x) * self.scale,
+            self.offset_y + (pt.y - self.world_bounds.min_y) * self.scale,
+        )
+    }
+
+    /// Projects a minimap-local pixel coordinate `(mx, my)` into world space (mm).
+    pub fn local_to_world(self, mx: f64, my: f64) -> WorldPoint {
+        WorldPoint::new(
+            self.world_bounds.min_x + (mx - self.offset_x) / self.scale,
+            self.world_bounds.min_y + (my - self.offset_y) / self.scale,
+        )
+    }
+
+    /// Projects the main canvas's visible camera viewport into a minimap-local rectangle
+    /// `(x, y, width, height)` in pixels.
+    pub fn viewport_rect_local(
+        self,
+        camera: Camera,
+        canvas_width: f64,
+        canvas_height: f64,
+    ) -> (f64, f64, f64, f64) {
+        let top_left_w = camera.local_to_world(0.0, 0.0);
+        let bot_right_w = camera.local_to_world(canvas_width.max(1.0), canvas_height.max(1.0));
+        let (x0, y0) = self.world_to_local(top_left_w);
+        let (x1, y1) = self.world_to_local(bot_right_w);
+
+        let rx0 = x0.clamp(1.0, (self.width_px - 2.0).max(1.0));
+        let ry0 = y0.clamp(1.0, (self.height_px - 2.0).max(1.0));
+        let rx1 = x1.clamp(1.0, (self.width_px - 1.0).max(1.0));
+        let ry1 = y1.clamp(1.0, (self.height_px - 1.0).max(1.0));
+
+        let w = (rx1 - rx0).max(8.0).min((self.width_px - rx0).max(1.0));
+        let h = (ry1 - ry0).max(6.0).min((self.height_px - ry0).max(1.0));
+        (rx0, ry0, w, h)
+    }
+
+    /// Centers `camera` so that the world point under minimap-local `(mx, my)` sits at the
+    /// center of a main canvas of size `(canvas_width, canvas_height)`.
+    pub fn center_camera_at(
+        self,
+        mx: f64,
+        my: f64,
+        camera: &mut Camera,
+        canvas_width: f64,
+        canvas_height: f64,
+    ) {
+        let target_world = self.local_to_world(mx, my);
+        camera.pan_x = target_world.x - (canvas_width * 0.5) / camera.zoom;
+        camera.pan_y = target_world.y - (canvas_height * 0.5) / camera.zoom;
+    }
+}
+
+/// Immutable snapshot of camera, selection, and theme passed into the minimap `canvas` paint closure.
+#[derive(Debug, Clone)]
+pub struct MinimapPaintState {
+    /// Active main-canvas camera transform.
+    pub camera: Camera,
+    /// Main canvas width in pixels.
+    pub canvas_width: f64,
+    /// Main canvas height in pixels.
+    pub canvas_height: f64,
+    /// Synchronized selection and Net-illumination state.
+    pub selection: SelectionState,
+    /// Whether the active UI theme is dark mode.
+    pub dark_mode: bool,
+}
+
+#[derive(Clone, Copy)]
+struct MinimapPalette {
+    bg: Hsla,
+    block_fill: Hsla,
+    unit_fill: Hsla,
+    unit_dim: Hsla,
+    unit_selected: Hsla,
+    wire_normal: Hsla,
+    wire_dim: Hsla,
+    wire_illuminated: Hsla,
+    pin_illuminated: Hsla,
+    viewport_fill: Hsla,
+    viewport_border: Hsla,
+}
+
+impl MinimapPalette {
+    fn for_mode(dark: bool) -> Self {
+        if dark {
+            Self {
+                bg: rgb(0x000D_1017).into(),
+                block_fill: hsla(217.0 / 360.0, 0.30, 0.22, 0.35),
+                unit_fill: rgb(0x00D9_9B2E).into(),
+                unit_dim: hsla(38.0 / 360.0, 0.35, 0.40, 0.24),
+                unit_selected: rgb(0x0038_BDF8).into(),
+                wire_normal: hsla(142.0 / 360.0, 0.55, 0.50, 0.72),
+                wire_dim: hsla(142.0 / 360.0, 0.30, 0.45, 0.16),
+                wire_illuminated: rgb(0x0022_D3EE).into(),
+                pin_illuminated: rgb(0x00FB_BF24).into(),
+                viewport_fill: hsla(199.0 / 360.0, 0.89, 0.56, 0.14),
+                viewport_border: rgb(0x0038_BDF8).into(),
+            }
+        } else {
+            Self {
+                bg: rgb(0x00F4_F2EC).into(),
+                block_fill: hsla(215.0 / 360.0, 0.22, 0.84, 0.55),
+                unit_fill: rgb(0x0084_0000).into(),
+                unit_dim: hsla(0.0, 0.35, 0.35, 0.20),
+                unit_selected: rgb(0x0002_84C7).into(),
+                wire_normal: hsla(142.0 / 360.0, 0.65, 0.32, 0.72),
+                wire_dim: hsla(142.0 / 360.0, 0.30, 0.35, 0.15),
+                wire_illuminated: rgb(0x0002_84C7).into(),
+                pin_illuminated: rgb(0x00D9_7706).into(),
+                viewport_fill: hsla(201.0 / 360.0, 0.96, 0.40, 0.14),
+                viewport_border: rgb(0x0002_84C7).into(),
+            }
+        }
+    }
+}
+
+/// Paints the live scaled corner minimap directly from the shared `SceneCache`.
+#[allow(clippy::too_many_lines)]
+pub fn paint_minimap(
+    bounds: Bounds<Pixels>,
+    scene: &SceneCache,
+    state: &MinimapPaintState,
+    window: &mut Window,
+) {
+    let palette = MinimapPalette::for_mode(state.dark_mode);
+    let w = f64::from(f32::from(bounds.size.width));
+    let h = f64::from(f32::from(bounds.size.height));
+    if w <= 2.0 || h <= 2.0 {
+        return;
+    }
+
+    let xform = MinimapTransform::new(scene.world_bounds, w, h);
+
+    // 1. Background.
+    window.paint_quad(fill(bounds, palette.bg));
+
+    // 2. Block backdrop regions.
+    let block_color = if state.selection.illuminated_net.is_some() {
+        hsla(
+            palette.block_fill.h,
+            palette.block_fill.s,
+            palette.block_fill.l,
+            palette.block_fill.a * 0.45,
+        )
+    } else {
+        palette.block_fill
+    };
+    for block in &scene.blocks {
+        let (x0, y0) =
+            xform.world_to_local(WorldPoint::new(block.bounds.min_x, block.bounds.min_y));
+        let (x1, y1) =
+            xform.world_to_local(WorldPoint::new(block.bounds.max_x, block.bounds.max_y));
+        window.paint_quad(fill(
+            Bounds::new(
+                point(
+                    bounds.origin.x + px(as_f32(x0)),
+                    bounds.origin.y + px(as_f32(y0)),
+                ),
+                size(
+                    px(as_f32((x1 - x0).max(2.0))),
+                    px(as_f32((y1 - y0).max(2.0))),
+                ),
+            ),
+            block_color,
+        ));
+    }
+
+    // 3. Routed Nets (unhighlighted pass first, illuminated Net on top).
+    for (net_name, routed) in &scene.routes.nets {
+        let is_illuminated = state.selection.illuminated_net.as_deref() == Some(net_name.as_str());
+        if is_illuminated {
+            continue;
+        }
+        let color = if state.selection.should_dim_net(net_name) {
+            palette.wire_dim
+        } else {
+            palette.wire_normal
+        };
+        paint_minimap_wire_segments(bounds, xform, &routed.segments, 1.0, color, window);
+    }
+
+    // 4. Units.
+    for unit in &scene.units {
+        let (x0, y0) = xform.world_to_local(WorldPoint::new(unit.bounds.min_x, unit.bounds.min_y));
+        let (x1, y1) = xform.world_to_local(WorldPoint::new(unit.bounds.max_x, unit.bounds.max_y));
+        let color = if state.selection.selected_units.contains(&unit.unit_id) {
+            palette.unit_selected
+        } else if state.selection.should_dim_unit(unit) {
+            palette.unit_dim
+        } else {
+            palette.unit_fill
+        };
+        window.paint_quad(fill(
+            Bounds::new(
+                point(
+                    bounds.origin.x + px(as_f32(x0)),
+                    bounds.origin.y + px(as_f32(y0)),
+                ),
+                size(
+                    px(as_f32((x1 - x0).max(2.5))),
+                    px(as_f32((y1 - y0).max(2.5))),
+                ),
+            ),
+            color,
+        ));
+    }
+
+    // 5. Illuminated Net segments & pin beacons on top so they pop clearly on the minimap.
+    if let Some(ref active_net) = state.selection.illuminated_net {
+        if let Some(routed) = scene.routes.nets.get(active_net) {
+            paint_minimap_wire_segments(
+                bounds,
+                xform,
+                &routed.segments,
+                2.2,
+                palette.wire_illuminated,
+                window,
+            );
+        }
+
+        // Also highlight every Pin attached to the illuminated Net (works for Power Rails too!).
+        for unit in &scene.units {
+            for pin in &unit.pins {
+                if pin.hide {
+                    continue;
+                }
+                if matches!(&pin.state, PinState::Connected { net } if net == active_net) {
+                    let (px_x, px_y) = xform.world_to_local(pin.connection_point);
+                    let r = 2.6_f32;
+                    window.paint_quad(PaintQuad {
+                        bounds: Bounds::new(
+                            point(
+                                bounds.origin.x + px(as_f32(px_x) - r),
+                                bounds.origin.y + px(as_f32(px_y) - r),
+                            ),
+                            size(px(r * 2.0), px(r * 2.0)),
+                        ),
+                        corner_radii: Corners::all(px(r)),
+                        background: palette.pin_illuminated.into(),
+                        border_widths: Edges::default(),
+                        border_color: Hsla::transparent_black(),
+                        border_style: BorderStyle::Solid,
+                    });
+                }
+            }
+        }
+    }
+
+    // 6. Draggable camera viewport rectangle.
+    let (vx, vy, vw, vh) =
+        xform.viewport_rect_local(state.camera, state.canvas_width, state.canvas_height);
+    window.paint_quad(PaintQuad {
+        bounds: Bounds::new(
+            point(
+                bounds.origin.x + px(as_f32(vx)),
+                bounds.origin.y + px(as_f32(vy)),
+            ),
+            size(px(as_f32(vw)), px(as_f32(vh))),
+        ),
+        corner_radii: Corners::all(px(2.0)),
+        background: palette.viewport_fill.into(),
+        border_widths: Edges::all(px(1.5)),
+        border_color: palette.viewport_border,
+        border_style: BorderStyle::Solid,
+    });
+}
+
+fn paint_minimap_wire_segments(
+    bounds: Bounds<Pixels>,
+    xform: MinimapTransform,
+    segments: &[crate::router::WireSegment],
+    thickness_px: f64,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let half = thickness_px * 0.5;
+    for seg in segments {
+        let (x0, y0) = xform.world_to_local(seg.start);
+        let (x1, y1) = xform.world_to_local(seg.end);
+        let min_x = x0.min(x1);
+        let max_x = x0.max(x1);
+        let min_y = y0.min(y1);
+        let max_y = y0.max(y1);
+        let rect = if (max_y - min_y) <= (max_x - min_x) {
+            Bounds::new(
+                point(
+                    bounds.origin.x + px(as_f32(min_x)),
+                    bounds.origin.y + px(as_f32(min_y - half)),
+                ),
+                size(
+                    px(as_f32((max_x - min_x).max(1.0))),
+                    px(as_f32(thickness_px)),
+                ),
+            )
+        } else {
+            Bounds::new(
+                point(
+                    bounds.origin.x + px(as_f32(min_x - half)),
+                    bounds.origin.y + px(as_f32(min_y)),
+                ),
+                size(
+                    px(as_f32(thickness_px)),
+                    px(as_f32((max_y - min_y).max(1.0))),
+                ),
+            )
+        };
+        window.paint_quad(fill(rect, color));
+    }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+const fn as_f32(v: f64) -> f32 {
+    v as f32
+}
