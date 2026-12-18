@@ -1228,4 +1228,142 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn format_describe_human_renders_blocks_power_rails_and_review_pins() {
+        use netloom_core::model::PowerRail;
+        use netloom_core::protocol::{BlockSummary, DescribeSummary, NetSummary};
+
+        // Empty collections omit section headers
+        let empty = DescribeResult {
+            circuit_name: "empty".into(),
+            revision: 1,
+            search: None,
+            summary: DescribeSummary {
+                blocks: 0,
+                components: 0,
+                units: 0,
+                pins: 0,
+                nets: 0,
+                power_rails: 0,
+                erc_waivers: 0,
+                review_pins: 0,
+            },
+            blocks: vec![],
+            components: vec![],
+            nets: vec![],
+            review_pins: vec![],
+        };
+        let empty_out = format_describe_human(&empty);
+        assert!(!empty_out.contains("Blocks ("));
+        assert!(!empty_out.contains("Nets ("));
+        assert!(!empty_out.contains("Review Pins ("));
+
+        // Populated collections render blocks, internal vs externally-driven rails, and review pins
+        let mut rp = ReviewPin::new(ReviewTarget::Circuit, "alice", "check decoupling", None);
+        rp.id = "rp_1".into();
+        let populated = DescribeResult {
+            circuit_name: "amp".into(),
+            revision: 3,
+            search: None,
+            summary: DescribeSummary {
+                blocks: 1,
+                components: 0,
+                units: 0,
+                pins: 0,
+                nets: 3,
+                power_rails: 2,
+                erc_waivers: 0,
+                review_pins: 1,
+            },
+            blocks: vec![BlockSummary {
+                id: "blk_1".into(),
+                name: "PWR".into(),
+                parent_block: None,
+                description: None,
+                units: vec!["U1.1".into()],
+            }],
+            components: vec![],
+            nets: vec![
+                NetSummary {
+                    id: "net_1".into(),
+                    name: "VCC".into(),
+                    net_class: None,
+                    power_rail: Some(PowerRail {
+                        externally_driven: true,
+                    }),
+                    pins: vec!["U1.1".into()],
+                },
+                NetSummary {
+                    id: "net_2".into(),
+                    name: "VREF".into(),
+                    net_class: None,
+                    power_rail: Some(PowerRail {
+                        externally_driven: false,
+                    }),
+                    pins: vec![],
+                },
+                NetSummary {
+                    id: "net_3".into(),
+                    name: "SIG".into(),
+                    net_class: None,
+                    power_rail: None,
+                    pins: vec!["U1.2".into()],
+                },
+            ],
+            review_pins: vec![rp],
+        };
+        let out = format_describe_human(&populated);
+        assert!(out.contains("Blocks (1):\n  - PWR [blk_1]: units=U1.1"));
+        assert!(out.contains("  - VCC [power_rail:externally_driven] [net_1]: U1.1"));
+        assert!(out.contains("  - VREF [power_rail] [net_2]: -"));
+        assert!(out.contains("  - SIG [net_3]: U1.2"));
+        assert!(out.contains("Review Pins (1):\n  - rp_1 [circuit] (open, 1 message(s))"));
+    }
+
+    #[test]
+    fn format_query_human_and_agent_handle_three_column_tables() {
+        let query = QueryResult {
+            columns: vec!["a".into(), "bb".into(), "c".into()],
+            rows: vec![vec![
+                QueryValue::Integer(1),
+                QueryValue::Text("x".into()),
+                QueryValue::Integer(3),
+            ]],
+            row_count: 1,
+        };
+        assert_eq!(
+            format_query_human(&query),
+            "a | bb | c\n--+----+--\n1 | x  | 3\n(1 row)"
+        );
+        assert_eq!(
+            format_query_agent(&query),
+            "rows=1 columns=[a,bb,c]\n1\tx\t3"
+        );
+    }
+
+    #[test]
+    fn format_parts_datasheet_human_renders_downloaded_and_cached_variants() {
+        let downloaded = PartsDatasheetResult {
+            lcsc: "C6972".into(),
+            datasheet_path: "datasheets/C6972.pdf".into(),
+            datasheet_url: Some("https://example.com/C6972.pdf".into()),
+            cached: false,
+        };
+        assert_eq!(
+            format_parts_datasheet_human(&downloaded),
+            "Downloaded datasheet for C6972: datasheets/C6972.pdf\n  source: https://example.com/C6972.pdf"
+        );
+
+        let cached = PartsDatasheetResult {
+            lcsc: "C6972".into(),
+            datasheet_path: "datasheets/C6972.pdf".into(),
+            datasheet_url: None,
+            cached: true,
+        };
+        assert_eq!(
+            format_parts_datasheet_human(&cached),
+            "Reused cached datasheet for C6972: datasheets/C6972.pdf"
+        );
+    }
 }
