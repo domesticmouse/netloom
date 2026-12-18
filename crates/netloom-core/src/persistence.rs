@@ -9,6 +9,7 @@ use tempfile::NamedTempFile;
 
 use crate::error::CoreError;
 use crate::model::{Circuit, SheetLayout};
+use crate::symbol::SymbolLibrary;
 
 /// Minimal valid KiCad 10 symbol library lockfile header for newly initialized boards.
 pub const EMPTY_SYMBOL_LIB: &str = "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"netloom\")\n\t(generator_version \"0.1\")\n)\n";
@@ -148,6 +149,52 @@ impl BoardStore {
         atomic_write(&self.paths.symbols_kicad_sym, content.as_bytes())
     }
 
+    /// Loads and parses `<board>.symbols.kicad_sym` under a shared lock, returning an empty
+    /// `SymbolLibrary` if the lockfile does not yet exist.
+    pub fn load_symbol_library(&self) -> Result<SymbolLibrary, CoreError> {
+        let _guard = self.acquire_shared_lock()?;
+        self.load_symbol_library_unlocked()
+    }
+
+    /// Serializes and saves `<board>.symbols.kicad_sym` atomically under an exclusive lock.
+    pub fn save_symbol_library(&self, library: &SymbolLibrary) -> Result<(), CoreError> {
+        let _guard = self.acquire_exclusive_lock()?;
+        let content = library.to_kicad_sym();
+        atomic_write(&self.paths.symbols_kicad_sym, content.as_bytes())
+    }
+
+    /// Runs a read-modify-write closure with both `Circuit` and `SymbolLibrary` while holding
+    /// a single exclusive lock on `<board>.circuit.yaml.lock`.
+    ///
+    /// Returns `(value, save_circuit, save_symbols)`.
+    pub fn transact_board<F, T>(&self, f: F) -> Result<T, CoreError>
+    where
+        F: FnOnce(&mut Circuit, &mut SymbolLibrary) -> Result<(T, bool, bool), CoreError>,
+    {
+        let _guard = self.acquire_exclusive_lock()?;
+        let mut circuit = match self.load_circuit_unlocked() {
+            Ok(c) => c,
+            Err(CoreError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
+                Circuit::new(self.paths.board_name())
+            }
+            Err(err) => return Err(err),
+        };
+        let mut symbols = self.load_symbol_library_unlocked()?;
+
+        let (result, should_save_circuit, should_save_symbols) = f(&mut circuit, &mut symbols)?;
+        if should_save_circuit {
+            self.save_circuit_unlocked(&circuit)?;
+            if !should_save_symbols && !self.paths.symbols_kicad_sym.exists() {
+                atomic_write(&self.paths.symbols_kicad_sym, EMPTY_SYMBOL_LIB.as_bytes())?;
+            }
+        }
+        if should_save_symbols {
+            let content = symbols.to_kicad_sym();
+            atomic_write(&self.paths.symbols_kicad_sym, content.as_bytes())?;
+        }
+        Ok(result)
+    }
+
     /// Runs a read-modify-write closure while holding a single exclusive lock on `<board>.circuit.yaml.lock`.
     ///
     /// If `<board>.circuit.yaml` does not yet exist, initializes an empty `Circuit` named after the board.
@@ -179,6 +226,14 @@ impl BoardStore {
     fn load_circuit_unlocked(&self) -> Result<Circuit, CoreError> {
         let content = fs::read_to_string(&self.paths.circuit_yaml)?;
         Ok(serde_yaml_ng::from_str(&content)?)
+    }
+
+    fn load_symbol_library_unlocked(&self) -> Result<SymbolLibrary, CoreError> {
+        match fs::read_to_string(&self.paths.symbols_kicad_sym) {
+            Ok(content) => SymbolLibrary::parse(&content),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(SymbolLibrary::new()),
+            Err(err) => Err(CoreError::Io(err)),
+        }
     }
 
     fn save_circuit_unlocked(&self, circuit: &Circuit) -> Result<(), CoreError> {
