@@ -36,7 +36,8 @@ fn fixture_board_path() -> PathBuf {
 }
 
 fn load_u1_fixture() -> (LoadedCircuit, SceneCache) {
-    let board = LoadedCircuit::open(fixture_board_path()).expect("load envelope-follower-u1 fixture");
+    let board =
+        LoadedCircuit::open(fixture_board_path()).expect("load envelope-follower-u1 fixture");
     let scene = SceneCache::build(
         &board.circuit,
         &board.symbols,

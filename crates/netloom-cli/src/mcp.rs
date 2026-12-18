@@ -251,8 +251,11 @@ impl NetloomMcpServer {
         annotations(read_only_hint = true, idempotent_hint = true)
     )]
     async fn query(&self, Parameters(params): Parameters<QueryParams>) -> CallToolResult {
-        self.dispatch(params.circuit.as_deref(), Request::Query { sql: params.sql })
-            .await
+        self.dispatch(
+            params.circuit.as_deref(),
+            Request::Query { sql: params.sql },
+        )
+        .await
     }
 
     /// Evaluates deterministic Electrical Rules Check (ERC) against the Circuit.
@@ -263,7 +266,8 @@ impl NetloomMcpServer {
         annotations(read_only_hint = true, idempotent_hint = true)
     )]
     async fn check(&self, Parameters(params): Parameters<CircuitOnlyParams>) -> CallToolResult {
-        self.dispatch(params.circuit.as_deref(), Request::Check).await
+        self.dispatch(params.circuit.as_deref(), Request::Check)
+            .await
     }
 
     /// Atomically applies a batch of Circuit mutations with optional optimistic concurrency check.
@@ -309,7 +313,8 @@ impl NetloomMcpServer {
         annotations(idempotent_hint = true)
     )]
     async fn save(&self, Parameters(params): Parameters<CircuitOnlyParams>) -> CallToolResult {
-        self.dispatch(params.circuit.as_deref(), Request::Save).await
+        self.dispatch(params.circuit.as_deref(), Request::Save)
+            .await
     }
 
     /// Exports deterministic KiCad 10 handoff artifacts (`.net` netlist, flattened `.kicad_sch`

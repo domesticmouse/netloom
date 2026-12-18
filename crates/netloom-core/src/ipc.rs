@@ -284,8 +284,7 @@ mod tests {
         );
 
         fs::write(&canon_pending, "name: my_circuit\n").expect("write circuit file");
-        let canon_existing =
-            canonicalize_circuit_path(&dir.path().join("my_circuit.layout.yaml"));
+        let canon_existing = canonicalize_circuit_path(&dir.path().join("my_circuit.layout.yaml"));
         assert_eq!(canon_existing, canon_pending);
     }
 }

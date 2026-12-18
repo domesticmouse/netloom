@@ -187,7 +187,10 @@ impl ExternalConflict {
 /// Acquires a shared advisory lock on `<board>.circuit.yaml.lock`, reads the raw bytes of all
 /// three sibling files, computes their `BLAKE3` hashes, and parses the board only when the
 /// content hashes actually differ from `last_synced`.
-pub fn inspect_disk_changes(paths: &CircuitPaths, last_synced: &CircuitFileHashes) -> DiskCheckOutcome {
+pub fn inspect_disk_changes(
+    paths: &CircuitPaths,
+    last_synced: &CircuitFileHashes,
+) -> DiskCheckOutcome {
     let _lock = match acquire_shared_lock_if_possible(paths) {
         Ok(guard) => guard,
         Err(err) => {

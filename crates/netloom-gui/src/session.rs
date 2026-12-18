@@ -23,7 +23,8 @@ use netloom_core::symbol::SymbolLibrary;
 use crate::layout_state::LayoutState;
 use crate::scene::SceneCache;
 use crate::watcher::{
-    CircuitFileHashes, DiskCheckOutcome, ExternalConflict, ExternalDiskSnapshot, inspect_disk_changes,
+    CircuitFileHashes, DiskCheckOutcome, ExternalConflict, ExternalDiskSnapshot,
+    inspect_disk_changes,
 };
 
 /// Outcome of reconciling an external disk-watcher check against a live [`DocumentSession`].
@@ -202,7 +203,8 @@ impl DocumentSession {
             layout_state.layout(),
             layout_state.version(),
         ));
-        let last_synced_hashes = CircuitFileHashes::read_from_disk(store.paths()).unwrap_or_default();
+        let last_synced_hashes =
+            CircuitFileHashes::read_from_disk(store.paths()).unwrap_or_default();
 
         Ok(Self {
             store,
