@@ -1902,5 +1902,16 @@ mod tests {
         // Child with bare (power) on non-power parent sets PowerScope::Unspecified
         let adds_unspec = lib.get("power:ChildAddsUnspecifiedPower").unwrap();
         assert_eq!(adds_unspec.power_scope, Some(PowerScope::Unspecified));
+
+        // Stripping prefix only applies when both library and part segments are non-empty.
+        let empty_lib = global
+            .to_sexpr_with_lib_id(":EmptyLib", true)
+            .to_kicad_string();
+        assert!(empty_lib.contains("\":EmptyLib_0_0\""));
+
+        let empty_part = global
+            .to_sexpr_with_lib_id("EmptyPart:", true)
+            .to_kicad_string();
+        assert!(empty_part.contains("\"EmptyPart:_0_0\""));
     }
 }
