@@ -708,12 +708,13 @@ fn mcp_stdio_tools_list_stdout_purity_and_headless_roundtrips() {
     assert_eq!(save_res["isError"], false);
     assert_eq!(save_res["structuredContent"]["data"]["already_saved"], true);
 
-    // 8. export (.net + BOM succeed cleanly; --sch returns clean domain error until #16)
+    // 8. export (.net + .kicad_sch + BOM succeed cleanly)
     let export_dir = board_dir.path().join("mcp_exports");
     let exp_ok = client.call_tool(
         "export",
         json!({
             "net": true,
+            "sch": true,
             "bom": true,
             "out_dir": export_dir.to_string_lossy()
         }),
@@ -726,25 +727,32 @@ fn mcp_stdio_tools_list_stdout_purity_and_headless_roundtrips() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        3
     );
     assert!(export_dir.join("envelope_follower_u1.net").exists());
+    assert!(export_dir.join("envelope_follower_u1.kicad_sch").exists());
     assert!(
         export_dir
             .join("envelope_follower_u1_jlcpcb_bom.csv")
             .exists()
     );
 
-    let exp_sch = client.call_tool("export", json!({ "sch": true }));
-    assert_eq!(exp_sch["isError"], true);
-    assert_eq!(exp_sch["structuredContent"]["ok"], false);
-    assert_eq!(exp_sch["structuredContent"]["error"]["code"], "VALIDATION");
-    assert!(
-        exp_sch["structuredContent"]["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("#16")
+    let sch_only_dir = board_dir.path().join("mcp_sch_only");
+    let exp_sch = client.call_tool(
+        "export",
+        json!({
+            "sch": true,
+            "out_dir": sch_only_dir.to_string_lossy()
+        }),
     );
+    assert_eq!(exp_sch["isError"], false);
+    assert_eq!(exp_sch["structuredContent"]["ok"], true);
+    assert_eq!(exp_sch["structuredContent"]["data"]["schematic_units"], 39);
+    assert_eq!(
+        exp_sch["structuredContent"]["data"]["schematic_pwr_flags"],
+        3
+    );
+    assert!(sch_only_dir.join("envelope_follower_u1.kicad_sch").exists());
 
     // 9. review_pin (add -> reply -> resolve)
     let rp_add = client.call_tool(

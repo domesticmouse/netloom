@@ -209,6 +209,7 @@ pub fn execute_with_symbols(
             match export_to_dir(
                 circuit,
                 symbols,
+                None,
                 &circuit.name,
                 &target_dir,
                 ExportOptions { net, sch, bom },

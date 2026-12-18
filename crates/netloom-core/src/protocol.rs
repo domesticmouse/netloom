@@ -1010,6 +1010,15 @@ pub struct ExportResult {
     /// Total connected Nets emitted in `.net` (present when `.net` was exported).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub netlist_nets: Option<usize>,
+    /// Total physical Component Units placed in `.kicad_sch` (present when `.kicad_sch` was exported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schematic_units: Option<usize>,
+    /// Total isolated `power:PWR_FLAG` symbols emitted in `.kicad_sch` (present when `.kicad_sch` was exported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schematic_pwr_flags: Option<usize>,
+    /// Total explicit `no_connect` markers emitted in `.kicad_sch` (present when `.kicad_sch` was exported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schematic_no_connects: Option<usize>,
     /// Unique grouped SMD BOM rows emitted in JLCPCB BOM CSV (present when BOM was exported).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bom_rows: Option<usize>,

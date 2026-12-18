@@ -4,11 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use netloom_core::engine::execute_with_symbols;
-use netloom_core::error::ErrorCode;
 use netloom_core::export::{
-    ExportOptions, JLCPCB_BOM_HEADER, export_to_dir, render_jlcpcb_bom_csv, render_kicad_netlist,
+    ExportOptions, JLCPCB_BOM_HEADER, KICAD_SCH_VERSION, export_to_dir, render_jlcpcb_bom_csv,
+    render_kicad_netlist, render_kicad_schematic,
 };
 use netloom_core::model::{
     AssemblyBucket, PinState, Point2D, ReviewPin, ReviewTarget, SheetLayout, UnitPlacement,
@@ -256,13 +257,15 @@ fn review_pins_and_layout_mutations_produce_byte_identical_exports() {
     let base_res = export_to_dir(
         &circuit_base,
         &symbols_base,
+        None,
         &store.paths().board_name(),
         &out_baseline,
         ExportOptions::default(),
     )
     .unwrap();
-    assert_eq!(base_res.artifacts.len(), 2);
+    assert_eq!(base_res.artifacts.len(), 3);
     let base_net = fs::read(out_baseline.join("envelope_follower_u1.net")).unwrap();
+    let base_sch = fs::read(out_baseline.join("envelope_follower_u1.kicad_sch")).unwrap();
     let base_bom = fs::read(out_baseline.join("envelope_follower_u1_jlcpcb_bom.csv")).unwrap();
 
     // 2. Write a populated <board>.layout.yaml with custom coordinates & rotations.
@@ -287,12 +290,13 @@ fn review_pins_and_layout_mutations_produce_byte_identical_exports() {
     store.save_layout(&layout).unwrap();
     assert!(store.paths().layout_yaml.exists());
 
-    // 3. Export after creating layout.yaml -> byte-identical!
+    // 3. Export after creating layout.yaml -> .net and BOM are byte-identical!
     let out_with_layout = work.path().join("out_with_layout");
     let circuit_after_layout = store.load_circuit().unwrap();
     export_to_dir(
         &circuit_after_layout,
         &symbols_base,
+        Some(&layout),
         &store.paths().board_name(),
         &out_with_layout,
         ExportOptions::default(),
@@ -321,6 +325,7 @@ fn review_pins_and_layout_mutations_produce_byte_identical_exports() {
     export_to_dir(
         &circuit_after_delete,
         &symbols_base,
+        None,
         &store.paths().board_name(),
         &out_deleted_layout,
         ExportOptions::default(),
@@ -331,11 +336,15 @@ fn review_pins_and_layout_mutations_produce_byte_identical_exports() {
         base_net
     );
     assert_eq!(
+        fs::read(out_deleted_layout.join("envelope_follower_u1.kicad_sch")).unwrap(),
+        base_sch
+    );
+    assert_eq!(
         fs::read(out_deleted_layout.join("envelope_follower_u1_jlcpcb_bom.csv")).unwrap(),
         base_bom
     );
 
-    // 5. Add Review Pins to the Circuit -> strictly excluded, outputs remain byte-identical!
+    // 5. Add Review Pins to the Circuit -> strictly excluded, all 3 outputs remain byte-identical!
     let mut circuit_with_pins = circuit_base;
     let u1_id = circuit_with_pins
         .components
@@ -361,6 +370,7 @@ fn review_pins_and_layout_mutations_produce_byte_identical_exports() {
     export_to_dir(
         &circuit_with_pins,
         &symbols_base,
+        None,
         &store.paths().board_name(),
         &out_with_pins,
         ExportOptions::default(),
@@ -371,13 +381,17 @@ fn review_pins_and_layout_mutations_produce_byte_identical_exports() {
         base_net
     );
     assert_eq!(
+        fs::read(out_with_pins.join("envelope_follower_u1.kicad_sch")).unwrap(),
+        base_sch
+    );
+    assert_eq!(
         fs::read(out_with_pins.join("envelope_follower_u1_jlcpcb_bom.csv")).unwrap(),
         base_bom
     );
 }
 
 #[test]
-fn engine_executes_request_export_and_rejects_sch_cleanly() {
+fn engine_executes_request_export_including_sch() {
     let (_store, mut circuit, mut symbols) = load_u1_board();
     let dir = tempfile::tempdir().unwrap();
 
@@ -386,7 +400,7 @@ fn engine_executes_request_export_and_rejects_sch_cleanly() {
         &mut symbols,
         Request::Export {
             net: true,
-            sch: false,
+            sch: true,
             bom: true,
             out_dir: Some(dir.path().to_string_lossy().into_owned()),
         },
@@ -396,31 +410,304 @@ fn engine_executes_request_export_and_rejects_sch_cleanly() {
     match ok_resp.data {
         Some(ResponseData::Export(res)) => {
             assert_eq!(res.out_dir, dir.path().to_string_lossy());
-            assert_eq!(res.artifacts.len(), 2);
+            assert_eq!(res.artifacts.len(), 3);
             assert_eq!(res.artifacts[0].kind, ExportArtifactKind::Netlist);
-            assert_eq!(res.artifacts[1].kind, ExportArtifactKind::JlcpcbBom);
-            assert!(Path::new(&res.artifacts[0].path).starts_with(dir.path()));
-            assert!(Path::new(&res.artifacts[1].path).starts_with(dir.path()));
-            assert!(Path::new(&res.artifacts[0].path).exists());
-            assert!(Path::new(&res.artifacts[1].path).exists());
+            assert_eq!(res.artifacts[1].kind, ExportArtifactKind::Schematic);
+            assert_eq!(res.artifacts[2].kind, ExportArtifactKind::JlcpcbBom);
+            assert_eq!(res.schematic_units, Some(39));
+            assert_eq!(res.schematic_pwr_flags, Some(3));
+            assert_eq!(res.schematic_no_connects, Some(1));
+            for artifact in &res.artifacts {
+                assert!(Path::new(&artifact.path).starts_with(dir.path()));
+                assert!(Path::new(&artifact.path).exists());
+            }
         }
         other => panic!("expected Export response, got {other:?}"),
     }
+}
 
-    let sch_dir = tempfile::tempdir().unwrap();
-    let sch_resp = execute_with_symbols(
-        &mut circuit,
-        &mut symbols,
-        Request::Export {
-            net: false,
-            sch: true,
-            bom: false,
-            out_dir: Some(sch_dir.path().to_string_lossy().into_owned()),
-        },
-        ExecutionMode::Headless,
+fn find_kicad_cli() -> Option<PathBuf> {
+    let macos_default = PathBuf::from("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli");
+    if macos_default.exists() {
+        return Some(macos_default);
+    }
+    let output = Command::new("which").arg("kicad-cli").output().ok()?;
+    if output.status.success() {
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !path.is_empty() {
+            return Some(PathBuf::from(path));
+        }
+    }
+    None
+}
+
+type CompParityMap = BTreeMap<String, (String, String, bool, bool)>;
+type NetParitySet = BTreeSet<BTreeSet<(String, String)>>;
+
+fn parse_netlist_for_parity(net_text: &str) -> (CompParityMap, NetParitySet) {
+    let root = SExpr::parse(net_text).expect("valid .net S-expression");
+    let mut comps = CompParityMap::new();
+    if let Some(components) = child_list(&root, "components") {
+        for comp in components.iter().skip(1) {
+            if comp.tag() != Some("comp") {
+                continue;
+            }
+            let Some(refdes) = child_scalar(comp, "ref") else {
+                continue;
+            };
+            if refdes.starts_with('#') {
+                continue;
+            }
+            let value = child_scalar(comp, "value").unwrap_or("").to_owned();
+            let footprint = child_scalar(comp, "footprint").unwrap_or("").to_owned();
+            let items = comp.as_list().unwrap();
+            let has_dnp = items.iter().any(|c| {
+                c.tag() == Some("dnp")
+                    || (c.tag() == Some("property") && child_scalar(c, "name") == Some("dnp"))
+            });
+            let has_exclude_bom = items.iter().any(|c| {
+                c.tag() == Some("exclude_from_bom")
+                    || (c.tag() == Some("property")
+                        && child_scalar(c, "name") == Some("exclude_from_bom"))
+            });
+            comps.insert(
+                refdes.to_owned(),
+                (value, footprint, has_dnp, has_exclude_bom),
+            );
+        }
+    }
+
+    let mut nets = NetParitySet::new();
+    if let Some(nets_list) = child_list(&root, "nets") {
+        for net in nets_list.iter().skip(1) {
+            if net.tag() != Some("net") {
+                continue;
+            }
+            let net_name = child_scalar(net, "name").unwrap_or("");
+            let stripped = net_name.trim_start_matches('/');
+            if stripped.is_empty()
+                || stripped == "NC"
+                || stripped == "~"
+                || stripped.starts_with("unconnected-")
+                || stripped.starts_with("unconnected_")
+            {
+                continue;
+            }
+            let mut pins = BTreeSet::new();
+            for child in net.as_list().unwrap().iter().skip(1) {
+                if child.tag() == Some("node") {
+                    let Some(r) = child_scalar(child, "ref") else {
+                        continue;
+                    };
+                    if r.starts_with('#') {
+                        continue;
+                    }
+                    let Some(p) = child_scalar(child, "pin") else {
+                        continue;
+                    };
+                    pins.insert((r.to_owned(), p.to_owned()));
+                }
+            }
+            if !pins.is_empty() {
+                nets.insert(pins);
+            }
+        }
+    }
+
+    (comps, nets)
+}
+
+fn verify_with_kicad_cli(sch_path: &Path, direct_net_text: &str) {
+    let Some(kicad_cli) = find_kicad_cli() else {
+        return;
+    };
+
+    let tmp = tempfile::tempdir().expect("kicad-cli tempdir");
+    let erc_json = tmp.path().join("erc.json");
+    let sch_net_path = tmp.path().join("from_sch.net");
+
+    let erc_out = Command::new(&kicad_cli)
+        .args([
+            "sch",
+            "erc",
+            "--severity-all",
+            "--format",
+            "json",
+            "-o",
+            erc_json.to_str().unwrap(),
+            sch_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run kicad-cli sch erc");
+    assert!(
+        erc_out.status.success(),
+        "kicad-cli sch erc failed (rc={:?}): {}",
+        erc_out.status.code(),
+        String::from_utf8_lossy(&erc_out.stderr)
     );
-    assert!(!sch_resp.ok);
-    let err = sch_resp.error.expect("error payload");
-    assert_eq!(err.code, ErrorCode::Validation);
-    assert!(err.message.contains("#16"));
+
+    let erc_val: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&erc_json).expect("read erc.json"))
+            .expect("parse erc.json");
+    let mut errors = Vec::new();
+    let mut non_lib_warnings = Vec::new();
+    if let Some(sheets) = erc_val["sheets"].as_array() {
+        for sheet in sheets {
+            if let Some(violations) = sheet["violations"].as_array() {
+                for v in violations {
+                    let sev = v["severity"].as_str().unwrap_or("");
+                    let vtype = v["type"].as_str().unwrap_or("");
+                    let desc = v["description"].as_str().unwrap_or("");
+                    if sev == "error" {
+                        errors.push(format!("{vtype}: {desc}"));
+                    } else if !matches!(
+                        vtype,
+                        "lib_symbol_issues" | "footprint_link_issues" | "lib_symbol_mismatch"
+                    ) {
+                        non_lib_warnings.push(format!("{vtype}: {desc}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        errors.is_empty(),
+        "kicad-cli sch erc reported {} error(s): {errors:#?}",
+        errors.len()
+    );
+    assert!(
+        non_lib_warnings.is_empty(),
+        "kicad-cli sch erc reported {} electrical warning(s): {non_lib_warnings:#?}",
+        non_lib_warnings.len()
+    );
+
+    let net_out = Command::new(&kicad_cli)
+        .args([
+            "sch",
+            "export",
+            "netlist",
+            "--format",
+            "kicadsexpr",
+            "-o",
+            sch_net_path.to_str().unwrap(),
+            sch_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run kicad-cli sch export netlist");
+    assert!(
+        net_out.status.success(),
+        "kicad-cli sch export netlist failed: {}",
+        String::from_utf8_lossy(&net_out.stderr)
+    );
+
+    let sch_net_text = fs::read_to_string(&sch_net_path).expect("read exported sch netlist");
+    let (exp_comps, exp_nets) = parse_netlist_for_parity(direct_net_text);
+    let (got_comps, got_nets) = parse_netlist_for_parity(&sch_net_text);
+
+    assert_eq!(got_comps, exp_comps, "component & DNP parity mismatch");
+    assert_eq!(got_nets, exp_nets, "netlist connectivity parity mismatch");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn u1_schematic_structure_layout_fallback_pwr_flags_and_kicad_cli_parity() {
+    let (_store, circuit, symbols) = load_u1_board();
+    let (direct_net, _) =
+        render_kicad_netlist(&circuit, &symbols, "envelope_follower_u1.circuit.yaml");
+
+    // 1. Auto-layout fallback (no SheetLayout).
+    let (sch_auto, stats_auto) =
+        render_kicad_schematic(&circuit, &symbols, None, "envelope_follower_u1");
+    assert_eq!(stats_auto.unit_count, 39);
+    assert_eq!(stats_auto.layout_placed_units, 0);
+    assert_eq!(stats_auto.auto_placed_units, 39);
+    assert_eq!(stats_auto.pwr_flag_count, 3); // +12V, -12V, GND
+    assert_eq!(stats_auto.no_connect_count, 1); // J2.TN
+
+    // Verify valid S-expression, KiCad 10 version, flattened lib_symbols (no extends), no justify center.
+    let root = SExpr::parse(&sch_auto).expect("valid .kicad_sch S-expression");
+    assert_eq!(root.tag(), Some("kicad_sch"));
+    assert_eq!(
+        child_scalar(&root, "version"),
+        Some(KICAD_SCH_VERSION.to_string().as_str())
+    );
+    assert!(!sch_auto.contains("(extends "));
+    assert!(!sch_auto.contains("(justify center)"));
+    assert!(sch_auto.contains("\"Amplifier_Operational:TL074\""));
+    assert!(sch_auto.contains("\"TL074_1_1\""));
+    assert!(sch_auto.contains("\"TL074_5_1\""));
+    assert!(sch_auto.contains("\"power:PWR_FLAG\""));
+    assert!(sch_auto.contains("#FLG01"));
+    assert!(sch_auto.contains("#FLG02"));
+    assert!(sch_auto.contains("#FLG03"));
+
+    // Verify PWR_FLAG isolation: zero PWR_FLAG / #FLG occurrences in direct .net and BOM CSV.
+    assert!(!direct_net.contains("PWR_FLAG"));
+    assert!(!direct_net.contains("#FLG"));
+    let (bom_csv, _) = render_jlcpcb_bom_csv(&circuit);
+    assert!(!bom_csv.contains("PWR_FLAG"));
+    assert!(!bom_csv.contains("#FLG"));
+
+    // 2. Partial + full custom SheetLayout with rotations and mirrors.
+    let mut partial_layout = SheetLayout::default();
+    let mut full_layout = SheetLayout::default();
+    let mut unit_idx = 0usize;
+    for comp in &circuit.components {
+        for unit in &comp.units {
+            let col = unit_idx % 6;
+            let row = unit_idx / 6;
+            #[allow(clippy::cast_precision_loss)]
+            let pl = UnitPlacement {
+                x: 38.1 + (col as f64) * 50.8,
+                y: 38.1 + (row as f64) * 40.64,
+                rotation_deg: match unit_idx % 4 {
+                    1 => 90,
+                    2 => 180,
+                    3 => 270,
+                    _ => 0,
+                },
+                mirror_x: unit_idx.is_multiple_of(7),
+                mirror_y: unit_idx.is_multiple_of(11),
+            };
+            if unit_idx < 10 {
+                partial_layout.units.insert(unit.id.clone(), pl);
+            }
+            full_layout.units.insert(unit.id.clone(), pl);
+            unit_idx += 1;
+        }
+    }
+
+    let (sch_partial, stats_partial) = render_kicad_schematic(
+        &circuit,
+        &symbols,
+        Some(&partial_layout),
+        "envelope_follower_u1",
+    );
+    assert_eq!(stats_partial.unit_count, 39);
+    assert_eq!(stats_partial.layout_placed_units, 10);
+    assert_eq!(stats_partial.auto_placed_units, 29);
+    assert!(SExpr::parse(&sch_partial).is_ok());
+
+    let (sch_full, stats_full) = render_kicad_schematic(
+        &circuit,
+        &symbols,
+        Some(&full_layout),
+        "envelope_follower_u1",
+    );
+    assert_eq!(stats_full.unit_count, 39);
+    assert_eq!(stats_full.layout_placed_units, 39);
+    assert_eq!(stats_full.auto_placed_units, 0);
+    assert!(SExpr::parse(&sch_full).is_ok());
+    assert_ne!(sch_auto, sch_full);
+
+    // 3. Hard verification gate via kicad-cli (when available): 0 ERC errors + 100% netlist & DNP parity
+    //    for BOTH auto-layout (without .layout.yaml) and custom SheetLayout (with .layout.yaml).
+    let work = tempfile::tempdir().expect("tempdir");
+    let sch_auto_path = work.path().join("u1_auto.kicad_sch");
+    let sch_full_path = work.path().join("u1_layout.kicad_sch");
+    fs::write(&sch_auto_path, &sch_auto).unwrap();
+    fs::write(&sch_full_path, &sch_full).unwrap();
+
+    verify_with_kicad_cli(&sch_auto_path, &direct_net);
+    verify_with_kicad_cli(&sch_full_path, &direct_net);
 }
