@@ -388,3 +388,71 @@ fn paint_minimap_wire_segments(
 const fn as_f32(v: f64) -> f32 {
     v as f32
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_rect_local_clamps_right_and_bottom_edges_exactly() {
+        let bounds = WorldRect::new(0.0, 0.0, 100.0, 60.0);
+        let xform = MinimapTransform::new(bounds, 240.0, 158.0);
+
+        // Camera panned completely past the right and bottom edges of the minimap:
+        // rx0 clamps to width_px - 2.0, ry0 clamps to height_px - 2.0,
+        // and w/h are capped by width_px - rx0 = 2.0 and height_px - ry0 = 2.0.
+        let far_camera = Camera {
+            pan_x: 500.0,
+            pan_y: 400.0,
+            zoom: 1.0,
+        };
+        let (rx0, ry0, w, h) = xform.viewport_rect_local(far_camera, 100.0, 80.0);
+        assert!((rx0 - 238.0).abs() < 1e-6, "rx0={rx0}");
+        assert!((ry0 - 156.0).abs() < 1e-6, "ry0={ry0}");
+        assert!((w - 2.0).abs() < 1e-6, "w={w}");
+        assert!((h - 2.0).abs() < 1e-6, "h={h}");
+
+        // Camera starting inside the minimap and extending far past the right/bottom edges:
+        // rx1 clamps to width_px - 1.0 and ry1 clamps to height_px - 1.0.
+        let spanning_camera = Camera {
+            pan_x: 10.0,
+            pan_y: 10.0,
+            zoom: 1.0,
+        };
+        let (sx0, sy0, sw, sh) = xform.viewport_rect_local(spanning_camera, 1000.0, 1000.0);
+        let expected_w = (240.0 - 1.0) - sx0;
+        let expected_h = (158.0 - 1.0) - sy0;
+        assert!(sx0 > 1.0 && sx0 < 200.0, "sx0={sx0}");
+        assert!(sy0 > 1.0 && sy0 < 120.0, "sy0={sy0}");
+        assert!(
+            (sw - expected_w).abs() < 1e-6,
+            "sw={sw}, expected={expected_w}"
+        );
+        assert!(
+            (sh - expected_h).abs() < 1e-6,
+            "sh={sh}, expected={expected_h}"
+        );
+    }
+
+    #[test]
+    fn minimap_palette_hues_are_normalized_in_dark_and_light_modes() {
+        let dark = MinimapPalette::for_mode(true);
+        assert!((dark.block_fill.h - 217.0 / 360.0).abs() < 1e-5);
+        assert!((dark.unit_dim.h - 38.0 / 360.0).abs() < 1e-5);
+        assert!((dark.wire_normal.h - 142.0 / 360.0).abs() < 1e-5);
+        assert!((dark.wire_dim.h - 142.0 / 360.0).abs() < 1e-5);
+        assert!((dark.viewport_fill.h - 199.0 / 360.0).abs() < 1e-5);
+
+        let light = MinimapPalette::for_mode(false);
+        assert!((light.block_fill.h - 215.0 / 360.0).abs() < 1e-5);
+        assert!((light.wire_normal.h - 142.0 / 360.0).abs() < 1e-5);
+        assert!((light.wire_dim.h - 142.0 / 360.0).abs() < 1e-5);
+        assert!((light.viewport_fill.h - 201.0 / 360.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn as_f32_preserves_f64_values() {
+        assert!((as_f32(2.5) - 2.5_f32).abs() < f32::EPSILON);
+        assert!((as_f32(-3.25) - (-3.25_f32)).abs() < f32::EPSILON);
+    }
+}

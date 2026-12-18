@@ -772,3 +772,585 @@ fn build_rendered_pins(
 fn effective_stroke_width(width: f64) -> f64 {
     if width <= 0.0 { 0.254 } else { width }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use netloom_core::model::{Block, Component, Pin, PinElectricalType, Sourcing, Unit};
+    use netloom_core::symbol::Stroke;
+
+    fn make_rendered_pin(
+        number: &str,
+        connection_point: WorldPoint,
+        body_point: WorldPoint,
+        outward_dir: (f64, f64),
+        power_rail: Option<(&str, PowerSymbolKind)>,
+        hide: bool,
+    ) -> RenderedPin {
+        RenderedPin {
+            number: number.to_owned(),
+            name: number.to_owned(),
+            graphic_style: "line".to_owned(),
+            connection_point,
+            body_point,
+            inward_dir: (-outward_dir.0, -outward_dir.1),
+            outward_dir,
+            state: match power_rail {
+                Some((net, _)) => PinState::Connected {
+                    net: net.to_owned(),
+                },
+                None => PinState::Floating,
+            },
+            power_rail: power_rail.map(|(net, kind)| (net.to_owned(), kind)),
+            hide,
+            hide_number: false,
+            hide_name: false,
+            name_offset_mm: 0.508,
+        }
+    }
+
+    fn make_unit_scene(
+        unit_id: &str,
+        component_id: &str,
+        bounds: WorldRect,
+        body_bounds: WorldRect,
+        placement: UnitPlacement,
+        pins: Vec<RenderedPin>,
+    ) -> UnitScene {
+        UnitScene {
+            unit_id: unit_id.to_owned(),
+            component_id: component_id.to_owned(),
+            refdes: "U1".to_owned(),
+            display_refdes: "U1".to_owned(),
+            value: "TEST".to_owned(),
+            block_name: None,
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            placement,
+            bounds,
+            body_bounds,
+            graphics: Vec::new(),
+            pins,
+            missing_symbol: false,
+        }
+    }
+
+    #[test]
+    fn power_symbol_kind_classifies_all_rail_names() {
+        assert_eq!(
+            PowerSymbolKind::from_net_name("GND"),
+            PowerSymbolKind::Ground
+        );
+        assert_eq!(
+            PowerSymbolKind::from_net_name("0V"),
+            PowerSymbolKind::Ground
+        );
+        assert_eq!(
+            PowerSymbolKind::from_net_name("VSS"),
+            PowerSymbolKind::Ground
+        );
+        assert_eq!(
+            PowerSymbolKind::from_net_name("AGND"),
+            PowerSymbolKind::Ground
+        );
+        assert_eq!(
+            PowerSymbolKind::from_net_name("dgnd"),
+            PowerSymbolKind::Ground
+        );
+
+        assert_eq!(
+            PowerSymbolKind::from_net_name("-12V"),
+            PowerSymbolKind::NegativeSupply
+        );
+        assert_eq!(
+            PowerSymbolKind::from_net_name("VEE"),
+            PowerSymbolKind::NegativeSupply
+        );
+        assert_eq!(
+            PowerSymbolKind::from_net_name("NEG_5V"),
+            PowerSymbolKind::NegativeSupply
+        );
+
+        assert_eq!(
+            PowerSymbolKind::from_net_name("+5V"),
+            PowerSymbolKind::PositiveSupply
+        );
+        assert_eq!(
+            PowerSymbolKind::from_net_name("VCC"),
+            PowerSymbolKind::PositiveSupply
+        );
+    }
+
+    #[test]
+    fn build_empty_circuit_uses_default_world_bounds() {
+        let circuit = Circuit::new("empty");
+        let symbols = SymbolLibrary::default();
+        let layout = SheetLayout::default();
+
+        let scene = SceneCache::build(&circuit, &symbols, &layout, 1);
+        assert_eq!(scene.world_bounds, WorldRect::new(-50.0, -40.0, 50.0, 40.0));
+        assert_eq!(scene.units, Vec::new());
+        assert_eq!(scene.blocks, Vec::new());
+    }
+
+    #[test]
+    fn build_handles_display_refdes_block_counts_and_rect_query() {
+        let mut circuit = Circuit::new("demo");
+        circuit
+            .blocks
+            .push(Block::new("analog", None, Some("Analog stage")));
+
+        let r1_unit = Unit::new(
+            1,
+            Some("A"),
+            None,
+            vec![Pin {
+                number: "1".to_owned(),
+                name: String::new(),
+                electrical_type: PinElectricalType::Passive,
+                state: PinState::Floating,
+            }],
+        );
+        let r1_unit_id = r1_unit.id.clone();
+        let r1 = Component {
+            id: "cmp_r1".to_owned(),
+            refdes: "R1".to_owned(),
+            symbol_id: "Device:R".to_owned(),
+            value: "10k".to_owned(),
+            footprint: None,
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            sourcing: Sourcing::default(),
+            units: vec![r1_unit],
+        };
+
+        let first_unit = Unit::new(1, Some("A"), Some("analog"), Vec::new());
+        let second_unit = Unit::new(2, Some(""), Some("analog"), Vec::new());
+        let first_unit_id = first_unit.id.clone();
+        let second_unit_id = second_unit.id.clone();
+        let u1 = Component {
+            id: "cmp_u1".to_owned(),
+            refdes: "U1".to_owned(),
+            symbol_id: "Amplifier_Operational:TL074".to_owned(),
+            value: "TL074".to_owned(),
+            footprint: None,
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            sourcing: Sourcing::default(),
+            units: vec![first_unit, second_unit],
+        };
+
+        circuit.components.push(r1);
+        circuit.components.push(u1);
+
+        let mut layout = SheetLayout::default();
+        layout.units.insert(
+            r1_unit_id.clone(),
+            UnitPlacement {
+                x: 0.0,
+                y: 0.0,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+        );
+        layout.units.insert(
+            first_unit_id.clone(),
+            UnitPlacement {
+                x: 40.0,
+                y: 0.0,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+        );
+        layout.units.insert(
+            second_unit_id.clone(),
+            UnitPlacement {
+                x: 80.0,
+                y: 0.0,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+        );
+
+        let scene = SceneCache::build(&circuit, &SymbolLibrary::default(), &layout, 1);
+
+        let r1_scene = &scene.units[scene.unit_index[&r1_unit_id]];
+        assert_eq!(r1_scene.display_refdes, "R1");
+
+        let first_scene = &scene.units[scene.unit_index[&first_unit_id]];
+        assert_eq!(first_scene.display_refdes, "U1A");
+
+        let second_scene = &scene.units[scene.unit_index[&second_unit_id]];
+        assert_eq!(second_scene.display_refdes, "U1.2");
+
+        assert_eq!(scene.blocks.len(), 1);
+        assert_eq!(scene.blocks[0].unit_count, 2);
+
+        let hits = scene.units_with_components_in_rect(WorldRect::new(-5.0, -5.0, 5.0, 5.0));
+        assert_eq!(hits, vec![(r1_unit_id, "cmp_r1".to_owned())]);
+        assert_eq!(
+            scene.units_with_components_in_rect(WorldRect::new(200.0, 200.0, 210.0, 210.0)),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn hit_test_pin_covers_power_rail_stubs_and_tie_breaking() {
+        let placement = UnitPlacement {
+            x: 0.0,
+            y: 0.0,
+            rotation_deg: 0,
+            mirror_x: false,
+            mirror_y: false,
+        };
+
+        // Unit 1: horizontal power-rail stub extending +4 mm in +X from (20, 10) to (24, 10).
+        let horiz_unit = make_unit_scene(
+            "unt_h",
+            "cmp_h",
+            WorldRect::new(15.0, 5.0, 20.0, 15.0),
+            WorldRect::new(15.0, 5.0, 20.0, 15.0),
+            placement,
+            vec![make_rendered_pin(
+                "1",
+                WorldPoint::new(20.0, 10.0),
+                WorldPoint::new(18.0, 10.0),
+                (1.0, 0.0),
+                Some(("+5V", PowerSymbolKind::PositiveSupply)),
+                false,
+            )],
+        );
+
+        // Unit 2: vertical power-rail stub extending +4 mm in +Y from (10, 20) to (10, 24).
+        let vert_unit = make_unit_scene(
+            "unt_v",
+            "cmp_v",
+            WorldRect::new(5.0, 15.0, 15.0, 20.0),
+            WorldRect::new(5.0, 15.0, 15.0, 20.0),
+            placement,
+            vec![make_rendered_pin(
+                "2",
+                WorldPoint::new(10.0, 20.0),
+                WorldPoint::new(10.0, 18.0),
+                (0.0, 1.0),
+                Some(("GND", PowerSymbolKind::Ground)),
+                false,
+            )],
+        );
+
+        // Unit 3: two pins at (0, 0) and (2, 0) to verify strict `<` tie-breaking.
+        let tie_unit = make_unit_scene(
+            "unt_t",
+            "cmp_t",
+            WorldRect::new(-1.0, -1.0, 3.0, 1.0),
+            WorldRect::new(-1.0, -1.0, 3.0, 1.0),
+            placement,
+            vec![
+                make_rendered_pin(
+                    "1",
+                    WorldPoint::new(0.0, 0.0),
+                    WorldPoint::new(0.0, 0.0),
+                    (-1.0, 0.0),
+                    None,
+                    false,
+                ),
+                make_rendered_pin(
+                    "2",
+                    WorldPoint::new(2.0, 0.0),
+                    WorldPoint::new(2.0, 0.0),
+                    (1.0, 0.0),
+                    None,
+                    false,
+                ),
+            ],
+        );
+
+        let units = vec![horiz_unit, vert_unit, tie_unit];
+        let unit_index: HashMap<String, usize> = units
+            .iter()
+            .enumerate()
+            .map(|(i, u)| (u.unit_id.clone(), i))
+            .collect();
+        let scene = SceneCache {
+            layout_version: 1,
+            units,
+            unit_index,
+            blocks: Vec::new(),
+            world_bounds: WorldRect::new(-10.0, -10.0, 40.0, 40.0),
+            routes: RouteCache::default(),
+            no_connect_count: 0,
+            power_rail_pin_count: 2,
+        };
+
+        // Horizontal stub: hit at x=23.5 with tolerance 0.5 (tests bounds padding +5.0 vs *5.0 too),
+        // miss past stub end at x=25.0.
+        let hit_h = scene
+            .hit_test_pin(WorldPoint::new(23.5, 10.0), 0.5)
+            .expect("should hit horizontal power-rail stub");
+        assert_eq!(hit_h.unit_id, "unt_h");
+        assert!(
+            scene
+                .hit_test_pin(WorldPoint::new(25.0, 10.0), 0.5)
+                .is_none()
+        );
+
+        // Vertical stub: hit at y=23.5, miss past stub end at y=25.0.
+        let hit_v = scene
+            .hit_test_pin(WorldPoint::new(10.0, 23.5), 0.5)
+            .expect("should hit vertical power-rail stub");
+        assert_eq!(hit_v.unit_id, "unt_v");
+        assert!(
+            scene
+                .hit_test_pin(WorldPoint::new(10.0, 25.0), 0.5)
+                .is_none()
+        );
+
+        // Closer second pin wins (`dist < *bd`).
+        let hit_closer = scene
+            .hit_test_pin(WorldPoint::new(1.6, 0.0), 2.0)
+            .expect("should hit closer pin 2");
+        assert_eq!(hit_closer.pin_number, "2");
+
+        // Exact equidistant midpoint keeps the first pin (`<`, not `<=`).
+        let hit_tie = scene
+            .hit_test_pin(WorldPoint::new(1.0, 0.0), 2.0)
+            .expect("should hit pin 1 on tie");
+        assert_eq!(hit_tie.pin_number, "1");
+    }
+
+    #[test]
+    fn diff_changed_units_detects_pins_only_and_body_bounds_only_edits() {
+        let placement = UnitPlacement {
+            x: 10.0,
+            y: 10.0,
+            rotation_deg: 0,
+            mirror_x: false,
+            mirror_y: false,
+        };
+        let bounds = WorldRect::new(5.0, 5.0, 15.0, 15.0);
+        let u1 = make_unit_scene("unt_1", "cmp_1", bounds, bounds, placement, Vec::new());
+        let u2 = make_unit_scene("unt_2", "cmp_2", bounds, bounds, placement, Vec::new());
+        let u3 = make_unit_scene("unt_3", "cmp_3", bounds, bounds, placement, Vec::new());
+
+        let prev = SceneCache {
+            layout_version: 1,
+            unit_index: HashMap::from([
+                ("unt_1".to_owned(), 0),
+                ("unt_2".to_owned(), 1),
+                ("unt_3".to_owned(), 2),
+            ]),
+            units: vec![u1.clone(), u2.clone(), u3.clone()],
+            blocks: Vec::new(),
+            world_bounds: bounds,
+            routes: RouteCache::default(),
+            no_connect_count: 0,
+            power_rail_pin_count: 0,
+        };
+
+        // u1: only pins changed; u2: only body_bounds changed; u3: unchanged.
+        let mut u1_next = u1;
+        u1_next.pins.push(make_rendered_pin(
+            "1",
+            WorldPoint::new(15.0, 10.0),
+            WorldPoint::new(12.0, 10.0),
+            (1.0, 0.0),
+            None,
+            false,
+        ));
+        let mut u2_next = u2;
+        u2_next.body_bounds = WorldRect::new(4.0, 4.0, 16.0, 16.0);
+
+        let changed = diff_changed_units(&prev, &[u1_next, u2_next, u3]);
+        assert!(changed.contains("unt_1"));
+        assert!(changed.contains("unt_2"));
+        assert!(!changed.contains("unt_3"));
+    }
+
+    #[test]
+    fn compute_body_bounds_respects_pin_visibility_and_fallback_box() {
+        let placement = UnitPlacement {
+            x: 10.0,
+            y: 20.0,
+            rotation_deg: 0,
+            mirror_x: false,
+            mirror_y: false,
+        };
+
+        let visible_pin = make_rendered_pin(
+            "1",
+            WorldPoint::new(0.0, 0.0),
+            WorldPoint::new(3.0, 4.0),
+            (1.0, 0.0),
+            None,
+            false,
+        );
+        let hidden_pin = make_rendered_pin(
+            "2",
+            WorldPoint::new(0.0, 0.0),
+            WorldPoint::new(99.0, 99.0),
+            (1.0, 0.0),
+            None,
+            true,
+        );
+
+        let from_pins = compute_body_bounds(&[], &[visible_pin, hidden_pin.clone()], placement);
+        assert_eq!(from_pins, WorldRect::new(3.0, 4.0, 3.0, 4.0));
+
+        let fallback = compute_body_bounds(&[], &[hidden_pin], placement);
+        assert!((fallback.min_x - 8.73).abs() < 1e-9);
+        assert!((fallback.min_y - 18.73).abs() < 1e-9);
+        assert!((fallback.max_x - 11.27).abs() < 1e-9);
+        assert!((fallback.max_y - 21.27).abs() < 1e-9);
+    }
+
+    #[test]
+    fn point_to_segment_distance_covers_degenerate_interior_and_endpoints() {
+        // Degenerate zero-length segment.
+        let deg = point_to_segment_distance(
+            WorldPoint::new(5.0, 7.0),
+            WorldPoint::new(2.0, 3.0),
+            WorldPoint::new(2.0, 3.0),
+        );
+        assert!((deg - 5.0).abs() < 1e-9);
+
+        // Diagonal segment (2, 3) -> (5, 7) with vx=3, vy=4, len=5.
+        let a = WorldPoint::new(2.0, 3.0);
+        let b = WorldPoint::new(5.0, 7.0);
+
+        // Exact midpoint (t = 0.5).
+        assert!(point_to_segment_distance(WorldPoint::new(3.5, 5.0), a, b).abs() < 1e-9);
+
+        // Perpendicular offset of 1.0 at t = 0.5 (unit normal = (-0.8, 0.6)).
+        let d_mid = point_to_segment_distance(WorldPoint::new(2.7, 5.6), a, b);
+        assert!((d_mid - 1.0).abs() < 1e-9, "d_mid={d_mid}");
+
+        // Perpendicular offset of 2.0 at t = 0.3 -> proj = (2.9, 4.2), pt = (1.3, 5.4).
+        let d_t03 = point_to_segment_distance(WorldPoint::new(1.3, 5.4), a, b);
+        assert!((d_t03 - 2.0).abs() < 1e-9, "d_t03={d_t03}");
+
+        // Clamped before `a`.
+        let d_before = point_to_segment_distance(WorldPoint::new(1.0, 1.0), a, b);
+        assert!((d_before - 5.0_f64.sqrt()).abs() < 1e-9);
+
+        // Clamped past `b`.
+        let d_after = point_to_segment_distance(WorldPoint::new(8.0, 11.0), a, b);
+        assert!((d_after - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn append_symbol_graphics_covers_polyline_closure_and_bezier_thresholds() {
+        let placement = UnitPlacement {
+            x: 0.0,
+            y: 0.0,
+            rotation_deg: 0,
+            mirror_x: false,
+            mirror_y: false,
+        };
+        let stroke = Stroke {
+            width: 0.0,
+            stroke_type: "default".to_owned(),
+        };
+
+        let src = vec![
+            // 1-point polyline: skipped.
+            SymbolGraphic::Polyline {
+                points: vec![Point { x: 1.0, y: 1.0 }],
+                stroke: stroke.clone(),
+                fill: FillType::None,
+            },
+            // 2-point polyline with identical endpoints: emitted, closed == false (needs >= 3).
+            SymbolGraphic::Polyline {
+                points: vec![Point { x: 2.0, y: 3.0 }, Point { x: 2.0, y: 3.0 }],
+                stroke: stroke.clone(),
+                fill: FillType::None,
+            },
+            // 4-point closed triangle at non-zero coordinates: closed == true.
+            SymbolGraphic::Polyline {
+                points: vec![
+                    Point { x: 2.0, y: 3.0 },
+                    Point { x: 5.0, y: 3.0 },
+                    Point { x: 3.5, y: 6.0 },
+                    Point { x: 2.0, y: 3.0 },
+                ],
+                stroke: stroke.clone(),
+                fill: FillType::Outline,
+            },
+            // 3-point open polyline where only X matches: closed == false.
+            SymbolGraphic::Polyline {
+                points: vec![
+                    Point { x: 2.0, y: 3.0 },
+                    Point { x: 5.0, y: 3.0 },
+                    Point { x: 2.0, y: 6.0 },
+                ],
+                stroke: stroke.clone(),
+                fill: FillType::None,
+            },
+            // 3-point open polyline where only Y matches: closed == false.
+            SymbolGraphic::Polyline {
+                points: vec![
+                    Point { x: 2.0, y: 3.0 },
+                    Point { x: 5.0, y: 6.0 },
+                    Point { x: 4.0, y: 3.0 },
+                ],
+                stroke: stroke.clone(),
+                fill: FillType::None,
+            },
+            // Exact 1e-6 delta in X: closed == false (strict `< 1e-6`).
+            SymbolGraphic::Polyline {
+                points: vec![
+                    Point { x: 0.0, y: 0.0 },
+                    Point { x: 1.0, y: 1.0 },
+                    Point { x: 1e-6, y: 0.0 },
+                ],
+                stroke: stroke.clone(),
+                fill: FillType::None,
+            },
+            // Exact 1e-6 delta in Y: closed == false (strict `< 1e-6`).
+            SymbolGraphic::Polyline {
+                points: vec![
+                    Point { x: 0.0, y: 0.0 },
+                    Point { x: 1.0, y: 1.0 },
+                    Point { x: 0.0, y: 1e-6 },
+                ],
+                stroke: stroke.clone(),
+                fill: FillType::None,
+            },
+            // 1-point bezier: skipped.
+            SymbolGraphic::Bezier {
+                points: vec![Point { x: 0.0, y: 0.0 }],
+                stroke: stroke.clone(),
+                fill: FillType::None,
+            },
+            // 2-point bezier: emitted.
+            SymbolGraphic::Bezier {
+                points: vec![Point { x: 0.0, y: 0.0 }, Point { x: 2.0, y: 2.0 }],
+                stroke,
+                fill: FillType::None,
+            },
+        ];
+
+        let mut out = Vec::new();
+        append_symbol_graphics(&src, placement, &mut out);
+        assert_eq!(out.len(), 7);
+
+        let closed_flags: Vec<bool> = out
+            .iter()
+            .map(|g| match g {
+                RenderedGraphic::Polyline { closed, .. } => *closed,
+                RenderedGraphic::Text { .. } => panic!("unexpected text"),
+            })
+            .collect();
+        assert_eq!(
+            closed_flags,
+            vec![false, true, false, false, false, false, false]
+        );
+    }
+
+    #[test]
+    fn effective_stroke_width_defaults_non_positive_values() {
+        assert!((effective_stroke_width(0.0) - 0.254).abs() < 1e-9);
+        assert!((effective_stroke_width(-0.5) - 0.254).abs() < 1e-9);
+        assert!((effective_stroke_width(0.4) - 0.4).abs() < 1e-9);
+    }
+}

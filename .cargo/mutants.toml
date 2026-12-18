@@ -18,8 +18,9 @@ exclude_globs = [
     "crates/netloom-gui/src/palette.rs",
 ]
 
-# Skip Display/Debug formatting impls that rarely need mutation coverage.
+# Skip Display/Debug formatting impls and GPUI Window paint helpers that cannot run headlessly.
 exclude_re = [
     "impl.*fmt::Display",
     "impl.*fmt::Debug",
+    "paint_minimap(_wire_segments)?\\b",
 ]
