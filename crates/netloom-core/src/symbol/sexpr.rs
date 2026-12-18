@@ -317,6 +317,13 @@ mod tests {
             custom_nested.to_kicad_string(),
             "(outer\n\t(mid (leaf 1))\n)\n"
         );
+
+        // Multiline list whose first element is itself a list keeps head inline on opening line
+        let list_head = SExpr::parse("((head 1) (tail (nested 2)))").unwrap();
+        assert_eq!(
+            list_head.to_kicad_string(),
+            "((head 1)\n\t(tail (nested 2))\n)\n"
+        );
     }
 
     #[test]
