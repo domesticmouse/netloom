@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use netloom_core::engine::{execute, execute_with_symbols};
 use netloom_core::error::ErrorCode;
+use netloom_core::export::{ExportOptions, export_to_dir};
 use netloom_core::ipc::{canonicalize_board_circuit_path, resolve_ipc_socket_path};
 use netloom_core::persistence::BoardStore;
 use netloom_core::protocol::{
@@ -150,6 +151,7 @@ fn try_dispatch_ipc(sock_path: &Path, board_path: &Path, request: &Request) -> I
 }
 
 /// Dispatches a `Request` in headless mode against the three-file board at `board_path`.
+#[allow(clippy::too_many_lines)]
 pub fn dispatch_headless(board_path: &Path, request: Request) -> Response {
     let store = BoardStore::new(board_path);
     match request {
@@ -217,6 +219,12 @@ pub fn dispatch_headless(board_path: &Path, request: Request) -> Response {
                 }),
             )
         }
+        Request::Export {
+            net,
+            sch,
+            bom,
+            out_dir,
+        } => dispatch_headless_export(&store, net, sch, bom, out_dir.as_deref()),
         Request::ViewportState => {
             let revision = store.load_circuit().map_or(0, |c| c.revision);
             Response::success(
@@ -250,5 +258,102 @@ pub fn dispatch_headless(board_path: &Path, request: Request) -> Response {
                 ResponseData::ViewportHighlight(ViewportHighlightResult::gui_not_running()),
             )
         }
+    }
+}
+
+fn dispatch_headless_export(
+    store: &BoardStore,
+    net: bool,
+    sch: bool,
+    bom: bool,
+    out_dir: Option<&str>,
+) -> Response {
+    let circuit = match store.load_circuit() {
+        Ok(c) => c,
+        Err(err) => {
+            return Response::failure(
+                ResponseMeta {
+                    mode: ExecutionMode::Headless,
+                    revision: 0,
+                    dirty: false,
+                },
+                &err,
+            );
+        }
+    };
+    let symbols = match store.load_symbol_library() {
+        Ok(s) => s,
+        Err(err) => {
+            return Response::failure(
+                ResponseMeta {
+                    mode: ExecutionMode::Headless,
+                    revision: circuit.revision,
+                    dirty: false,
+                },
+                &err,
+            );
+        }
+    };
+    let target_dir = resolve_export_out_dir(out_dir, store);
+    let meta = ResponseMeta {
+        mode: ExecutionMode::Headless,
+        revision: circuit.revision,
+        dirty: false,
+    };
+    match export_to_dir(
+        &circuit,
+        &symbols,
+        &store.paths().board_name(),
+        &target_dir,
+        ExportOptions { net, sch, bom },
+    ) {
+        Ok(result) => Response::success(meta, ResponseData::Export(result)),
+        Err(err) => Response::failure(meta, &err),
+    }
+}
+
+fn resolve_export_out_dir(out_dir: Option<&str>, store: &BoardStore) -> PathBuf {
+    out_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || {
+                store
+                    .paths()
+                    .circuit_yaml
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf()
+            },
+            PathBuf::from,
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_export_out_dir_prefers_explicit_non_empty_and_falls_back_to_board_parent() {
+        let store = BoardStore::new("/tmp/boards/demo.circuit.yaml");
+        assert_eq!(
+            resolve_export_out_dir(Some("  /tmp/out  "), &store),
+            PathBuf::from("/tmp/out")
+        );
+        assert_eq!(
+            resolve_export_out_dir(Some("   "), &store),
+            PathBuf::from("/tmp/boards")
+        );
+        assert_eq!(
+            resolve_export_out_dir(None, &store),
+            PathBuf::from("/tmp/boards")
+        );
+
+        let bare_store = BoardStore::new("demo.circuit.yaml");
+        assert_eq!(
+            resolve_export_out_dir(None, &bare_store),
+            PathBuf::from(".")
+        );
     }
 }

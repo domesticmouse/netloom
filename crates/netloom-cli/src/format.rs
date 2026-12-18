@@ -6,8 +6,8 @@ use anyhow::Result;
 use netloom_core::erc::{ErcReport, ErcSeverity};
 use netloom_core::model::{ReviewPin, ReviewTarget};
 use netloom_core::protocol::{
-    DescribeResult, PartsDatasheetResult, PartsSearchResult, QueryResult, QueryValue, Response,
-    ResponseData, ViewportFocusResult, ViewportHighlightResult, ViewportStateResult,
+    DescribeResult, ExportResult, PartsDatasheetResult, PartsSearchResult, QueryResult, QueryValue,
+    Response, ResponseData, ViewportFocusResult, ViewportHighlightResult, ViewportStateResult,
     ViewportStatus,
 };
 use serde_json::json;
@@ -134,6 +134,23 @@ fn append_jsonl_data(lines: &mut Vec<String>, data: &ResponseData) -> Result<()>
                 "kind": "save",
                 "data": save,
             }))?);
+        }
+        ResponseData::Export(export) => {
+            lines.push(serde_json::to_string(&json!({
+                "kind": "export",
+                "out_dir": export.out_dir,
+                "artifact_count": export.artifacts.len(),
+                "netlist_components": export.netlist_components,
+                "netlist_nets": export.netlist_nets,
+                "bom_rows": export.bom_rows,
+                "bom_placements": export.bom_placements,
+            }))?);
+            for artifact in &export.artifacts {
+                lines.push(serde_json::to_string(&json!({
+                    "kind": "artifact",
+                    "data": artifact,
+                }))?);
+            }
         }
         ResponseData::ViewportState(state) => {
             lines.push(serde_json::to_string(&json!({
@@ -275,6 +292,10 @@ fn format_text(response: &Response, preset: ResolvedPreset) -> String {
                 response.meta.dirty,
                 save.saved_files.join(",")
             ),
+        },
+        Some(ResponseData::Export(export)) => match preset {
+            ResolvedPreset::Human => format_export_human(export),
+            ResolvedPreset::Agent => format_export_agent(export),
         },
         Some(ResponseData::ViewportState(state)) => match preset {
             ResolvedPreset::Human => format_viewport_state_human(state),
@@ -1021,14 +1042,114 @@ fn format_viewport_highlight_agent(highlight: &ViewportHighlightResult) -> Strin
     )
 }
 
+fn format_export_human(export: &ExportResult) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "Exported {} artifact(s) to {}:",
+        export.artifacts.len(),
+        export.out_dir
+    );
+    for artifact in &export.artifacts {
+        let _ = writeln!(
+            out,
+            "  - [{}] {} ({} bytes)",
+            artifact.kind.as_str(),
+            artifact.path,
+            artifact.bytes
+        );
+    }
+    if let (Some(comps), Some(nets)) = (export.netlist_components, export.netlist_nets) {
+        let _ = writeln!(out, "Netlist: {comps} components, {nets} connected nets");
+    }
+    if let (Some(rows), Some(placements)) = (export.bom_rows, export.bom_placements) {
+        let _ = writeln!(
+            out,
+            "JLCPCB BOM: {rows} unique lines, {placements} SMD placements"
+        );
+    }
+    out.trim_end().to_owned()
+}
+
+fn format_export_agent(export: &ExportResult) -> String {
+    let paths: Vec<String> = export
+        .artifacts
+        .iter()
+        .map(|a| format!("{}:{}", a.kind.as_str(), a.path))
+        .collect();
+    let mut out = format!(
+        "ok out_dir={} artifacts=[{}]",
+        export.out_dir,
+        paths.join(",")
+    );
+    if let (Some(comps), Some(nets)) = (export.netlist_components, export.netlist_nets) {
+        let _ = write!(out, " netlist_components={comps} netlist_nets={nets}");
+    }
+    if let (Some(rows), Some(placements)) = (export.bom_rows, export.bom_placements) {
+        let _ = write!(out, " bom_rows={rows} bom_placements={placements}");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use netloom_core::protocol::{
-        ActiveBlockInfo, ExecutionMode, OpenReviewPinInfo, ResolvedViewportTarget, ResponseMeta,
-        SelectedComponentInfo, SelectedPinInfo, SelectedUnitInfo, ViewportCameraBounds,
-        ViewportDrawer, ViewportTargetKind,
+        ActiveBlockInfo, ExecutionMode, ExportArtifactKind, ExportedArtifact, OpenReviewPinInfo,
+        ResolvedViewportTarget, ResponseMeta, SelectedComponentInfo, SelectedPinInfo,
+        SelectedUnitInfo, ViewportCameraBounds, ViewportDrawer, ViewportTargetKind,
     };
+
+    #[test]
+    fn format_response_renders_export_across_human_agent_and_jsonl() {
+        let resp = Response::success(
+            meta(ExecutionMode::Headless),
+            ResponseData::Export(ExportResult {
+                out_dir: "/tmp/out".to_owned(),
+                artifacts: vec![
+                    ExportedArtifact {
+                        kind: ExportArtifactKind::Netlist,
+                        path: "/tmp/out/board.net".to_owned(),
+                        bytes: 512,
+                    },
+                    ExportedArtifact {
+                        kind: ExportArtifactKind::JlcpcbBom,
+                        path: "/tmp/out/board_jlcpcb_bom.csv".to_owned(),
+                        bytes: 128,
+                    },
+                ],
+                netlist_components: Some(35),
+                netlist_nets: Some(21),
+                bom_rows: Some(9),
+                bom_placements: Some(23),
+            }),
+        );
+
+        let human = format_response(&resp, ResolvedPreset::Human, OutputFormat::Text).unwrap();
+        assert!(human.contains("Exported 2 artifact(s) to /tmp/out:"));
+        assert!(human.contains("[netlist] /tmp/out/board.net (512 bytes)"));
+        assert!(human.contains("[jlcpcb_bom] /tmp/out/board_jlcpcb_bom.csv (128 bytes)"));
+        assert!(human.contains("Netlist: 35 components, 21 connected nets"));
+        assert!(human.contains("JLCPCB BOM: 9 unique lines, 23 SMD placements"));
+
+        let agent = format_response(&resp, ResolvedPreset::Agent, OutputFormat::Text).unwrap();
+        assert!(agent.contains("out_dir=/tmp/out"));
+        assert!(agent.contains("netlist:/tmp/out/board.net"));
+        assert!(agent.contains("jlcpcb_bom:/tmp/out/board_jlcpcb_bom.csv"));
+        assert!(agent.contains("netlist_components=35 netlist_nets=21"));
+        assert!(agent.contains("bom_rows=9 bom_placements=23"));
+
+        let jsonl = format_response(&resp, ResolvedPreset::Agent, OutputFormat::Jsonl).unwrap();
+        let lines: Vec<serde_json::Value> = jsonl
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[1]["kind"], "export");
+        assert_eq!(lines[1]["artifact_count"], 2);
+        assert_eq!(lines[2]["kind"], "artifact");
+        assert_eq!(lines[3]["kind"], "artifact");
+    }
 
     fn meta(mode: ExecutionMode) -> ResponseMeta {
         ResponseMeta {

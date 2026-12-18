@@ -37,6 +37,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn run() -> Result<bool> {
     let args = Cli::parse();
 
@@ -92,6 +93,14 @@ fn run() -> Result<bool> {
                 }
                 Command::Describe(describe_args) => Request::Describe {
                     search: describe_args.search,
+                },
+                Command::Export(export_args) => Request::Export {
+                    net: export_args.net,
+                    sch: export_args.sch,
+                    bom: export_args.bom,
+                    out_dir: export_args
+                        .out_dir
+                        .map(|p| p.to_string_lossy().into_owned()),
                 },
                 Command::Query(query_args) => Request::Query {
                     sql: query_args.sql,

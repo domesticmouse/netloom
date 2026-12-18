@@ -91,7 +91,6 @@ pub struct BatchParams {
 pub struct ExportParams {
     /// Optional path to `<board>.circuit.yaml` or `<board>` stem (defaults to server `--board`).
     #[serde(default)]
-    #[allow(dead_code)]
     pub board: Option<String>,
     /// Export deterministic KiCad 10 netlist (`.net`, version E).
     #[serde(default)]
@@ -104,7 +103,6 @@ pub struct ExportParams {
     pub bom: bool,
     /// Optional output directory for generated handoff artifacts.
     #[serde(default)]
-    #[allow(dead_code)]
     pub out_dir: Option<String>,
 }
 
@@ -314,16 +312,25 @@ impl NetloomMcpServer {
         self.dispatch(params.board.as_deref(), Request::Save).await
     }
 
-    /// KiCad 10 handoff exporter (scheduled for Phase 4; returns a structured domain error until implemented).
+    /// Exports deterministic KiCad 10 handoff artifacts (`.net` netlist and 4-column JLCPCB BOM CSV;
+    /// `.kicad_sch` schematic export is tracked in #16).
     #[tool(
         name = "export",
-        description = "Export deterministic KiCad 10 handoff artifacts (.net netlist, .kicad_sch schematic, and 4-column JLCPCB BOM CSV). Scheduled for Phase 4.",
+        description = "Export deterministic KiCad 10 handoff artifacts (.net version E netlist and 4-column JLCPCB SMD BOM CSV) directly from the layout-free Circuit model. Defaults to net + bom when no format flags are specified; sch returns a domain error until #16.",
         output_schema = schema_for_output::<Response>(),
         annotations(read_only_hint = false, idempotent_hint = true)
     )]
     async fn export(&self, Parameters(params): Parameters<ExportParams>) -> CallToolResult {
-        let response = export_not_implemented_response(&params);
-        response_to_call_tool_result(&response)
+        self.dispatch(
+            params.board.as_deref(),
+            Request::Export {
+                net: params.net,
+                sch: params.sch,
+                bom: params.bom,
+                out_dir: params.out_dir,
+            },
+        )
+        .await
     }
 
     /// Creates, replies to, or resolves a persisted Review Pin thread.
@@ -506,41 +513,6 @@ pub fn response_to_call_tool_result(response: &Response) -> CallToolResult {
     result
 }
 
-/// Constructs the clean domain error `Response` returned by `export` prior to Phase 4.
-fn export_not_implemented_response(params: &ExportParams) -> Response {
-    let mut requested = Vec::new();
-    if params.net {
-        requested.push(".net");
-    }
-    if params.sch {
-        requested.push(".kicad_sch");
-    }
-    if params.bom {
-        requested.push("JLCPCB BOM CSV");
-    }
-    let detail = if requested.is_empty() {
-        "KiCad 10 export (.net, .kicad_sch, JLCPCB BOM CSV) is not yet implemented (scheduled for Phase 4)".to_owned()
-    } else {
-        format!(
-            "KiCad 10 export for {} is not yet implemented (scheduled for Phase 4)",
-            requested.join(", ")
-        )
-    };
-    Response::failure_payload(
-        ResponseMeta {
-            mode: ExecutionMode::Headless,
-            revision: 0,
-            dirty: false,
-        },
-        ErrorPayload {
-            code: ErrorCode::Validation,
-            message: detail,
-            expected_revision: None,
-            actual_revision: None,
-        },
-    )
-}
-
 fn internal_join_error(err: &tokio::task::JoinError) -> Response {
     Response::failure_payload(
         ResponseMeta {
@@ -717,27 +689,6 @@ mod tests {
         assert_eq!(structured_err["error"]["code"], "CONFLICT");
         assert_eq!(structured_err["error"]["expected_revision"], 2);
         assert_eq!(structured_err["error"]["actual_revision"], 3);
-    }
-
-    #[test]
-    fn export_not_implemented_lists_requested_formats() {
-        let default_err = export_not_implemented_response(&ExportParams::default());
-        assert!(!default_err.ok);
-        let msg = &default_err.error.as_ref().unwrap().message;
-        assert!(msg.contains("Phase 4"));
-        assert!(msg.contains(".net"));
-
-        let specific = export_not_implemented_response(&ExportParams {
-            board: None,
-            net: true,
-            sch: true,
-            bom: true,
-            out_dir: None,
-        });
-        assert!(!specific.ok);
-        let specific_msg = &specific.error.as_ref().unwrap().message;
-        assert!(specific_msg.contains(".net, .kicad_sch, JLCPCB BOM CSV"));
-        assert!(specific_msg.contains("Phase 4"));
     }
 
     #[test]

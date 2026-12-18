@@ -91,6 +91,8 @@ pub enum Command {
     Check(CheckArgs),
     /// Progressive-discovery summary of the Circuit, optionally filtered by `--search`.
     Describe(DescribeArgs),
+    /// Export deterministic KiCad 10 handoff artifacts (`.net`, `.kicad_sch`, JLCPCB BOM CSV).
+    Export(ExportArgs),
     /// Start the stdio MCP server (`rmcp`) exposing all 13 dual-mode Netloom tools.
     Mcp,
     /// Search the JLCPCB/LCSC SMD parts catalog and cache datasheets locally.
@@ -133,6 +135,26 @@ pub struct DescribeArgs {
     /// Case-insensitive substring filter across Blocks, Components, Sourcing, and Nets.
     #[arg(long)]
     pub search: Option<String>,
+}
+
+/// Arguments for `netloom export`.
+#[derive(Debug, Args)]
+pub struct ExportArgs {
+    /// Export deterministic KiCad 10 netlist (`.net`, version E).
+    #[arg(long)]
+    pub net: bool,
+
+    /// Export flattened KiCad 10 schematic (`.kicad_sch`).
+    #[arg(long)]
+    pub sch: bool,
+
+    /// Export 4-column JLCPCB SMD assembly BOM CSV.
+    #[arg(long)]
+    pub bom: bool,
+
+    /// Output directory for generated handoff artifacts (defaults to the board's directory).
+    #[arg(long = "out-dir")]
+    pub out_dir: Option<PathBuf>,
 }
 
 /// Arguments for `netloom query`.

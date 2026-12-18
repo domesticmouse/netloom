@@ -99,6 +99,16 @@ impl SExpr {
                                 | "arc"
                                 | "bezier"
                                 | "text"
+                                | "export"
+                                | "design"
+                                | "components"
+                                | "comp"
+                                | "fields"
+                                | "libparts"
+                                | "libpart"
+                                | "pins"
+                                | "nets"
+                                | "net"
                         )
                     );
 

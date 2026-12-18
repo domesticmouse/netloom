@@ -56,6 +56,7 @@ mod gui_actions {
         [
             Quit,
             SaveLayout,
+            ExportHandoff,
             RotateSelected,
             UndoLayout,
             RedoLayout,
@@ -74,8 +75,8 @@ mod gui_actions {
 
 pub(crate) use gui_actions::DismissOverlay;
 use gui_actions::{
-    ClearSelection, FitView, OpenCommandPalette, Quit, RedoLayout, RotateSelected, SaveLayout,
-    ToggleErcDrawer, ToggleReviewPinsDrawer, ToggleTheme, UndoLayout, ZoomIn, ZoomOut,
+    ClearSelection, ExportHandoff, FitView, OpenCommandPalette, Quit, RedoLayout, RotateSelected,
+    SaveLayout, ToggleErcDrawer, ToggleReviewPinsDrawer, ToggleTheme, UndoLayout, ZoomIn, ZoomOut,
 };
 
 /// Loaded board workspace passed into the GPUI window on launch.
@@ -292,6 +293,13 @@ impl SchematicView {
                         "Already saved".to_owned()
                     });
                 }
+                Some(ResponseData::Export(export)) => {
+                    self.status_message = Some(format!(
+                        "Exported {} artifact(s) to {} via IPC",
+                        export.artifacts.len(),
+                        export.out_dir
+                    ));
+                }
                 Some(ResponseData::ViewportFocus(focus)) => {
                     if let Some(target) = &focus.target {
                         self.initial_fit_done = true;
@@ -500,6 +508,9 @@ impl SchematicView {
             PaletteAction::SaveAll => {
                 self.handle_save(cx);
             }
+            PaletteAction::ExportHandoff => {
+                self.handle_export(cx);
+            }
         }
         self.focus_handle.focus(window, cx);
     }
@@ -685,6 +696,27 @@ impl SchematicView {
             }
             Err(err) => {
                 self.status_message = Some(format!("Save failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn handle_export(&mut self, cx: &mut Context<Self>) {
+        match self.session.export_handoff(true, false, true, None) {
+            Ok(result) => {
+                let files: Vec<String> = result
+                    .artifacts
+                    .iter()
+                    .map(|a| {
+                        std::path::Path::new(&a.path)
+                            .file_name()
+                            .map_or_else(|| a.path.clone(), |n| n.to_string_lossy().into_owned())
+                    })
+                    .collect();
+                self.status_message = Some(format!("Exported {}", files.join(" & ")));
+            }
+            Err(err) => {
+                self.status_message = Some(format!("Export failed: {err}"));
             }
         }
         cx.notify();
@@ -1390,6 +1422,9 @@ impl Render for SchematicView {
             .on_action(cx.listener(|this, _: &SaveLayout, _, cx| {
                 this.handle_save(cx);
             }))
+            .on_action(cx.listener(|this, _: &ExportHandoff, _, cx| {
+                this.handle_export(cx);
+            }))
             .on_action(cx.listener(|this, _: &RotateSelected, _, cx| {
                 this.handle_rotate_selected(cx);
             }))
@@ -1498,6 +1533,7 @@ pub fn run_app_with_socket(board: LoadedBoard, ipc_socket: Option<PathBuf>) {
             KeyBinding::new("cmd-k", OpenCommandPalette, None),
             KeyBinding::new("escape", DismissOverlay, Some("DrawerOverlay")),
             KeyBinding::new("cmd-s", SaveLayout, Some("SchematicCanvas")),
+            KeyBinding::new("cmd-e", ExportHandoff, Some("SchematicCanvas")),
             KeyBinding::new("cmd-z", UndoLayout, Some("SchematicCanvas")),
             KeyBinding::new("cmd-shift-z", RedoLayout, Some("SchematicCanvas")),
             KeyBinding::new("cmd-0", FitView, Some("SchematicCanvas")),

@@ -271,7 +271,7 @@ impl BoardStore {
 
 /// Writes `bytes` atomically to `target` via `NamedTempFile::new_in` + `sync_all` (`F_FULLFSYNC`
 /// on macOS) + `persist`.
-fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
