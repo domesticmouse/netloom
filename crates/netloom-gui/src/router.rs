@@ -1068,3 +1068,1011 @@ fn compute_junctions(edges: &[GridEdge], pins: &HashSet<GridPoint>) -> Vec<World
         .map(|(pt, _)| pt.to_world())
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::RenderedPin;
+    use netloom_core::model::{AssemblyBucket, UnitPlacement};
+
+    fn make_pin(
+        number: &str,
+        body_pt: GridPoint,
+        tip_pt: GridPoint,
+        outward_dir: (f64, f64),
+        net: Option<&str>,
+    ) -> RenderedPin {
+        RenderedPin {
+            number: number.to_owned(),
+            name: String::new(),
+            graphic_style: "line".to_owned(),
+            connection_point: tip_pt.to_world(),
+            body_point: body_pt.to_world(),
+            inward_dir: (-outward_dir.0, -outward_dir.1),
+            outward_dir,
+            state: match net {
+                Some(n) => PinState::Connected { net: n.to_owned() },
+                None => PinState::Floating,
+            },
+            power_rail: None,
+            hide: false,
+            hide_number: false,
+            hide_name: false,
+            name_offset_mm: 0.0,
+        }
+    }
+
+    fn make_unit(unit_id: &str, body_bounds: WorldRect, pins: Vec<RenderedPin>) -> UnitScene {
+        UnitScene {
+            unit_id: unit_id.to_owned(),
+            component_id: format!("cmp_{unit_id}"),
+            refdes: unit_id.to_owned(),
+            display_refdes: unit_id.to_owned(),
+            value: String::new(),
+            block_name: None,
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            placement: UnitPlacement {
+                x: 0.0,
+                y: 0.0,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+            bounds: body_bounds,
+            body_bounds,
+            graphics: Vec::new(),
+            pins,
+            missing_symbol: false,
+        }
+    }
+
+    fn make_endpoint(
+        unit_id: &str,
+        pin_number: &str,
+        grid: GridPoint,
+        outward_dir: (f64, f64),
+    ) -> RoutedPinEndpoint {
+        RoutedPinEndpoint {
+            unit_id: unit_id.to_owned(),
+            pin_number: pin_number.to_owned(),
+            connection_point: grid.to_world(),
+            outward_dir,
+            grid,
+        }
+    }
+
+    fn make_routed_net(net_name: &str, edges: Vec<GridEdge>) -> RoutedNet {
+        let segments = simplify_edges_to_segments(&edges);
+        let bounds = segments
+            .iter()
+            .map(|s| s.bounds())
+            .reduce(|mut acc, r| {
+                acc.expand_rect(r);
+                acc
+            })
+            .unwrap_or_else(|| WorldRect::from_point(WorldPoint::new(0.0, 0.0)));
+        RoutedNet {
+            net_name: net_name.to_owned(),
+            segments,
+            junctions: Vec::new(),
+            bounds,
+            endpoints: Vec::new(),
+            route_version: 1,
+            grid_edges: edges,
+        }
+    }
+
+    #[test]
+    fn grid_point_manhattan_sums_axes() {
+        assert_eq!(GridPoint::new(1, 2).manhattan(GridPoint::new(4, 6)), 7);
+        assert_eq!(GridPoint::new(0, 0).manhattan(GridPoint::new(5, 0)), 5);
+        assert_eq!(GridPoint::new(0, 0).manhattan(GridPoint::new(0, 5)), 5);
+    }
+
+    #[test]
+    fn dir_index_is_horizontal_and_from_outward_vec() {
+        assert_eq!(Dir::Right.index(), 0);
+        assert_eq!(Dir::Left.index(), 1);
+        assert_eq!(Dir::Down.index(), 2);
+        assert_eq!(Dir::Up.index(), 3);
+
+        for d in Dir::ALL {
+            assert_eq!(Dir::from_index(d.index()), d);
+        }
+
+        assert!(Dir::Right.is_horizontal());
+        assert!(Dir::Left.is_horizontal());
+        assert!(!Dir::Down.is_horizontal());
+        assert!(!Dir::Up.is_horizontal());
+
+        assert_eq!(Dir::from_outward_vec((1.0, 0.0)), Dir::Right);
+        assert_eq!(Dir::from_outward_vec((-1.0, 0.0)), Dir::Left);
+        assert_eq!(Dir::from_outward_vec((0.0, 1.0)), Dir::Down);
+        assert_eq!(Dir::from_outward_vec((0.0, -1.0)), Dir::Up);
+        assert_eq!(Dir::from_outward_vec((1.0, 1.0)), Dir::Right);
+        assert_eq!(Dir::from_outward_vec((-1.0, 1.0)), Dir::Left);
+        assert_eq!(Dir::from_outward_vec((0.0, 0.0)), Dir::Right);
+        assert_eq!(Dir::from_outward_vec((0.5, 2.0)), Dir::Down);
+        assert_eq!(Dir::from_outward_vec((0.5, -2.0)), Dir::Up);
+    }
+
+    #[test]
+    fn grid_edge_between_and_endpoints() {
+        let h = GridEdge::between(GridPoint::new(3, 5), GridPoint::new(2, 5));
+        assert_eq!(h, Some(GridEdge::Horizontal { x: 2, y: 5 }));
+        assert_eq!(
+            h.unwrap().endpoints(),
+            (GridPoint::new(2, 5), GridPoint::new(3, 5))
+        );
+
+        let v = GridEdge::between(GridPoint::new(3, 6), GridPoint::new(3, 5));
+        assert_eq!(v, Some(GridEdge::Vertical { x: 3, y: 5 }));
+        assert_eq!(
+            v.unwrap().endpoints(),
+            (GridPoint::new(3, 5), GridPoint::new(3, 6))
+        );
+
+        // Non-adjacent or diagonal pairs return None.
+        assert_eq!(
+            GridEdge::between(GridPoint::new(0, 3), GridPoint::new(2, 3)),
+            None
+        );
+        assert_eq!(
+            GridEdge::between(GridPoint::new(0, 3), GridPoint::new(1, 5)),
+            None
+        );
+        assert_eq!(
+            GridEdge::between(GridPoint::new(2, 0), GridPoint::new(2, 2)),
+            None
+        );
+        assert_eq!(
+            GridEdge::between(GridPoint::new(2, 0), GridPoint::new(4, 1)),
+            None
+        );
+    }
+
+    #[test]
+    fn wire_segment_orientation_and_strict_interior_boundaries() {
+        let horiz = WireSegment::new(WorldPoint::new(0.0, 2.0), WorldPoint::new(10.0, 2.0));
+        assert!(horiz.is_horizontal());
+        assert!(!horiz.is_vertical());
+        assert!(horiz.is_orthogonal());
+
+        let vert = WireSegment::new(WorldPoint::new(2.0, 0.0), WorldPoint::new(2.0, 10.0));
+        assert!(!vert.is_horizontal());
+        assert!(vert.is_vertical());
+        assert!(vert.is_orthogonal());
+
+        let diag = WireSegment::new(WorldPoint::new(0.0, 0.0), WorldPoint::new(10.0, 10.0));
+        assert!(!diag.is_horizontal());
+        assert!(!diag.is_vertical());
+        assert!(!diag.is_orthogonal());
+
+        // Exact 1e-6 delta is strictly NOT horizontal/vertical (`< 1e-6`).
+        let almost_horiz = WireSegment::new(WorldPoint::new(0.0, 0.0), WorldPoint::new(10.0, 1e-6));
+        assert!(!almost_horiz.is_horizontal());
+        let almost_vert = WireSegment::new(WorldPoint::new(0.0, 0.0), WorldPoint::new(1e-6, 10.0));
+        assert!(!almost_vert.is_vertical());
+
+        let rect = WorldRect::new(10.0, 20.0, 30.0, 40.0);
+        let eps = 1.0;
+
+        // Strictly inside (11..29, 21..39).
+        let inside = WireSegment::new(WorldPoint::new(15.0, 25.0), WorldPoint::new(25.0, 35.0));
+        assert!(inside.intersects_rect_strict_interior(rect, eps));
+
+        // Exact boundary on each of the four sides must return false.
+        let at_min_x = WireSegment::new(WorldPoint::new(5.0, 30.0), WorldPoint::new(11.0, 30.0));
+        assert!(!at_min_x.intersects_rect_strict_interior(rect, eps));
+
+        let at_max_x = WireSegment::new(WorldPoint::new(29.0, 30.0), WorldPoint::new(35.0, 30.0));
+        assert!(!at_max_x.intersects_rect_strict_interior(rect, eps));
+
+        let at_min_y = WireSegment::new(WorldPoint::new(20.0, 15.0), WorldPoint::new(20.0, 21.0));
+        assert!(!at_min_y.intersects_rect_strict_interior(rect, eps));
+
+        let at_max_y = WireSegment::new(WorldPoint::new(20.0, 39.0), WorldPoint::new(20.0, 45.0));
+        assert!(!at_max_y.intersects_rect_strict_interior(rect, eps));
+    }
+
+    #[test]
+    fn update_incremental_invalidates_on_endpoint_count_unit_pin_or_grid_change() {
+        let world = WorldRect::new(-20.0, -20.0, 40.0, 40.0);
+        let u1 = make_unit(
+            "U1",
+            WorldRect::new(-10.0, -2.0, -8.0, 2.0),
+            vec![make_pin(
+                "1",
+                GridPoint::new(-6, 0),
+                GridPoint::new(0, 0),
+                (1.0, 0.0),
+                Some("SIG"),
+            )],
+        );
+        let u2 = make_unit(
+            "U2",
+            WorldRect::new(20.0, -2.0, 22.0, 2.0),
+            vec![make_pin(
+                "2",
+                GridPoint::new(15, 0),
+                GridPoint::new(5, 0),
+                (-1.0, 0.0),
+                Some("SIG"),
+            )],
+        );
+        let prev = RouteCache::build_all(&[u1.clone(), u2.clone()], world, 1);
+        let empty_changed = HashSet::new();
+
+        // 1. Extra endpoint added to the same net (zip matches prefix, len differs).
+        let u3 = make_unit(
+            "U3",
+            WorldRect::new(20.0, 20.0, 22.0, 22.0),
+            vec![make_pin(
+                "3",
+                GridPoint::new(15, 16),
+                GridPoint::new(5, 6),
+                (-1.0, 0.0),
+                Some("SIG"),
+            )],
+        );
+        let updated_len = RouteCache::update_incremental(
+            &prev,
+            &[u1.clone(), u2.clone(), u3],
+            &empty_changed,
+            world,
+            2,
+        );
+        assert_eq!(updated_len.stats.cache_hits, 0);
+        assert_eq!(updated_len.stats.cache_misses, 1);
+        assert_eq!(updated_len.nets["SIG"].route_version, 2);
+
+        // 2. Unit ID changed at identical pin_number and grid.
+        let mut u2_renamed = u2.clone();
+        u2_renamed.unit_id = "U2_NEW".to_owned();
+        let updated_uid = RouteCache::update_incremental(
+            &prev,
+            &[u1.clone(), u2_renamed],
+            &empty_changed,
+            world,
+            3,
+        );
+        assert_eq!(updated_uid.stats.cache_hits, 0);
+        assert_eq!(updated_uid.stats.cache_misses, 1);
+        assert_eq!(updated_uid.nets["SIG"].route_version, 3);
+
+        // 3. Pin number changed at identical unit_id and grid.
+        let mut u2_repin = u2.clone();
+        u2_repin.pins[0].number = "9".to_owned();
+        let updated_pin = RouteCache::update_incremental(
+            &prev,
+            &[u1.clone(), u2_repin],
+            &empty_changed,
+            world,
+            4,
+        );
+        assert_eq!(updated_pin.stats.cache_hits, 0);
+        assert_eq!(updated_pin.stats.cache_misses, 1);
+        assert_eq!(updated_pin.nets["SIG"].route_version, 4);
+
+        // 4. Grid coordinate changed at identical unit_id and pin_number.
+        let mut u2_moved_pin = u2;
+        u2_moved_pin.pins[0].connection_point = GridPoint::new(6, 0).to_world();
+        let updated_grid =
+            RouteCache::update_incremental(&prev, &[u1, u2_moved_pin], &empty_changed, world, 5);
+        assert_eq!(updated_grid.stats.cache_hits, 0);
+        assert_eq!(updated_grid.stats.cache_misses, 1);
+        assert_eq!(updated_grid.nets["SIG"].route_version, 5);
+    }
+
+    #[test]
+    fn hit_test_net_selects_strictly_closest_with_deterministic_tie_break() {
+        let mut nets = BTreeMap::new();
+        nets.insert(
+            "NET_A".to_owned(),
+            make_routed_net(
+                "NET_A",
+                vec![
+                    GridEdge::Horizontal { x: 0, y: 0 },
+                    GridEdge::Horizontal { x: 1, y: 0 },
+                    GridEdge::Horizontal { x: 2, y: 0 },
+                ],
+            ),
+        );
+        nets.insert(
+            "NET_B".to_owned(),
+            make_routed_net(
+                "NET_B",
+                vec![
+                    GridEdge::Horizontal { x: 0, y: 2 },
+                    GridEdge::Horizontal { x: 1, y: 2 },
+                    GridEdge::Horizontal { x: 2, y: 2 },
+                ],
+            ),
+        );
+        let cache = RouteCache {
+            nets,
+            stats: RoutingStats::default(),
+        };
+
+        // Closer to NET_B (y = 2.54) than NET_A (y = 0.0).
+        assert_eq!(
+            cache.hit_test_net(WorldPoint::new(1.27, 2.0), 3.0),
+            Some("NET_B")
+        );
+        // Exact midpoint (y = 1.27): NET_A wins tie-break (strict `<`).
+        assert_eq!(
+            cache.hit_test_net(WorldPoint::new(1.27, 1.27), 3.0),
+            Some("NET_A")
+        );
+    }
+
+    #[test]
+    fn obstacle_map_from_units_negative_body_pin_stems_and_global_bounds() {
+        // Negative body bounds exercise `/` vs `%` and `*` on negative coordinates.
+        let neg_unit = make_unit("U_NEG", WorldRect::new(-8.0, -8.0, -3.5, -3.5), Vec::new());
+
+        // Pin 1 stem runs (0, 0) -> (3, 0); Pin 2 tip sits on (2, 0).
+        let stem_unit = make_unit(
+            "U_STEM",
+            WorldRect::new(-1.0, -1.0, -0.5, -0.5),
+            vec![
+                make_pin(
+                    "1",
+                    GridPoint::new(0, 0),
+                    GridPoint::new(3, 0),
+                    (1.0, 0.0),
+                    Some("A"),
+                ),
+                make_pin(
+                    "2",
+                    GridPoint::new(2, 2),
+                    GridPoint::new(2, 0),
+                    (0.0, -1.0),
+                    Some("B"),
+                ),
+            ],
+        );
+
+        let world = WorldRect::new(
+            10.0 * ROUTE_GRID_MM,
+            20.0 * ROUTE_GRID_MM,
+            30.0 * ROUTE_GRID_MM,
+            40.0 * ROUTE_GRID_MM,
+        );
+        let map = ObstacleMap::from_units(&[neg_unit, stem_unit], world);
+
+        // Negative body cells at (-3, -3) (-3.81 mm), (-4, -4) (-5.08 mm), and (-5, -5) (-6.35 mm) must be blocked.
+        assert!(map.blocked_cells.contains(&GridPoint::new(-3, -3)));
+        assert!(map.blocked_cells.contains(&GridPoint::new(-4, -4)));
+        assert!(map.blocked_cells.contains(&GridPoint::new(-5, -5)));
+
+        // Pin 1 stem cell (1, 0) is blocked; pin 2 tip (2, 0) and pin 1 tip (3, 0) are NOT blocked.
+        assert!(map.blocked_cells.contains(&GridPoint::new(1, 0)));
+        assert!(!map.blocked_cells.contains(&GridPoint::new(2, 0)));
+        assert!(!map.blocked_cells.contains(&GridPoint::new(3, 0)));
+
+        // Global bounds match world grid bounds +/- WIDE_WINDOW_MARGIN_CELLS.
+        assert_eq!(
+            map.global_min,
+            GridPoint::new(10 - WIDE_WINDOW_MARGIN_CELLS, 20 - WIDE_WINDOW_MARGIN_CELLS)
+        );
+        assert_eq!(
+            map.global_max,
+            GridPoint::new(30 + WIDE_WINDOW_MARGIN_CELLS, 40 + WIDE_WINDOW_MARGIN_CELLS)
+        );
+    }
+
+    #[test]
+    fn obstacle_map_register_routed_net_tracks_corners_and_endpoints() {
+        let mut map = ObstacleMap::from_units(&[], WorldRect::new(0.0, 0.0, 20.0, 20.0));
+
+        // Straight horizontal wire (0,0)-(1,0)-(2,0): endpoints (0,0) & (2,0) are corners; (1,0) is not.
+        let horiz_net = make_routed_net(
+            "H",
+            vec![
+                GridEdge::Horizontal { x: 0, y: 0 },
+                GridEdge::Horizontal { x: 1, y: 0 },
+            ],
+        );
+        map.register_routed_net(&horiz_net);
+        assert_eq!(
+            map.occ_corners.get(&GridPoint::new(0, 0)),
+            Some(&"H".to_owned())
+        );
+        assert_eq!(
+            map.occ_corners.get(&GridPoint::new(2, 0)),
+            Some(&"H".to_owned())
+        );
+        assert!(!map.occ_corners.contains_key(&GridPoint::new(1, 0)));
+
+        // Straight vertical wire (5,0)-(5,1)-(5,2): endpoints (5,0) & (5,2) are corners; (5,1) is not.
+        let vert_net = make_routed_net(
+            "V",
+            vec![
+                GridEdge::Vertical { x: 5, y: 0 },
+                GridEdge::Vertical { x: 5, y: 1 },
+            ],
+        );
+        map.register_routed_net(&vert_net);
+        assert_eq!(
+            map.occ_corners.get(&GridPoint::new(5, 0)),
+            Some(&"V".to_owned())
+        );
+        assert_eq!(
+            map.occ_corners.get(&GridPoint::new(5, 2)),
+            Some(&"V".to_owned())
+        );
+        assert!(!map.occ_corners.contains_key(&GridPoint::new(5, 1)));
+    }
+
+    #[test]
+    fn obstacle_map_is_cell_blocked_and_edge_step_cost_foreign_vs_same_net() {
+        let mut map = ObstacleMap::from_units(&[], WorldRect::new(0.0, 0.0, 20.0, 20.0));
+        let empty = HashSet::new();
+        let far_goal = GridPoint::new(99, 99);
+
+        // Register NET_A with a single horizontal edge (0,0)-(1,0) and a single vertical edge (4,0)-(4,1),
+        // plus a 2-edge vertical wire (7,0)-(7,1)-(7,2) and a 2-edge horizontal wire (0,5)-(1,5)-(2,5).
+        let net_a = make_routed_net(
+            "NET_A",
+            vec![
+                GridEdge::Horizontal { x: 0, y: 0 },
+                GridEdge::Vertical { x: 4, y: 0 },
+                GridEdge::Vertical { x: 7, y: 0 },
+                GridEdge::Vertical { x: 7, y: 1 },
+                GridEdge::Horizontal { x: 0, y: 5 },
+                GridEdge::Horizontal { x: 1, y: 5 },
+            ],
+        );
+        map.register_routed_net(&net_a);
+
+        let cost = |a: (i32, i32), b: (i32, i32), dir: Dir, net: &str| {
+            map.edge_step_cost(
+                GridPoint::new(a.0, a.1),
+                GridPoint::new(b.0, b.1),
+                dir,
+                net,
+                &empty,
+                far_goal,
+            )
+        };
+
+        // Corner at (0,0): blocked for NET_B, allowed for NET_A.
+        assert!(map.is_cell_blocked_for_net(GridPoint::new(0, 0), "NET_B", far_goal, true));
+        assert!(!map.is_cell_blocked_for_net(GridPoint::new(0, 0), "NET_A", far_goal, true));
+
+        // Collinear horizontal edge (0,0)-(1,0): forbidden for NET_B, allowed for NET_A.
+        assert_eq!(cost((0, 0), (1, 0), Dir::Right, "NET_B"), None);
+        assert_eq!(cost((0, 0), (1, 0), Dir::Right, "NET_A"), Some(STEP_COST));
+
+        // Collinear vertical edge (4,0)-(4,1): forbidden for NET_B, allowed for NET_A.
+        assert_eq!(cost((4, 0), (4, 1), Dir::Down, "NET_B"), None);
+        assert_eq!(cost((4, 0), (4, 1), Dir::Down, "NET_A"), Some(STEP_COST));
+
+        // Leaving cell_has_h at (1,0) horizontally onto unoccupied (1,0)-(2,0):
+        // forbidden for NET_B, allowed for NET_A.
+        assert_eq!(cost((1, 0), (2, 0), Dir::Right, "NET_B"), None);
+        assert_eq!(cost((1, 0), (2, 0), Dir::Right, "NET_A"), Some(STEP_COST));
+
+        // Leaving cell_has_v at (4,1) vertically onto unoccupied (4,1)-(4,2):
+        // forbidden for NET_B, allowed for NET_A; leaving horizontally is allowed for NET_B.
+        assert_eq!(cost((4, 1), (4, 2), Dir::Down, "NET_B"), None);
+        assert_eq!(cost((4, 1), (4, 2), Dir::Down, "NET_A"), Some(STEP_COST));
+        assert_eq!(cost((4, 1), (5, 1), Dir::Right, "NET_B"), Some(STEP_COST));
+
+        // Entering vertical wire middle (7,1) horizontally: crossing penalty for NET_B, none for NET_A.
+        assert_eq!(
+            cost((6, 1), (7, 1), Dir::Right, "NET_B"),
+            Some(STEP_COST + CROSSING_PENALTY)
+        );
+        assert_eq!(cost((6, 1), (7, 1), Dir::Right, "NET_A"), Some(STEP_COST));
+
+        // Entering horizontal wire middle (1,5) vertically: crossing penalty for NET_B, none for NET_A.
+        assert_eq!(
+            cost((1, 4), (1, 5), Dir::Down, "NET_B"),
+            Some(STEP_COST + CROSSING_PENALTY)
+        );
+        assert_eq!(cost((1, 4), (1, 5), Dir::Down, "NET_A"), Some(STEP_COST));
+    }
+
+    #[test]
+    fn rasterize_orthogonal_or_line_handles_zero_axis_and_diagonal() {
+        assert_eq!(
+            rasterize_orthogonal_or_line(GridPoint::new(3, 4), GridPoint::new(3, 4)),
+            vec![GridPoint::new(3, 4)]
+        );
+        assert_eq!(
+            rasterize_orthogonal_or_line(GridPoint::new(2, 5), GridPoint::new(5, 5)),
+            vec![
+                GridPoint::new(2, 5),
+                GridPoint::new(3, 5),
+                GridPoint::new(4, 5),
+                GridPoint::new(5, 5),
+            ]
+        );
+        assert_eq!(
+            rasterize_orthogonal_or_line(GridPoint::new(2, 3), GridPoint::new(2, 6)),
+            vec![
+                GridPoint::new(2, 3),
+                GridPoint::new(2, 4),
+                GridPoint::new(2, 5),
+                GridPoint::new(2, 6),
+            ]
+        );
+        assert_eq!(
+            rasterize_orthogonal_or_line(GridPoint::new(1, 2), GridPoint::new(3, 6)),
+            vec![
+                GridPoint::new(1, 2),
+                GridPoint::new(1, 3),
+                GridPoint::new(2, 4),
+                GridPoint::new(2, 5),
+                GridPoint::new(3, 6),
+            ]
+        );
+    }
+
+    #[test]
+    fn route_single_net_tight_window_margins_all_four_sides() {
+        let world = WorldRect::new(-100.0, -100.0, 100.0, 100.0);
+
+        // 1. tight_min.x: start=(10,0), goal=(10,4). Wall at y=2 for x in -4..=25.
+        // Short detour goes left at x=-5 (inside 10 - 22 = -12, outside 10 / 22 = 0 and 10 + 22 = 32);
+        // long detour goes right at x=26 (inside 10 + 22 = 32).
+        let mut obs_min_x = ObstacleMap::from_units(&[], world);
+        for x in -4..=25 {
+            obs_min_x.blocked_cells.insert(GridPoint::new(x, 2));
+        }
+        let r_min_x = route_single_net(
+            "MIN_X",
+            vec![
+                make_endpoint("U1", "1", GridPoint::new(10, 0), (0.0, 1.0)),
+                make_endpoint("U2", "1", GridPoint::new(10, 4), (0.0, -1.0)),
+            ],
+            &obs_min_x,
+            1,
+        );
+        assert!(
+            r_min_x
+                .grid_edges
+                .iter()
+                .any(|e| matches!(e, GridEdge::Vertical { x: -5, y: 2 }))
+        );
+
+        // 2. tight_max.x: start=(0,0), goal=(0,4). Wall at y=2 for x in -15..=2.
+        // Short detour goes right at x=3 (inside 0 + 22 = 22, outside 0 - 22 and 0 * 22 = 0);
+        // long detour goes left at x=-16 (inside 0 - 22 = -22).
+        let mut obs_max_x = ObstacleMap::from_units(&[], world);
+        for x in -15..=2 {
+            obs_max_x.blocked_cells.insert(GridPoint::new(x, 2));
+        }
+        let r_max_x = route_single_net(
+            "MAX_X",
+            vec![
+                make_endpoint("U1", "1", GridPoint::new(0, 0), (0.0, 1.0)),
+                make_endpoint("U2", "1", GridPoint::new(0, 4), (0.0, -1.0)),
+            ],
+            &obs_max_x,
+            1,
+        );
+        assert!(
+            r_max_x
+                .grid_edges
+                .iter()
+                .any(|e| matches!(e, GridEdge::Vertical { x: 3, y: 2 }))
+        );
+
+        // 3. tight_min.y: start=(0,10), goal=(4,10). Wall at x=2 for y in -4..=25.
+        // Short detour goes up at y=-5 (inside 10 - 22 = -12, outside 10 / 22 = 0 and 10 + 22 = 32);
+        // long detour goes down at y=26.
+        let mut obs_min_y = ObstacleMap::from_units(&[], world);
+        for y in -4..=25 {
+            obs_min_y.blocked_cells.insert(GridPoint::new(2, y));
+        }
+        let r_min_y = route_single_net(
+            "MIN_Y",
+            vec![
+                make_endpoint("U1", "1", GridPoint::new(0, 10), (1.0, 0.0)),
+                make_endpoint("U2", "1", GridPoint::new(4, 10), (-1.0, 0.0)),
+            ],
+            &obs_min_y,
+            1,
+        );
+        assert!(
+            r_min_y
+                .grid_edges
+                .iter()
+                .any(|e| matches!(e, GridEdge::Horizontal { x: 2, y: -5 }))
+        );
+
+        // 4. tight_max.y: start=(0,0), goal=(4,0). Wall at x=2 for y in -15..=2.
+        // Short detour goes down at y=3 (inside 0 + 22 = 22, outside 0 - 22 and 0 * 22 = 0);
+        // long detour goes up at y=-16.
+        let mut obs_max_y = ObstacleMap::from_units(&[], world);
+        for y in -15..=2 {
+            obs_max_y.blocked_cells.insert(GridPoint::new(2, y));
+        }
+        let r_max_y = route_single_net(
+            "MAX_Y",
+            vec![
+                make_endpoint("U1", "1", GridPoint::new(0, 0), (1.0, 0.0)),
+                make_endpoint("U2", "1", GridPoint::new(4, 0), (-1.0, 0.0)),
+            ],
+            &obs_max_y,
+            1,
+        );
+        assert!(
+            r_max_y
+                .grid_edges
+                .iter()
+                .any(|e| matches!(e, GridEdge::Horizontal { x: 2, y: 3 }))
+        );
+    }
+
+    #[test]
+    fn build_mst_pairs_picks_strictly_shorter_edge_with_deterministic_tie_break() {
+        let eps = vec![
+            make_endpoint("U1", "1", GridPoint::new(0, 0), (1.0, 0.0)),
+            make_endpoint("U2", "1", GridPoint::new(10, 0), (-1.0, 0.0)),
+            make_endpoint("U3", "1", GridPoint::new(2, 0), (-1.0, 0.0)),
+        ];
+        assert_eq!(build_mst_pairs(&eps), vec![(0, 2), (2, 1)]);
+
+        // Equidistant from U1: index 1 wins tie-break (strict `<`).
+        let tied = vec![
+            make_endpoint("U1", "1", GridPoint::new(0, 0), (1.0, 0.0)),
+            make_endpoint("U2", "1", GridPoint::new(3, 0), (-1.0, 0.0)),
+            make_endpoint("U3", "1", GridPoint::new(0, 3), (0.0, -1.0)),
+        ];
+        assert_eq!(build_mst_pairs(&tied), vec![(0, 1), (0, 2)]);
+    }
+
+    #[test]
+    fn astar_orthogonal_single_cell_corridors_and_state_limit() {
+        let obs = ObstacleMap::from_units(&[], WorldRect::new(0.0, 0.0, 10.0, 10.0));
+        let empty = HashSet::new();
+
+        // 1-column vertical corridor (width == 1) and 1-row horizontal corridor (height == 1).
+        let v_path = astar_orthogonal(
+            GridPoint::new(0, 0),
+            Dir::Down,
+            GridPoint::new(0, 2),
+            "N",
+            &obs,
+            &empty,
+            GridPoint::new(0, 0),
+            GridPoint::new(0, 2),
+        );
+        assert_eq!(
+            v_path,
+            Some(vec![
+                GridPoint::new(0, 0),
+                GridPoint::new(0, 1),
+                GridPoint::new(0, 2),
+            ])
+        );
+
+        let h_path = astar_orthogonal(
+            GridPoint::new(0, 0),
+            Dir::Right,
+            GridPoint::new(2, 0),
+            "N",
+            &obs,
+            &empty,
+            GridPoint::new(0, 0),
+            GridPoint::new(2, 0),
+        );
+        assert_eq!(
+            h_path,
+            Some(vec![
+                GridPoint::new(0, 0),
+                GridPoint::new(1, 0),
+                GridPoint::new(2, 0),
+            ])
+        );
+
+        // Exact state limit: 1000 * 500 * 4 == 2_000_000 -> allowed.
+        let at_limit = astar_orthogonal(
+            GridPoint::new(0, 0),
+            Dir::Right,
+            GridPoint::new(1, 0),
+            "N",
+            &obs,
+            &empty,
+            GridPoint::new(0, 0),
+            GridPoint::new(999, 499),
+        );
+        assert!(at_limit.is_some());
+
+        // Over state limit: 1000 * 501 * 4 == 2_004_000 > 2_000_000 -> None.
+        let over_limit = astar_orthogonal(
+            GridPoint::new(0, 0),
+            Dir::Right,
+            GridPoint::new(1, 0),
+            "N",
+            &obs,
+            &empty,
+            GridPoint::new(0, 0),
+            GridPoint::new(999, 500),
+        );
+        assert!(over_limit.is_none());
+    }
+
+    #[test]
+    fn astar_orthogonal_window_bounds_guard_all_four_edges() {
+        let obs = ObstacleMap::from_units(&[], WorldRect::new(0.0, 0.0, 10.0, 10.0));
+        let empty = HashSet::new();
+        let wmin = GridPoint::new(0, 0);
+        let wmax = GridPoint::new(2, 2);
+
+        // Goals sitting directly on each of the four window boundaries must be reachable.
+        for (dir, goal) in [
+            (Dir::Left, GridPoint::new(0, 1)),
+            (Dir::Right, GridPoint::new(2, 1)),
+            (Dir::Up, GridPoint::new(1, 0)),
+            (Dir::Down, GridPoint::new(1, 2)),
+        ] {
+            let path = astar_orthogonal(
+                GridPoint::new(1, 1),
+                dir,
+                goal,
+                "N",
+                &obs,
+                &empty,
+                wmin,
+                wmax,
+            );
+            assert_eq!(path, Some(vec![GridPoint::new(1, 1), goal]));
+        }
+
+        // Expanding from corners (0,0) and (2,2) attempts steps outside all four sides.
+        assert!(
+            astar_orthogonal(
+                GridPoint::new(0, 0),
+                Dir::Right,
+                GridPoint::new(2, 2),
+                "N",
+                &obs,
+                &empty,
+                wmin,
+                wmax,
+            )
+            .is_some()
+        );
+        assert!(
+            astar_orthogonal(
+                GridPoint::new(2, 2),
+                Dir::Left,
+                GridPoint::new(0, 0),
+                "N",
+                &obs,
+                &empty,
+                wmin,
+                wmax,
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn astar_orthogonal_expansion_limit_and_stale_entry_skip() {
+        // Build a 1-cell-wide serpentine corridor inside [0..=600] x [0..=200]
+        // (601 * 201 * 4 = 483_204 states < 2_000_000).
+        // Even rows y = 0, 2, 4, ... are open; odd rows are blocked except at x = 600 (when y%4==1)
+        // or x = 0 (when y%4==3).
+        let w = 700_i32;
+        let h = 100_i32;
+        let mut obs = ObstacleMap::from_units(&[], WorldRect::new(0.0, 0.0, 10.0, 10.0));
+        for y in (1..=h).step_by(2) {
+            let open_x = if y % 4 == 1 { w } else { 0 };
+            for x in 0..=w {
+                if x != open_x {
+                    obs.blocked_cells.insert(GridPoint::new(x, y));
+                }
+            }
+        }
+
+        // Walk the serpentine from (0, 0) to collect the exact cell sequence.
+        let mut cells = Vec::with_capacity(MAX_ASTAR_EXPANSIONS + 2);
+        let mut x = 0_i32;
+        let mut y = 0_i32;
+        let mut going_right = true;
+        cells.push(GridPoint::new(x, y));
+        while cells.len() <= 35_000 {
+            if going_right {
+                if x < w {
+                    x += 1;
+                } else {
+                    y += 1;
+                    cells.push(GridPoint::new(x, y));
+                    y += 1;
+                    going_right = false;
+                }
+            } else if x > 0 {
+                x -= 1;
+            } else {
+                y += 1;
+                cells.push(GridPoint::new(x, y));
+                y += 1;
+                going_right = true;
+            }
+            cells.push(GridPoint::new(x, y));
+        }
+
+        let empty = HashSet::new();
+        let wmin = GridPoint::new(0, 0);
+        let wmax = GridPoint::new(w, h);
+
+        // At k = 30_186 the serpentine reaches MAX_ASTAR_EXPANSIONS exactly; k = 30_187 exceeds it.
+        assert!(
+            astar_orthogonal(
+                cells[0],
+                Dir::Right,
+                cells[30_186],
+                "N",
+                &obs,
+                &empty,
+                wmin,
+                wmax,
+            )
+            .is_some()
+        );
+        assert!(
+            astar_orthogonal(
+                cells[0],
+                Dir::Right,
+                cells[30_187],
+                "N",
+                &obs,
+                &empty,
+                wmin,
+                wmax,
+            )
+            .is_none()
+        );
+
+        // Add a 2-path detour on row y = -1 that pushes stale higher-g entries into the heap
+        // before finding a cheaper path via same_net_edges. At k = 29_989, skipping stale
+        // entries keeps expansions <= MAX_ASTAR_EXPANSIONS; expanding stale entries exceeds it.
+        let mut obs_stale = obs;
+        for bx in 8..=w {
+            obs_stale.blocked_cells.insert(GridPoint::new(bx, -1));
+        }
+        obs_stale
+            .cell_has_v
+            .insert(GridPoint::new(6, 0), "FOREIGN".to_owned());
+        let mut same_net = HashSet::new();
+        same_net.insert(GridEdge::Vertical { x: 0, y: -1 });
+        for sx in 0..6 {
+            same_net.insert(GridEdge::Horizontal { x: sx, y: -1 });
+        }
+        same_net.insert(GridEdge::Vertical { x: 6, y: -1 });
+        let wmin_stale = GridPoint::new(0, -1);
+
+        assert!(
+            astar_orthogonal(
+                cells[0],
+                Dir::Right,
+                cells[29_989],
+                "N",
+                &obs_stale,
+                &same_net,
+                wmin_stale,
+                wmax,
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn fallback_l_path_moves_both_axes_in_both_directions() {
+        assert_eq!(
+            fallback_l_path(GridPoint::new(1, 2), GridPoint::new(3, 4)),
+            vec![
+                GridPoint::new(1, 2),
+                GridPoint::new(2, 2),
+                GridPoint::new(3, 2),
+                GridPoint::new(3, 3),
+                GridPoint::new(3, 4),
+            ]
+        );
+        assert_eq!(
+            fallback_l_path(GridPoint::new(3, 4), GridPoint::new(1, 2)),
+            vec![
+                GridPoint::new(3, 4),
+                GridPoint::new(2, 4),
+                GridPoint::new(1, 4),
+                GridPoint::new(1, 3),
+                GridPoint::new(1, 2),
+            ]
+        );
+        // Negative Y step triggers divide-by-zero if `-` is mutated to `/`.
+        assert_eq!(
+            fallback_l_path(GridPoint::new(0, -1), GridPoint::new(0, -2)),
+            vec![GridPoint::new(0, -1), GridPoint::new(0, -2)]
+        );
+    }
+
+    #[test]
+    fn simplify_edges_to_segments_merges_and_splits_horizontal_and_vertical_runs() {
+        let edges = vec![
+            GridEdge::Horizontal { x: 0, y: 0 },
+            GridEdge::Horizontal { x: 3, y: 0 },
+            GridEdge::Vertical { x: 0, y: 0 },
+            GridEdge::Vertical { x: 0, y: 1 },
+            GridEdge::Vertical { x: 0, y: 4 },
+        ];
+        let segs = simplify_edges_to_segments(&edges);
+        assert_eq!(
+            segs,
+            vec![
+                WireSegment::new(
+                    GridPoint::new(0, 0).to_world(),
+                    GridPoint::new(1, 0).to_world()
+                ),
+                WireSegment::new(
+                    GridPoint::new(3, 0).to_world(),
+                    GridPoint::new(4, 0).to_world()
+                ),
+                WireSegment::new(
+                    GridPoint::new(0, 0).to_world(),
+                    GridPoint::new(0, 2).to_world()
+                ),
+                WireSegment::new(
+                    GridPoint::new(0, 4).to_world(),
+                    GridPoint::new(0, 5).to_world()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn compute_junctions_detects_t_junctions_and_pin_pass_throughs() {
+        // 1. T-junction at (1, 0) (degree 3, not a pin).
+        let t_edges = vec![
+            GridEdge::Horizontal { x: 0, y: 0 },
+            GridEdge::Horizontal { x: 1, y: 0 },
+            GridEdge::Vertical { x: 1, y: 0 },
+        ];
+        let t_pins: HashSet<GridPoint> = [
+            GridPoint::new(0, 0),
+            GridPoint::new(2, 0),
+            GridPoint::new(1, 1),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            compute_junctions(&t_edges, &t_pins),
+            vec![GridPoint::new(1, 0).to_world()]
+        );
+
+        // 2. Wire passing through a pin at (1, 0) (degree 2, is a pin).
+        let pass_edges = vec![
+            GridEdge::Horizontal { x: 0, y: 0 },
+            GridEdge::Horizontal { x: 1, y: 0 },
+        ];
+        let pass_pins: HashSet<GridPoint> = [
+            GridPoint::new(0, 0),
+            GridPoint::new(1, 0),
+            GridPoint::new(2, 0),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            compute_junctions(&pass_edges, &pass_pins),
+            vec![GridPoint::new(1, 0).to_world()]
+        );
+
+        // 3. Corner at (1, 0) (degree 2, NOT a pin) produces no junction.
+        let corner_edges = vec![
+            GridEdge::Horizontal { x: 0, y: 0 },
+            GridEdge::Vertical { x: 1, y: 0 },
+        ];
+        let corner_pins: HashSet<GridPoint> = [GridPoint::new(0, 0), GridPoint::new(1, 1)]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            compute_junctions(&corner_edges, &corner_pins),
+            Vec::<WorldPoint>::new()
+        );
+    }
+}
