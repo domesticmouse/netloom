@@ -577,7 +577,8 @@ impl ObstacleMap {
         }
 
         // Any cell where a net bends (has both H and V) or terminates (degree 1) is a corner/endpoint
-        // that foreign nets must never touch.
+        // that foreign nets must never touch. Every H+V cell is in `horiz_counts` and covered here;
+        // the second loop only needs vertical-only endpoints (`vc == 1`).
         for (&pt, &hc) in &horiz_counts {
             let vc = vert_counts.get(&pt).copied().unwrap_or(0);
             if vc > 0 || hc == 1 {
@@ -585,8 +586,7 @@ impl ObstacleMap {
             }
         }
         for (&pt, &vc) in &vert_counts {
-            let hc = horiz_counts.get(&pt).copied().unwrap_or(0);
-            if hc > 0 || vc == 1 {
+            if vc == 1 {
                 self.occ_corners.insert(pt, routed.net_name.clone());
             }
         }
@@ -1503,6 +1503,23 @@ mod tests {
             Some(&"V".to_owned())
         );
         assert!(!map.occ_corners.contains_key(&GridPoint::new(5, 1)));
+
+        // 4-way '+' junction on the same net: hc == 2 and vc == 2 at (1, 5), which must still
+        // be recorded as a corner via `vc > 0`.
+        let cross_net = make_routed_net(
+            "X",
+            vec![
+                GridEdge::Horizontal { x: 0, y: 5 },
+                GridEdge::Horizontal { x: 1, y: 5 },
+                GridEdge::Vertical { x: 1, y: 4 },
+                GridEdge::Vertical { x: 1, y: 5 },
+            ],
+        );
+        map.register_routed_net(&cross_net);
+        assert_eq!(
+            map.occ_corners.get(&GridPoint::new(1, 5)),
+            Some(&"X".to_owned())
+        );
     }
 
     #[test]

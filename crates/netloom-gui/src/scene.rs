@@ -1236,9 +1236,22 @@ mod tests {
         // Clamped past `b`.
         let d_after = point_to_segment_distance(WorldPoint::new(8.0, 11.0), a, b);
         assert!((d_after - 5.0).abs() < 1e-9);
+
+        // Exact len_sq == 1e-12 boundary uses the projection path (`<`, not `<=`).
+        let mut vx = 1e-12_f64.sqrt();
+        if vx * vx > 1e-12 {
+            vx = f64::from_bits(vx.to_bits() - 1);
+        }
+        let vy = (1e-12 - vx * vx).sqrt();
+        assert_eq!(vx * vx + vy * vy, 1e-12);
+        let eps_a = WorldPoint::new(0.0, 0.0);
+        let eps_b = WorldPoint::new(vx, vy);
+        let d_at_b = point_to_segment_distance(eps_b, eps_a, eps_b);
+        assert!(d_at_b < 1e-9, "expected ~0.0 at endpoint b, got {d_at_b}");
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn append_symbol_graphics_covers_polyline_closure_and_bezier_thresholds() {
         let placement = UnitPlacement {
             x: 0.0,
@@ -1316,6 +1329,12 @@ mod tests {
                 stroke: stroke.clone(),
                 fill: FillType::None,
             },
+            // 0-point bezier: skipped.
+            SymbolGraphic::Bezier {
+                points: vec![],
+                stroke: stroke.clone(),
+                fill: FillType::None,
+            },
             // 1-point bezier: skipped.
             SymbolGraphic::Bezier {
                 points: vec![Point { x: 0.0, y: 0.0 }],
@@ -1333,6 +1352,14 @@ mod tests {
         let mut out = Vec::new();
         append_symbol_graphics(&src, placement, &mut out);
         assert_eq!(out.len(), 7);
+        match out.last().expect("emitted 2-point bezier") {
+            RenderedGraphic::Polyline { points, .. } => {
+                assert!(points.len() >= 2);
+                let last = points.last().expect("bezier end");
+                assert!((last.x - 2.0).abs() < 1e-6 && (last.y + 2.0).abs() < 1e-6);
+            }
+            RenderedGraphic::Text { .. } => panic!("expected polyline for bezier"),
+        }
 
         let closed_flags: Vec<bool> = out
             .iter()

@@ -194,7 +194,7 @@ pub fn focus_target_bounds(scene: &SceneCache, target: &FocusTarget) -> Option<W
 ///
 /// Returns `true` if `target` resolved to at least one placed element in `scene`.
 pub fn apply_focus_target(
-    circuit: &Circuit,
+    _circuit: &Circuit,
     scene: &SceneCache,
     selection: &mut SelectionState,
     camera: &mut Camera,
@@ -268,10 +268,7 @@ pub fn apply_focus_target(
                 .map(|u| (u.unit_id.clone(), u.component_id.clone()))
                 .collect();
             if unit_hits.is_empty() {
-                // Block exists in Circuit but has no placed units; avoid mutating selection.
-                if !circuit.blocks.iter().any(|b| b.name == *block_name) {
-                    return false;
-                }
+                // Block has no placed units in the scene; avoid mutating selection.
                 return false;
             }
             selection.select_units_marquee(&unit_hits, false);

@@ -786,6 +786,22 @@ mod tests {
     }
 
     #[test]
+    fn tessellate_arc_local_zero_radius_after_cancellation_falls_back() {
+        // Power-of-two coordinates where |d| = 2^-28 >= 1e-9 passes the collinearity check,
+        // while b^2 == c^2 rounds to M^2 + 2*M*dx in f64 so (ux, uy) == start and radius == 0.0.
+        let m = f64::from(1_u32 << 20);
+        let dx = 2.0_f64.powi(-10);
+        let dy = 2.0_f64.powi(-20);
+        let start = Point { x: m, y: 0.0 };
+        let mid = Point { x: m + dx, y: dy };
+        let end = Point { x: m + dx, y: -dy };
+        assert_eq!(
+            tessellate_arc_local(start, mid, end, 4),
+            vec![start, mid, end]
+        );
+    }
+
+    #[test]
     fn tessellate_circle_local_off_center_coordinates() {
         let center = Point { x: 3.0, y: -5.0 };
         let radius = 2.5;
@@ -894,6 +910,34 @@ mod tests {
         assert_near(short_rect.max_x, 15.0, 1e-12);
         assert_near(short_rect.min_y, 20.0 - MIN_UNIT_HALF_EXTENT_MM, 1e-12);
         assert_near(short_rect.max_y, 20.0 + MIN_UNIT_HALF_EXTENT_MM, 1e-12);
+    }
+
+    #[test]
+    fn compute_unit_world_bounds_exact_min_extent_preserves_edges() {
+        // Width and height both equal exact MIN_UNIT_HALF_EXTENT_MM * 2.0 (5.08):
+        // strict `<` must preserve the original edges bit-for-bit rather than recomputing
+        // `center ± MIN_UNIT_HALF_EXTENT_MM`, which drifts by 1 ULP for 0.1..=5.18.
+        let exact_sym = make_symbol(
+            vec![SymbolGraphic::Rectangle {
+                start: Point { x: 0.1, y: -5.18 },
+                end: Point { x: 5.18, y: -0.1 },
+                stroke: Stroke::default(),
+                fill: FillType::None,
+            }],
+            vec![],
+            vec![],
+        );
+        let rect = compute_unit_world_bounds(
+            Some(&exact_sym),
+            1,
+            make_placement(0.0, 0.0, 0, false, false),
+        );
+        assert_eq!(rect.width(), MIN_UNIT_HALF_EXTENT_MM * 2.0);
+        assert_eq!(rect.height(), MIN_UNIT_HALF_EXTENT_MM * 2.0);
+        assert_eq!(rect.min_x, 0.1);
+        assert_eq!(rect.max_x, 5.18);
+        assert_eq!(rect.min_y, 0.1);
+        assert_eq!(rect.max_y, 5.18);
     }
 
     #[test]
