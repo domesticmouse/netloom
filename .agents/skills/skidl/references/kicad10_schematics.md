@@ -92,7 +92,7 @@ On macOS, add `/Applications/KiCad/KiCad.app/Contents/MacOS` to `PATH` before ca
 Always verify generated `.kicad_sch` files against KiCad 10 Eeschema ERC and the authoritative SKiDL `.net` netlist using [verify_schematic.baml](../scripts/verify_schematic/baml_src/verify_schematic.baml):
 
 ```bash
-baml run --project-dir .agents/skills/skidl/scripts/verify_schematic -- \
+baml run --project-dir <skill-dir>/scripts/verify_schematic -- \
     schematic/my_board.kicad_sch \
     --netlist my_board.net
 ```

@@ -518,7 +518,7 @@ function cli_usage() -> string {
         Search JLCPCB parts catalog for live stock and pricing.
 
         Usage:
-          baml run --project-dir .agents/skills/skidl/scripts/jlcpcb_search -- [OPTIONS] <KEYWORDS...>
+          baml run --project-dir <skill-dir>/scripts/jlcpcb_search -- [OPTIONS] <KEYWORDS...>
 
         Options:
           --in-stock-only    Filter out components with 0 stock

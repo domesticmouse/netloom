@@ -29,8 +29,8 @@
       "sourceType": "github"
     },
     "gpui-kit": {
-      "commit": "9304f1fa846f6cfcfdbecd1fbb55afb13af10a8f",
-      "computedHash": "2373e99912440e04cbce29739d6e7eb8b554c3fa895298a7aebd8feff4ab6041",
+      "commit": "831eb97404a1f236c977b8ee8d563563e70b1e92",
+      "computedHash": "e9238116d6b19e7fc8aa45875ef8bde091de9a96f97c2c118ac442d20b8d3b6c",
       "skillPath": "packs/gpui/gpui-kit/SKILL.md",
       "source": "domesticmouse/skills",
       "sourceType": "github"
@@ -78,8 +78,8 @@
       "sourceType": "github"
     },
     "kicad-schematic-layout": {
-      "commit": "9304f1fa846f6cfcfdbecd1fbb55afb13af10a8f",
-      "computedHash": "c6a7ee6755d35341b5046f15e949ced084348fa5f27d45dc9e8d1bd5dec3af69",
+      "commit": "831eb97404a1f236c977b8ee8d563563e70b1e92",
+      "computedHash": "da97b3f5cb9a9886574e3b7a698da9d277c8178bfc1af2d1a9dbe4bfb61391b0",
       "skillPath": "packs/hardware/skills/kicad-schematic-layout/SKILL.md",
       "source": "domesticmouse/skills",
       "sourceType": "github"
@@ -113,8 +113,8 @@
       "sourceType": "github"
     },
     "rename-tab": {
-      "commit": "9304f1fa846f6cfcfdbecd1fbb55afb13af10a8f",
-      "computedHash": "1a08bc6c9a9c37928776898fa3c9043a28b470bfd04fd6873c5bd0960b04b220",
+      "commit": "831eb97404a1f236c977b8ee8d563563e70b1e92",
+      "computedHash": "6f38f7b6a905a807daf4b46d909a13c6125d24f4b11bcf3658805249eee30bb7",
       "skillPath": "skills/rename-tab/SKILL.md",
       "source": "domesticmouse/skills",
       "sourceType": "github"
@@ -155,15 +155,15 @@
       "sourceType": "github"
     },
     "setup-matt-pocock-skills": {
-      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
-      "computedHash": "aaebb918fccc4e490ccae386dfd35e9eb6064b803ca49143b03f8117dc657244",
+      "commit": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
+      "computedHash": "9374516d587925001361f819bf849fbd023255deaf8b0b33d1e26fc2f1b50d05",
       "skillPath": "skills/engineering/setup-matt-pocock-skills/SKILL.md",
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
     "skidl": {
-      "commit": "9304f1fa846f6cfcfdbecd1fbb55afb13af10a8f",
-      "computedHash": "4247c6a630441e288d47a6c21b2c1154be22d409bd4928f0fd5e999567ed8d0e",
+      "commit": "831eb97404a1f236c977b8ee8d563563e70b1e92",
+      "computedHash": "76de42f3124d6c53b1a688bffa20ac7649f7ce29c61e0b5cbe2e627eecd5a46a",
       "skillPath": "packs/hardware/skills/skidl/SKILL.md",
       "source": "domesticmouse/skills",
       "sourceType": "github"

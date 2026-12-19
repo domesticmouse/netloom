@@ -38,7 +38,7 @@ Never rely purely on memorized LCSC `C`-numbers—parts frequently go out of sto
 ### Option A: Live Query Helper Script (Recommended for BOM Verification)
 Run [jlcpcb_search.baml](../scripts/jlcpcb_search/baml_src/jlcpcb_search.baml) to query JLCPCB's live `selectSmtComponentList/v2` endpoint (with automatic fallback to `jlcsearch.tscircuit.com`). Use `--basic`, `-o/--output`, and `--delay` when verifying an entire BOM in a single batch:
 ```bash
-baml run --project-dir .agents/skills/skidl/scripts/jlcpcb_search -- --in-stock-only --basic --delay 0.3 -o /tmp/bom_search.json "100k 0603" "22pF 0603" "TL074 SOIC-14" "10uF D6.3xL5.4mm"
+baml run --project-dir <skill-dir>/scripts/jlcpcb_search -- --in-stock-only --basic --delay 0.3 -o /tmp/bom_search.json "100k 0603" "22pF 0603" "TL074 SOIC-14" "10uF D6.3xL5.4mm"
 ```
 *(Note: Requires the `baml` CLI — tested with `baml-cli 0.27.0`; confirm with `baml --version` or install per the [BAML Quickstart](https://boundaryml.com/quickstart) and [`SKILL.md`](../SKILL.md). Because `baml` reads `~/.baml/state.toml` and makes HTTPS requests to `jlcpcb.com`, run it with `BypassSandbox: true` if sandbox access is restricted.)*
 
