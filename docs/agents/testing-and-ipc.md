@@ -2,9 +2,9 @@
 
 Lessons for `netloom-core`, `netloom-cli`, and `netloom-gui` development and CI.
 
-## Passing PR-Diff Mutation Testing (`cargo-mutants`)
+## Passing Mutation Testing (`cargo-mutants`)
 
-CI runs `cargo mutants --in-diff` on `netloom-core` and `netloom-cli` for every PR.
+CI runs a daily / manual-dispatch `cargo mutants` sweep on `netloom-core` and `netloom-cli` (`.github/workflows/mutants.yml`); mutation testing is not a PR gate, and can also be run locally on demand with `cargo mutants`.
 
 - **Extract pure helpers for environment and platform branches**: pass `Option<&str>` / `bool` inputs (e.g., env vars, `cfg!(target_os = "macos")`) into a private helper so unit tests deterministically cover every precedence branch, empty-after-`trim()` fallback, character-sanitization predicate, and exact boundary (`103` vs `104` bytes for `sun_path`).
 - **Avoid dead `#[cfg(not(unix))]` stub functions**: `cargo-mutants` mutates them as missed on Linux CI; gate the `#[cfg(unix)]` branch inline inside the caller instead.

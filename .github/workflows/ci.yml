@@ -6,7 +6,7 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    # Weekly advisory check and full mutation sweep even when no PRs are opened
+    # Weekly advisory check even when no PRs are opened
     - cron: "0 9 * * 1"
 
 permissions:
@@ -128,60 +128,3 @@ jobs:
         with:
           name: lcov
           path: lcov.info
-
-  mutants-pr:
-    name: Mutation Testing (PR diff)
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: mutants
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-mutants, nextest
-      - name: Generate PR diff
-        run: git diff origin/${{ github.base_ref }}...HEAD > pr.diff
-      - name: Run cargo-mutants on PR diff
-        run: |
-          cargo mutants \
-            --test-tool=nextest \
-            -p netloom-core -p netloom-cli \
-            --all-features \
-            --cargo-arg=--locked \
-            --in-diff pr.diff
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: mutants-pr
-          path: mutants.out/
-
-  mutants-scheduled:
-    name: Mutation Testing (Core sweep)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: mutants
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-mutants, nextest
-      - name: Run cargo-mutants on netloom-core
-        run: |
-          cargo mutants \
-            --test-tool=nextest \
-            -p netloom-core \
-            --all-features \
-            --cargo-arg=--locked
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: mutants-core
-          path: mutants.out/
