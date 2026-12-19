@@ -30,7 +30,8 @@ use netloom_core::protocol::{
     ReviewPinAction, ReviewTargetSpec, UnitSpec,
 };
 use netloom_gui::ipc::{
-    IpcBindError, IpcCommand, IpcSocketLock, bind_single_instance_listener, handle_ipc_connection,
+    IpcBindError, IpcCommand, IpcSocketLock, MAX_IPC_LINE_BYTES, bind_single_instance_listener,
+    handle_ipc_connection,
 };
 use netloom_gui::minimap::{MINIMAP_HEIGHT_PX, MINIMAP_WIDTH_PX, MinimapTransform};
 use netloom_gui::session::DocumentSession;
@@ -82,8 +83,8 @@ enum ForegroundMsg {
 struct LiveTestGuiServer {
     sock_path: PathBuf,
     fg_tx: async_channel::Sender<ForegroundMsg>,
-    _lock: IpcSocketLock,
     _shutdown_tx: async_channel::Sender<()>,
+    _lock: IpcSocketLock,
 }
 
 impl LiveTestGuiServer {
@@ -99,19 +100,20 @@ impl LiveTestGuiServer {
         thread::spawn(move || {
             futures_lite::future::block_on(async move {
                 loop {
-                    let accept_fut = async { listener.accept().await.ok() };
                     let stop_fut = async {
                         let _ = shutdown_rx.recv().await;
                         None
                     };
+                    let accept_fut = async { listener.accept().await.ok() };
                     let Some((stream, _addr)) =
-                        futures_lite::future::or(accept_fut, stop_fut).await
+                        futures_lite::future::or(stop_fut, accept_fut).await
                     else {
                         break;
                     };
                     let tx = cmd_tx_accept.clone();
+                    let shutdown = shutdown_rx.clone();
                     thread::spawn(move || {
-                        futures_lite::future::block_on(handle_ipc_connection(stream, tx));
+                        futures_lite::future::block_on(handle_ipc_connection(stream, tx, shutdown));
                     });
                 }
             });
@@ -556,4 +558,131 @@ fn phase2_envelope_follower_u1_live_ipc_roundtrip_gate() {
     assert_eq!(reloaded.components.len(), 37);
     assert!(reloaded.components.iter().any(|c| c.refdes == "R_IPC1"));
     assert_eq!(reloaded.review_pins.len(), 1);
+}
+
+#[test]
+fn live_ipc_rejects_oversized_line_and_serves_subsequent_clients() {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let board_dir = TempDir::new().expect("board tempdir");
+    let board_path = copy_u1_fixture_to(board_dir.path());
+    let sock_dir = tempfile::Builder::new()
+        .tempdir_in("/tmp")
+        .expect("short /tmp sock dir");
+    let sock_path = sock_dir.path().join("ipc.sock");
+    let server = LiveTestGuiServer::start(&board_path, sock_path.clone());
+
+    // Send MAX_IPC_LINE_BYTES + 1 bytes (1 byte over cap, no newline).
+    let mut stream = UnixStream::connect(&sock_path).expect("connect unix socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set read timeout");
+    let mut oversized = vec![b'a'; MAX_IPC_LINE_BYTES + 1];
+    stream
+        .write_all(&oversized)
+        .expect("write oversized payload");
+    stream.flush().expect("flush oversized payload");
+    oversized.clear();
+
+    let mut reader = BufReader::new(stream);
+    let mut reply_line = String::new();
+    let n = reader
+        .read_line(&mut reply_line)
+        .expect("read validation error response");
+    assert!(n > 0, "expected ErrorCode::Validation reply");
+    let resp: Response = serde_json::from_str(reply_line.trim()).expect("parse Response JSON");
+    assert!(!resp.ok);
+    assert_eq!(
+        resp.error.as_ref().map(|e| e.code),
+        Some(ErrorCode::Validation)
+    );
+
+    // Server must close the connection immediately after writing the overflow error.
+    let mut eof_buf = [0u8; 1];
+    assert_eq!(
+        reader.read(&mut eof_buf).expect("read EOF after overflow"),
+        0
+    );
+
+    // Subsequent valid client requests continue to succeed.
+    let ok_resp = server.send(Some(&board_path), Request::Describe { search: None });
+    assert!(ok_resp.ok, "subsequent client failed: {:?}", ok_resp.error);
+}
+
+#[test]
+fn live_ipc_rejects_invalid_utf8_line_and_closes_connection() {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let board_dir = TempDir::new().expect("board tempdir");
+    let board_path = copy_u1_fixture_to(board_dir.path());
+    let sock_dir = tempfile::Builder::new()
+        .tempdir_in("/tmp")
+        .expect("short /tmp sock dir");
+    let sock_path = sock_dir.path().join("ipc.sock");
+    let _server = LiveTestGuiServer::start(&board_path, sock_path.clone());
+
+    let mut stream = UnixStream::connect(&sock_path).expect("connect unix socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set read timeout");
+    stream
+        .write_all(&[0xff, 0xfe, b'\n'])
+        .expect("write invalid UTF-8");
+    stream.flush().expect("flush invalid UTF-8");
+
+    let mut reader = BufReader::new(stream);
+    let mut reply_line = String::new();
+    let n = reader
+        .read_line(&mut reply_line)
+        .expect("read invalid UTF-8 response");
+    assert!(n > 0, "expected ErrorCode::Validation reply");
+    let resp: Response = serde_json::from_str(reply_line.trim()).expect("parse Response JSON");
+    assert!(!resp.ok);
+    assert_eq!(
+        resp.error.as_ref().map(|e| e.code),
+        Some(ErrorCode::Validation)
+    );
+
+    let mut eof_buf = [0u8; 1];
+    assert_eq!(
+        reader
+            .read(&mut eof_buf)
+            .expect("read EOF after invalid UTF-8"),
+        0
+    );
+}
+
+#[test]
+fn live_ipc_shutdown_closes_idle_client_connection() {
+    use std::io::Read as _;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let board_dir = TempDir::new().expect("board tempdir");
+    let board_path = copy_u1_fixture_to(board_dir.path());
+    let sock_dir = tempfile::Builder::new()
+        .tempdir_in("/tmp")
+        .expect("short /tmp sock dir");
+    let sock_path = sock_dir.path().join("ipc.sock");
+    let server = LiveTestGuiServer::start(&board_path, sock_path.clone());
+
+    // Open an idle connection and send zero bytes.
+    let mut idle_stream = UnixStream::connect(&sock_path).expect("connect idle unix socket");
+    idle_stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set read timeout");
+
+    // Dropping the server closes `_shutdown_tx` (then unlinks `ipc.sock` / releases `ipc.lock`).
+    drop(server);
+
+    let mut buf = [0u8; 1];
+    let n = idle_stream
+        .read(&mut buf)
+        .expect("idle client should observe EOF on server shutdown");
+    assert_eq!(n, 0, "expected EOF on idle client after server shutdown");
+    assert!(!sock_path.exists(), "ipc.sock should be removed on drop");
 }

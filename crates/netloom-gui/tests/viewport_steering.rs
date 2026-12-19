@@ -97,8 +97,8 @@ enum ForegroundMsg {
 struct LiveViewportTestServer {
     sock_path: PathBuf,
     fg_tx: async_channel::Sender<ForegroundMsg>,
-    _lock: IpcSocketLock,
     _shutdown_tx: async_channel::Sender<()>,
+    _lock: IpcSocketLock,
 }
 
 impl LiveViewportTestServer {
@@ -114,19 +114,20 @@ impl LiveViewportTestServer {
         thread::spawn(move || {
             futures_lite::future::block_on(async move {
                 loop {
-                    let accept_fut = async { listener.accept().await.ok() };
                     let stop_fut = async {
                         let _ = shutdown_rx.recv().await;
                         None
                     };
+                    let accept_fut = async { listener.accept().await.ok() };
                     let Some((stream, _addr)) =
-                        futures_lite::future::or(accept_fut, stop_fut).await
+                        futures_lite::future::or(stop_fut, accept_fut).await
                     else {
                         break;
                     };
                     let tx = cmd_tx_accept.clone();
+                    let shutdown = shutdown_rx.clone();
                     thread::spawn(move || {
-                        futures_lite::future::block_on(handle_ipc_connection(stream, tx));
+                        futures_lite::future::block_on(handle_ipc_connection(stream, tx, shutdown));
                     });
                 }
             });
