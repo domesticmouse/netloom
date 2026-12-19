@@ -96,7 +96,7 @@ On native, `gpui_kit::assets::Assets` is a unit struct backed by `RustEmbed`. On
    rustup target add wasm32-unknown-unknown
    cargo install --locked wasm-bindgen-cli --version 0.2.130 # match wasm-bindgen version in Cargo.lock
    ```
-2. Build and generate ES module bindings:
+2. Build and generate ES module bindings (omit `-p my-app` in a single-crate repo):
    ```bash
    cargo build -p my-app --lib --release --target wasm32-unknown-unknown
    wasm-bindgen --target web --out-dir dist/pkg target/wasm32-unknown-unknown/release/my_app.wasm

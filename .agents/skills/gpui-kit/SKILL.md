@@ -13,9 +13,29 @@ description: >-
 
 Verified patterns and sharp edges from `gpui-kit 1.0.0` (pinning `gpui = "=0.3.0"` on macOS and `wasm32-unknown-unknown` via `gpui_platform_web`).
 
+## Prerequisites & Tool Audit
+
+Before compiling, testing, or linting a `gpui-kit` project, confirm Rust (`>= 1.89` for `File::try_lock()` and Rust 2024 patterns), Cargo, and Clippy are installed and on `PATH` (plus macOS Xcode Command Line Tools for native macOS builds, or `wasm32-unknown-unknown` + `wasm-bindgen` for WebAssembly builds):
+
+```sh
+rustc --version
+cargo --version
+cargo clippy --version
+# Native macOS builds:
+xcode-select -p
+# Optional (only for WebAssembly / browser builds):
+rustup target list --installed | grep wasm32-unknown-unknown
+wasm-bindgen --version
+```
+
+- **Rust, Cargo & Clippy (`rustup`)**: Install or update via `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh` (or `rustup update stable`) and add Clippy with `rustup component add clippy`.
+- **Shell configuration**: Add `export PATH="$HOME/.cargo/bin:$PATH"` (or `source "$HOME/.cargo/env"`) to `~/.zshrc` (macOS/zsh) or `~/.bashrc` (bash), reload with `source ~/.zshrc`, and re-run `rustc --version`.
+- **macOS Command Line Tools** (native macOS builds): Run `xcode-select --install` if `xcode-select -p` fails.
+- **WebAssembly target & `wasm-bindgen-cli`** (optional, for browser builds): `rustup target add wasm32-unknown-unknown` and `cargo install --locked wasm-bindgen-cli --version <version-matching-Cargo.lock>` (see [references/wasm-web.md](references/wasm-web.md)).
+
 ## 1. Crate Facade, Window Bootstrap & Build Profile
 
-- **Single dependency**: Depend on `gpui-kit = "1"` alone (`use gpui_kit::*;`) — adding a direct `gpui` crate risks duplicate-crate type mismatches against `=0.3.0`. Use `gpui_kit::actions!(namespace, [ActionA, ActionB])` so macro expansions resolve through `gpui_kit`.
+- **Single dependency**: Depend on `gpui-kit = "1"` alone on native targets (`use gpui_kit::*;`; on `wasm32-unknown-unknown`, disable default features and add `wasm-bindgen = "0.2"` per [references/wasm-web.md](references/wasm-web.md)) — adding a direct `gpui` crate risks duplicate-crate type mismatches against `=0.3.0`. Use `gpui_kit::actions!(namespace, [ActionA, ActionB])` so macro expansions resolve through `gpui_kit`.
 - **Mandatory bootstrap sequence**:
   ```rust
   let app = gpui_kit::platform::application().with_assets(gpui_kit::assets::Assets);
@@ -48,7 +68,7 @@ Verified patterns and sharp edges from `gpui-kit 1.0.0` (pinning `gpui = "=0.3.0
 - **Use `gpui_kit::assets::IconName` for Lucide icons**: `gpui_kit::component::IconName` is only a small legacy subset (missing `GitBranch`, `MessageSquare`, `Save`, `Table`, `SunMoon`, etc.). Import `gpui_kit::assets::IconName` — `Icon::new(...)` and `CommandItem::icon(...)` accept it via `IconNamed`. Note it is `Clone` (not `Copy`), so pass `icon.clone()`.
 - **Fluent & base traits**:
   - Import `gpui_kit::prelude::FluentBuilder as _` whenever using `.when(...)` or `.when_some(...)`.
-  - Import `gpui_kit::base::Selectable` for `.selected(bool)` on `Button` (otherwise `rustc` reports `selected` is a private field, not a method) and `gpui_kit::base::StyledExt` for `.font_semibold()`.
+  - Import `gpui_kit::base::Selectable` for `.selected(bool)` on `Button` and `ListItem` (otherwise `rustc` reports `selected` is a private field, not a method) and `gpui_kit::base::StyledExt` for `.font_semibold()`.
 - **`#[test]` macro shadow**: `use gpui_kit::*;` shadows Rust's built-in `#[test]` with `gpui_kit::test` (causing `recursion limit reached while expanding #[test]` on standard unit tests). Annotate plain unit tests with `#[::core::prelude::v1::test]` (or keep `use gpui_kit::*;` out of test modules).
 - **Subscription lifetimes**: Both `cx.observe(...)` and `cx.subscribe_in(...)` return a `Subscription` that unsubscribes on drop. Store them in `_subscriptions: Vec<Subscription>` on the owning view struct.
 - **`WeakEntity` for `Send + Sync + 'static` callbacks**: APIs like `TextView::markdown(id, source).selectable(true).on_task_toggle(...)` require `Send + Sync + 'static` closures (cannot use `cx.listener(...)`). Downgrade with `let view = cx.entity().downgrade();` and update inside the closure via `let _ = view.update(cx, |this, cx| { ...; cx.notify(); });`.

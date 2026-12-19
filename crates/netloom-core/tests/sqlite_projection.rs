@@ -194,6 +194,7 @@ fn projection_exposes_all_eight_tables_derived_from_circuit() {
         &mut symbols,
         &mut projection,
         Request::Batch {
+            save: false,
             expected_revision: Some(0),
             ops: build_initial_ops(),
         },
@@ -313,6 +314,7 @@ fn assert_initial_joins(projection: &CircuitProjection) {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn projection_maintains_parity_across_add_rename_update_and_delete_batch_mutations() {
     let mut circuit = Circuit::new("parity_test");
     let mut symbols = SymbolLibrary::new();
@@ -324,6 +326,7 @@ fn projection_maintains_parity_across_add_rename_update_and_delete_batch_mutatio
         &mut symbols,
         &mut projection,
         Request::Batch {
+            save: false,
             expected_revision: Some(0),
             ops: build_initial_ops(),
         },
@@ -337,6 +340,7 @@ fn projection_maintains_parity_across_add_rename_update_and_delete_batch_mutatio
         &mut symbols,
         &mut projection,
         Request::Batch {
+            save: false,
             expected_revision: Some(1),
             ops: vec![
                 BatchOp::RenameBlock {
@@ -374,6 +378,7 @@ fn projection_maintains_parity_across_add_rename_update_and_delete_batch_mutatio
         &mut symbols,
         &mut projection,
         Request::Batch {
+            save: false,
             expected_revision: Some(2),
             ops: vec![
                 BatchOp::RemoveComponent {
@@ -482,6 +487,7 @@ fn projection_rejects_dml_ddl_pragma_and_multi_statement_queries() {
         &mut symbols,
         &mut projection,
         Request::Batch {
+            save: false,
             expected_revision: Some(0),
             ops: vec![BatchOp::AddBlock {
                 name: "power_supply".into(),
@@ -549,6 +555,7 @@ fn projection_supports_cte_aggregates_scalar_types_and_reports_syntax_errors() {
         &mut symbols,
         &mut projection,
         Request::Batch {
+            save: false,
             expected_revision: Some(0),
             ops: build_initial_ops(),
         },
@@ -600,6 +607,7 @@ fn projection_supports_cte_aggregates_scalar_types_and_reports_syntax_errors() {
         &mut symbols,
         &mut projection,
         Request::Batch {
+            save: false,
             expected_revision: Some(1),
             ops: vec![
                 BatchOp::AddNet {
@@ -634,6 +642,7 @@ fn projection_tracks_orphaned_review_pins_across_component_deletion() {
         &mut symbols,
         &mut projection,
         Request::Batch {
+            save: false,
             expected_revision: Some(0),
             ops: build_initial_ops(),
         },
@@ -683,6 +692,7 @@ fn projection_tracks_orphaned_review_pins_across_component_deletion() {
         &mut symbols,
         &mut projection,
         Request::Batch {
+            save: false,
             expected_revision: Some(1),
             ops: vec![BatchOp::RemoveComponent {
                 component: "J1".into(),

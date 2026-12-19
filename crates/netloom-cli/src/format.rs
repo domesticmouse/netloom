@@ -11,6 +11,7 @@ use netloom_core::protocol::{
     ViewportStateResult, ViewportStatus,
 };
 use serde_json::json;
+use unicode_width::UnicodeWidthStr;
 
 use crate::cli::{OutputFormat, ResolvedPreset};
 
@@ -536,51 +537,70 @@ fn format_describe_agent(desc: &DescribeResult) -> String {
     out.trim_end().to_owned()
 }
 
-fn format_query_human(query: &QueryResult) -> String {
-    if query.columns.is_empty() {
-        return "(0 rows)".to_owned();
+fn push_padded_cell(out: &mut String, text: &str, col_width: usize) {
+    out.push_str(text);
+    let pad = col_width.saturating_sub(UnicodeWidthStr::width(text));
+    for _ in 0..pad {
+        out.push(' ');
     }
+}
 
+fn format_query_human(query: &QueryResult) -> String {
     let formatted_rows: Vec<Vec<String>> = query
         .rows
         .iter()
         .map(|row| row.iter().map(format_cell_human).collect())
         .collect();
 
-    let mut widths: Vec<usize> = query.columns.iter().map(String::len).collect();
+    let max_row_len = formatted_rows.iter().map(Vec::len).max().unwrap_or(0);
+    let col_count = query.columns.len().max(max_row_len);
+    if col_count == 0 {
+        return "(0 rows)".to_owned();
+    }
+
+    let mut widths: Vec<usize> = (0..col_count)
+        .map(|idx| {
+            query
+                .columns
+                .get(idx)
+                .map_or(0, |col| UnicodeWidthStr::width(col.as_str()))
+        })
+        .collect();
     for row in &formatted_rows {
         for (idx, cell) in row.iter().enumerate() {
             if let Some(w) = widths.get_mut(idx) {
-                *w = (*w).max(cell.len());
+                *w = (*w).max(UnicodeWidthStr::width(cell.as_str()));
             }
         }
     }
 
     let mut out = String::new();
-    for (idx, col) in query.columns.iter().enumerate() {
+    for (idx, &width) in widths.iter().enumerate() {
         if idx > 0 {
             out.push_str(" | ");
         }
-        let _ = write!(out, "{col:<width$}", width = widths[idx]);
+        let col = query.columns.get(idx).map_or("", String::as_str);
+        push_padded_cell(&mut out, col, width);
     }
     out.push('\n');
 
-    for (idx, width) in widths.iter().enumerate() {
+    for (idx, &width) in widths.iter().enumerate() {
         if idx > 0 {
             out.push_str("-+-");
         }
-        for _ in 0..*width {
+        for _ in 0..width {
             out.push('-');
         }
     }
     out.push('\n');
 
     for row in &formatted_rows {
-        for (idx, cell) in row.iter().enumerate() {
+        for (idx, &width) in widths.iter().enumerate() {
             if idx > 0 {
                 out.push_str(" | ");
             }
-            let _ = write!(out, "{cell:<width$}", width = widths[idx]);
+            let cell = row.get(idx).map_or("", String::as_str);
+            push_padded_cell(&mut out, cell, width);
         }
         out.push('\n');
     }
@@ -610,12 +630,30 @@ fn format_query_agent(query: &QueryResult) -> String {
     out
 }
 
+fn sanitize_human_cell_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\t' => out.push(' '),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other if other.is_control() => {
+                for escaped in other.escape_default() {
+                    out.push(escaped);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 fn format_cell_human(val: &QueryValue) -> String {
     match val {
         QueryValue::Null => "NULL".to_owned(),
         QueryValue::Integer(i) => i.to_string(),
         QueryValue::Real(f) => f.to_string(),
-        QueryValue::Text(s) => s.clone(),
+        QueryValue::Text(s) => sanitize_human_cell_text(s),
         QueryValue::Blob(bytes) => format!("<{} bytes>", bytes.len()),
     }
 }
@@ -1532,6 +1570,74 @@ mod tests {
             format_query_agent(&query),
             "rows=1 columns=[a,bb,c]\n1\tx\t3"
         );
+    }
+
+    #[test]
+    fn format_query_human_handles_unicode_cjk_control_chars_and_ragged_rows() {
+        // Multi-byte SI units (Ω, µ), double-width CJK, combining mark (e + U+0301), and control chars.
+        let query = QueryResult {
+            columns: vec!["val".into(), "note".into()],
+            rows: vec![
+                vec![
+                    QueryValue::Text("10kΩ".into()),
+                    QueryValue::Text("抵抗".into()),
+                ],
+                vec![
+                    QueryValue::Text("10µF".into()),
+                    QueryValue::Text("e\u{0301}\ta\nb\rc\x1b[31m".into()),
+                ],
+            ],
+            row_count: 2,
+        };
+        let rendered = format_query_human(&query);
+        let lines: Vec<&str> = rendered.lines().collect();
+        assert_eq!(
+            lines.len(),
+            5,
+            "multi-line cells must stay single-line:\n{rendered}"
+        );
+        // Header and separator display widths must match across all table lines.
+        let header_w = UnicodeWidthStr::width(lines[0]);
+        assert_eq!(UnicodeWidthStr::width(lines[1]), header_w);
+        assert_eq!(UnicodeWidthStr::width(lines[2]), header_w);
+        assert_eq!(UnicodeWidthStr::width(lines[3]), header_w);
+        assert!(
+            lines[2].contains("10kΩ") && lines[2].contains("抵抗"),
+            "non-control Unicode must not be escaped:\n{rendered}"
+        );
+        assert!(lines[3].contains("\\u{1b}[31m"));
+        assert!(lines[3].contains("a\\nb\\rc"));
+        assert_eq!(sanitize_human_cell_text(r#"a'b"c\d"#), r#"a'b"c\d"#);
+
+        // Ragged rows wider and shorter than query.columns never panic and align columns.
+        let ragged = QueryResult {
+            columns: vec!["c1".into()],
+            rows: vec![
+                vec![QueryValue::Integer(1), QueryValue::Text("extra".into())],
+                vec![],
+            ],
+            row_count: 2,
+        };
+        assert_eq!(
+            format_query_human(&ragged),
+            "c1 |      \n---+------\n1  | extra\n   |      \n(2 rows)"
+        );
+
+        // Empty columns with non-empty row renders without short-circuiting.
+        let no_headers = QueryResult {
+            columns: vec![],
+            rows: vec![vec![QueryValue::Text("x".into())]],
+            row_count: 1,
+        };
+        assert_eq!(format_query_human(&no_headers), " \n-\nx\n(1 row)");
+
+        // Truly empty result (no columns and no cells).
+        let empty = QueryResult {
+            columns: vec![],
+            rows: vec![],
+            row_count: 0,
+        };
+        assert_eq!(format_query_human(&empty), "(0 rows)");
     }
 
     #[test]

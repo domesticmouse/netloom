@@ -202,16 +202,16 @@ generate_dot(file_="circuit.dot")
 * **KiCad 10 `.kicad_sch` Schematics**: When visual `.kicad_sch` files are requested, read [KiCad 10 Schematics & Verification](./references/kicad10_schematics.md) for the verified `@subcircuit` / `flatness=0.0` / negative-rail `.stub = True` / post-netlist `PWR_FLAG` rules, and run [verify_schematic.baml](./scripts/verify_schematic/baml_src/verify_schematic.baml) to validate ERC and `.net` pin-group parity.
 
 * **JLCPCB PCBA BOM & Live LCSC Part Search**:
-  * To verify live JLCPCB stock, Basic vs. Extended library status (`$0` vs. `$3` feeder setup fee), datasheet links (`dataManualUrl`), and unit pricing before assigning LCSC part numbers, run [jlcpcb_search.baml](./scripts/jlcpcb_search/baml_src/jlcpcb_search.baml) (supports `--basic`, `-o/--output`, and `--delay` for multi-part BOM batches):
+  * To verify live JLCPCB stock, Basic vs. Extended library status (`$0` vs. `$3` feeder setup fee), datasheet links (`dataManualUrl`), and unit pricing before assigning LCSC part numbers, run [jlcpcb_search.baml](./scripts/jlcpcb_search/baml_src/jlcpcb_search.baml) from this skill's directory (`<skill-dir>`, e.g., `.agents/skills/skidl` or `<plugin-dir>/skills/skidl`; supports `--basic`, `-o/--output`, and `--delay` for multi-part BOM batches):
     ```bash
-    baml run --project-dir .agents/skills/skidl/scripts/jlcpcb_search -- --in-stock-only --basic --delay 0.3 -o /tmp/jlc_parts.json "100k 0603" "TL074 SOIC-14"
+    baml run --project-dir <skill-dir>/scripts/jlcpcb_search -- --in-stock-only --basic --delay 0.3 -o /tmp/jlc_parts.json "100k 0603" "TL074 SOIC-14"
     ```
   * To export a grouped 4-column JLCPCB BOM CSV (`Comment,Designator,Footprint,LCSC Part #`) or download offline catalog databases (`yaqwsx/jlcparts`, `CDFER/jlcpcb-parts-database`), read [JLCPCB PCBA BOM & Catalog Integration](./references/jlcpcb_bom.md).
 * **Post-Export Verification Checklist**:
   1. Confirm `ERC()` reported `0 errors, 0 warnings` in stdout and `<script>.erc` (note that SKiDL `3.0.0` still emits benign startup notices such as `fp-lib-table` or empty-root-tag warnings in `<script>.log` even when `.erc` is clean—confirm `.log` has no `Can't open file` or component errors).
   2. Verify `<script>.net` contains no `(lib "NO_LIB")` fallback entries (which indicate symbol files were unreadable inside a sandbox).
   3. Verify every row in `jlcpcb_bom.csv` has non-empty `Footprint` and `LCSC Part #` values.
-  4. If `.kicad_sch` schematics were generated, run `baml run --project-dir .agents/skills/skidl/scripts/verify_schematic -- <schematic.kicad_sch> --netlist <script>.net` to confirm `0` non-`lib_symbol_mismatch` ERC violations and `100%` pin-group parity with `<script>.net`.
+  4. If `.kicad_sch` schematics were generated, run `baml run --project-dir <skill-dir>/scripts/verify_schematic -- <schematic.kicad_sch> --netlist <script>.net` to confirm `0` non-`lib_symbol_mismatch` ERC violations and `100%` pin-group parity with `<script>.net`.
 
 ## 7. Code Quality & Linting (`ruff`)
 

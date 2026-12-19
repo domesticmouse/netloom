@@ -33,12 +33,30 @@ pub fn dispatch_dual_mode(
 ) -> Response {
     #[cfg(unix)]
     if !options.force_headless {
+        let save_requested = matches!(request, Request::Batch { save: true, .. });
         let sock_path = options
             .ipc_socket
             .clone()
             .unwrap_or_else(resolve_ipc_socket_path);
         match try_dispatch_ipc(&sock_path, circuit_path, &request) {
-            IpcAttempt::Responded(resp) => return *resp,
+            IpcAttempt::Responded(resp) => {
+                if save_requested
+                    && resp.ok
+                    && resp.meta.mode == ExecutionMode::Ipc
+                    && resp.meta.dirty
+                {
+                    return Response::failure_payload(
+                        resp.meta,
+                        ErrorPayload {
+                            code: ErrorCode::Ipc,
+                            message: "batch applied in memory, but target netloom-gui did not save (version mismatch); restart netloom-gui or run netloom save".to_owned(),
+                            expected_revision: None,
+                            actual_revision: None,
+                        },
+                    );
+                }
+                return *resp;
+            }
             IpcAttempt::FallbackHeadless => {}
             IpcAttempt::TransportError(message) => {
                 return Response::failure_payload(
@@ -100,8 +118,13 @@ fn try_dispatch_ipc(sock_path: &Path, circuit_path: &Path, request: &Request) ->
         circuit: Some(canonicalize_circuit_path(circuit_path)),
         request: request.clone(),
     };
-    let Ok(mut payload) = serde_json::to_string(&envelope) else {
-        return IpcAttempt::TransportError("failed to serialize IPC request envelope".to_owned());
+    let mut payload = match serde_json::to_string(&envelope) {
+        Ok(json) => json,
+        Err(err) => {
+            return IpcAttempt::TransportError(format!(
+                "failed to serialize IPC request envelope: {err}"
+            ));
+        }
     };
     payload.push('\n');
 

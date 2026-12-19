@@ -295,6 +295,7 @@ impl SchematicView {
     /// and refreshing live ERC/Review Pin drawers and HUD status when state changes.
     pub fn handle_ipc_wire_request(&mut self, wire_request: WireRequest) -> Response {
         let viewport_wh = self.current_viewport_wh();
+        let before_revision = self.session.circuit.revision;
         let resp = handle_live_ipc_wire_request(
             &mut self.session,
             &mut self.camera,
@@ -303,12 +304,15 @@ impl SchematicView {
             viewport_wh,
             wire_request,
         );
+        if self.session.circuit.revision != before_revision {
+            self.drawers.refresh_erc(&self.session.circuit);
+        }
         if resp.ok {
             match &resp.data {
                 Some(ResponseData::Batch(batch)) => {
-                    self.drawers.refresh_erc(&self.session.circuit);
+                    let saved_suffix = if resp.meta.dirty { "" } else { ", saved" };
                     self.set_status_message(Some(format!(
-                        "Live IPC batch ({} op{}, rev {}) — Cmd+Z to undo",
+                        "Live IPC batch ({} op{}, rev {}{saved_suffix}) — Cmd+Z to undo",
                         batch.applied_ops,
                         if batch.applied_ops == 1 { "" } else { "s" },
                         batch.revision
@@ -362,6 +366,11 @@ impl SchematicView {
                 }
                 _ => {}
             }
+        } else if self.session.circuit.revision != before_revision {
+            self.set_status_message(Some(format!(
+                "Live IPC batch applied in memory (rev {}), save failed",
+                self.session.circuit.revision
+            )));
         }
         resp
     }

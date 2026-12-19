@@ -343,6 +343,7 @@ fn phase3_gui_live_collaborative_loop_verification_gate() {
     let batch = srv.send_ipc(
         &board_path,
         Request::Batch {
+            save: false,
             expected_revision: Some(start_rev),
             ops: vec![
                 BatchOp::AddBlock {

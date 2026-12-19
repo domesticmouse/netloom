@@ -204,6 +204,7 @@ mod tests {
                         power_rail: None,
                     },
                 ],
+                save: false,
             },
             ExecutionMode::Headless,
         );

@@ -965,3 +965,68 @@ fn cli_parts_datasheet_surfaces_html_error_diagnostics_and_redacts_oss_token() {
     assert!(!err.message.contains("TOPSECRET_TOKEN"));
     assert!(!out_dir.join("C81598.pdf").exists());
 }
+
+#[test]
+fn cli_parts_search_falls_back_to_jlcsearch_on_jlcpcb_http_200_error_envelopes() {
+    let jlcsearch_hits = Arc::new(AtomicUsize::new(0));
+    let jlcsearch_hits_bg = Arc::clone(&jlcsearch_hits);
+    let mode = Arc::new(AtomicUsize::new(0));
+    let mode_bg = Arc::clone(&mode);
+
+    let server = MockServer::start(8, move |_method, path| {
+        if path.starts_with("/jlcpcb") {
+            let current = mode_bg.load(Ordering::SeqCst);
+            if current == 0 {
+                MockResponse::json(
+                    200,
+                    r#"{"code": 429, "message": "rate limited"}"#.to_owned(),
+                )
+            } else {
+                MockResponse::json(200, r#"{"code": 200, "data": null}"#.to_owned())
+            }
+        } else if path.starts_with("/jlcsearch") {
+            jlcsearch_hits_bg.fetch_add(1, Ordering::SeqCst);
+            MockResponse::json(
+                200,
+                r#"{"components": [{"lcsc": 25804, "mfr": "RC0603FR-0710KL", "package": "0603", "basic": 1, "stock": 50000, "price": 0.002, "description": "10k 1%"}]}"#
+                    .to_owned(),
+            )
+        } else {
+            MockResponse::text(404, "not found")
+        }
+    });
+
+    // 1. HTTP-200 {"code": 429} triggers jlcsearch fallback.
+    let out1 = netloom_bin()
+        .env("NETLOOM_JLCPCB_API_URL", server.url("/jlcpcb"))
+        .env("NETLOOM_JLCSEARCH_API_URL", server.url("/jlcsearch"))
+        .args(["--output-format", "json", "parts", "search", "10k 0603"])
+        .output()
+        .expect("run parts search on HTTP 200 code 429");
+    assert!(out1.status.success());
+    let resp1: Response = serde_json::from_slice(&out1.stdout).expect("parse resp1");
+    assert!(resp1.ok);
+    let Some(ResponseData::PartsSearch(search1)) = resp1.data else {
+        panic!("expected PartsSearch");
+    };
+    assert_eq!(search1.provider, "jlcsearch");
+    assert_eq!(search1.matches.len(), 1);
+    assert_eq!(search1.matches[0].lcsc, "C25804");
+
+    // 2. HTTP-200 {"code": 200, "data": null} (missing componentPageInfo) triggers jlcsearch fallback.
+    mode.store(1, Ordering::SeqCst);
+    let out2 = netloom_bin()
+        .env("NETLOOM_JLCPCB_API_URL", server.url("/jlcpcb"))
+        .env("NETLOOM_JLCSEARCH_API_URL", server.url("/jlcsearch"))
+        .args(["--output-format", "json", "parts", "search", "10k 0603"])
+        .output()
+        .expect("run parts search on missing componentPageInfo");
+    assert!(out2.status.success());
+    let resp2: Response = serde_json::from_slice(&out2.stdout).expect("parse resp2");
+    assert!(resp2.ok);
+    let Some(ResponseData::PartsSearch(search2)) = resp2.data else {
+        panic!("expected PartsSearch");
+    };
+    assert_eq!(search2.provider, "jlcsearch");
+    assert_eq!(jlcsearch_hits.load(Ordering::SeqCst), 2);
+}

@@ -130,6 +130,7 @@ pub struct PartsClient {
 /// Internal catalog record pairing the public `PartCatalogMatch` with ordered datasheet
 /// download candidates (so short-lived presigned URLs are used for downloading without
 /// leaking into persisted `sourcing.datasheet_url` fields).
+#[derive(Debug)]
 struct CatalogEntry {
     catalog_match: PartCatalogMatch,
     datasheet_download_urls: Vec<String>,
@@ -250,10 +251,16 @@ impl PartsClient {
     ) -> Result<(&'static str, Vec<CatalogEntry>), PartsError> {
         match self.query_jlcpcb(keyword, fetch_limit) {
             Ok(items) => Ok(("jlcpcb", items)),
-            Err(primary_err) => match self.query_jlcsearch(keyword, fetch_limit) {
-                Ok(items) => Ok(("jlcsearch", items)),
-                Err(fallback_err) => Err(combine_provider_errors(primary_err, fallback_err)),
-            },
+            Err(primary_err) => {
+                tracing::warn!(
+                    %primary_err,
+                    "jlcpcb catalog query failed; falling back to jlcsearch"
+                );
+                match self.query_jlcsearch(keyword, fetch_limit) {
+                    Ok(items) => Ok(("jlcsearch", items)),
+                    Err(fallback_err) => Err(combine_provider_errors(primary_err, fallback_err)),
+                }
+            }
         }
     }
 
@@ -560,12 +567,62 @@ fn parse_jlcpcb_response(body: &str) -> Result<Vec<CatalogEntry>, PartsError> {
     let parsed: Value = serde_json::from_str(body)
         .map_err(|e| PartsError::Network(format!("invalid JSON from jlcpcb: {e}")))?;
 
-    let items = parsed
+    let root = parsed.as_object().ok_or_else(|| {
+        PartsError::Network("unexpected jlcpcb response schema: expected JSON object".to_owned())
+    })?;
+
+    if let Some(code_val) = root.get("code") {
+        let code_num = code_val
+            .as_i64()
+            .or_else(|| code_val.as_str().and_then(|s| s.trim().parse::<i64>().ok()));
+        let msg = non_empty_str(root.get("message")).or_else(|| non_empty_str(root.get("msg")));
+        match code_num {
+            Some(200) => {}
+            Some(429) => {
+                let detail = msg.unwrap_or_else(|| "API code 429".to_owned());
+                return Err(PartsError::RateLimited {
+                    provider: "jlcpcb",
+                    detail,
+                });
+            }
+            Some(other) => {
+                let detail = match msg {
+                    Some(m) => format!("jlcpcb API error code {other}: {m}"),
+                    None => format!("jlcpcb API error code {other}"),
+                };
+                return Err(PartsError::Network(detail));
+            }
+            None => {
+                let detail = match msg {
+                    Some(m) => format!("jlcpcb API non-numeric error code ({code_val}): {m}"),
+                    None => format!("jlcpcb API non-numeric error code ({code_val})"),
+                };
+                return Err(PartsError::Network(detail));
+            }
+        }
+    }
+
+    let page_info = root
         .get("data")
+        .and_then(Value::as_object)
         .and_then(|d| d.get("componentPageInfo"))
-        .and_then(|p| p.get("list"))
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            PartsError::Network(
+                "unexpected jlcpcb response schema: missing data.componentPageInfo".to_owned(),
+            )
+        })?;
+
+    let items = match page_info.get("list") {
+        Some(Value::Array(arr)) => arr.as_slice(),
+        Some(Value::Null) | None => &[],
+        Some(_) => {
+            return Err(PartsError::Network(
+                "unexpected jlcpcb response schema: data.componentPageInfo.list is not an array"
+                    .to_owned(),
+            ));
+        }
+    };
 
     Ok(items
         .iter()
@@ -749,6 +806,7 @@ fn value_as_f64(val: &Value) -> Option<f64> {
         Value::String(s) => s.trim().parse::<f64>().ok(),
         _ => None,
     }
+    .filter(|v| v.is_finite())
 }
 
 fn value_is_truthy(val: &Value) -> bool {
@@ -938,6 +996,9 @@ mod tests {
         assert_eq!(value_as_f64(&json!(0.0042)), Some(0.0042));
         assert_eq!(value_as_f64(&json!(" 0.125 ")), Some(0.125));
         assert_eq!(value_as_f64(&json!("not-a-number")), None);
+        assert_eq!(value_as_f64(&json!("NaN")), None);
+        assert_eq!(value_as_f64(&json!("Infinity")), None);
+        assert_eq!(value_as_f64(&json!("-inf")), None);
         assert_eq!(value_as_f64(&json!(true)), None);
 
         // value_is_truthy
@@ -1112,5 +1173,53 @@ mod tests {
         assert!(
             matches!(net_no_url, PartsError::Network(ref msg) if msg.contains("datasheets/C2878713.pdf"))
         );
+    }
+
+    #[test]
+    fn parse_jlcpcb_response_validates_envelope_and_maps_error_codes() {
+        // HTTP-200 code 429 (int and string) maps to RateLimited.
+        let rl_int = parse_jlcpcb_response(r#"{"code": 429, "message": "slow down"}"#).unwrap_err();
+        assert!(
+            matches!(rl_int, PartsError::RateLimited { provider: "jlcpcb", ref detail } if detail == "slow down")
+        );
+        let rl_str = parse_jlcpcb_response(r#"{"code": " 429 ", "msg": "throttled"}"#).unwrap_err();
+        assert!(
+            matches!(rl_str, PartsError::RateLimited { provider: "jlcpcb", ref detail } if detail == "throttled")
+        );
+
+        // Non-200 code and non-numeric code map to Network.
+        let err_500 = parse_jlcpcb_response(r#"{"code": 500, "message": "upstream"}"#).unwrap_err();
+        assert!(
+            matches!(err_500, PartsError::Network(ref m) if m.contains("500") && m.contains("upstream"))
+        );
+        let err_bad_code = parse_jlcpcb_response(r#"{"code": "ERROR"}"#).unwrap_err();
+        assert!(matches!(err_bad_code, PartsError::Network(ref m) if m.contains("ERROR")));
+
+        // Missing data.componentPageInfo maps to Network.
+        let missing_info = parse_jlcpcb_response(r#"{"code": 200, "data": null}"#).unwrap_err();
+        assert!(
+            matches!(missing_info, PartsError::Network(ref m) if m.contains("componentPageInfo"))
+        );
+
+        // Valid zero-match responses: list null, list empty, list omitted (also string "200").
+        assert!(
+            parse_jlcpcb_response(
+                r#"{"code": "200", "data": {"componentPageInfo": {"list": null}}}"#
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            parse_jlcpcb_response(r#"{"data": {"componentPageInfo": {}}}"#)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Invalid list type maps to Network.
+        let bad_list = parse_jlcpcb_response(
+            r#"{"code": 200, "data": {"componentPageInfo": {"list": "bad"}}}"#,
+        )
+        .unwrap_err();
+        assert!(matches!(bad_list, PartsError::Network(ref m) if m.contains("list")));
     }
 }
