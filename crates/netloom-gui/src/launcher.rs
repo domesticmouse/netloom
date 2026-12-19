@@ -321,6 +321,13 @@ fn open_target<T: AsRef<OsStr>>(
     run_commands_with_grace(commands, LAUNCH_GRACE_TIMEOUT, target_label, tx);
 }
 
+#[cfg(not(target_os = "windows"))]
+fn record_io_error(last_error: &mut Option<LaunchError>, context: String, source: io::Error) {
+    if !matches!(last_error, Some(LaunchError::LauncherFailed { .. })) {
+        *last_error = Some(LaunchError::Io { context, source });
+    }
+}
+
 /// Runs candidate OS launcher commands with null stdio and a per-candidate grace timeout.
 ///
 /// If a child exits `0` within `grace`, sends `Ok(())`. If a child is still running at `grace`,
@@ -351,12 +358,11 @@ fn run_commands_with_grace(
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(source) => {
-                if !matches!(last_error, Some(LaunchError::LauncherFailed { .. })) {
-                    last_error = Some(LaunchError::Io {
-                        context: format!("launch opener for {target_label}"),
-                        source,
-                    });
-                }
+                record_io_error(
+                    &mut last_error,
+                    format!("launch opener for {target_label}"),
+                    source,
+                );
                 continue;
             }
         };
@@ -386,12 +392,11 @@ fn run_commands_with_grace(
                     thread::sleep(remaining.min(LAUNCH_POLL_INTERVAL));
                 }
                 Err(source) => {
-                    if !matches!(last_error, Some(LaunchError::LauncherFailed { .. })) {
-                        last_error = Some(LaunchError::Io {
-                            context: format!("poll opener for {target_label}"),
-                            source,
-                        });
-                    }
+                    record_io_error(
+                        &mut last_error,
+                        format!("poll opener for {target_label}"),
+                        source,
+                    );
                     break;
                 }
             }
@@ -672,5 +677,91 @@ mod tests {
             "grace window should report Ok(()) before child finishes"
         );
         handle.join().expect("worker thread reaped child cleanly");
+    }
+
+    #[test]
+    fn spawn_launch_worker_runs_work_on_named_thread_and_async_validation_rejects_empty() {
+        let (tx, rx) = oneshot::channel();
+        spawn_launch_worker(tx, |tx| {
+            let is_named = thread::current().name() == Some("netloom-open");
+            if is_named {
+                let _ = tx.send(Ok(()));
+            } else {
+                let _ = tx.send(Err(LaunchError::LauncherFailed {
+                    target: "thread".to_owned(),
+                    status: "unexpected thread name".to_owned(),
+                }));
+            }
+        });
+        assert!(
+            futures_lite::future::block_on(rx)
+                .expect("worker must send result")
+                .is_ok()
+        );
+
+        let local_rx = launch_local_datasheet_async("   ".to_owned(), None);
+        assert!(matches!(
+            futures_lite::future::block_on(local_rx).expect("local recv"),
+            Err(LaunchError::EmptyTarget)
+        ));
+
+        let url_rx = launch_external_url_async("   ".to_owned());
+        assert!(matches!(
+            futures_lite::future::block_on(url_rx).expect("url recv"),
+            Err(LaunchError::EmptyTarget)
+        ));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn open_target_reports_error_for_nonexistent_path_without_launching_app() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let missing = tmp.path().join("definitely-missing-netloom-datasheet.pdf");
+        let (tx, rx) = oneshot::channel();
+        open_target(&missing, "missing.pdf", tx);
+        let res = futures_lite::future::block_on(rx).expect("open_target must send a result");
+        assert!(matches!(
+            res,
+            Err(LaunchError::LauncherFailed { .. } | LaunchError::Io { .. })
+        ));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn record_io_error_preserves_launcher_failed_and_records_io() {
+        let mut last_error: Option<LaunchError> = None;
+        record_io_error(
+            &mut last_error,
+            "first io".to_owned(),
+            io::Error::new(io::ErrorKind::NotFound, "missing"),
+        );
+        assert!(matches!(
+            last_error,
+            Some(LaunchError::Io { ref context, .. }) if context == "first io"
+        ));
+
+        record_io_error(
+            &mut last_error,
+            "second io".to_owned(),
+            io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+        );
+        assert!(matches!(
+            last_error,
+            Some(LaunchError::Io { ref context, .. }) if context == "second io"
+        ));
+
+        last_error = Some(LaunchError::LauncherFailed {
+            target: "target".to_owned(),
+            status: "exit status: 1".to_owned(),
+        });
+        record_io_error(
+            &mut last_error,
+            "poll opener".to_owned(),
+            io::Error::other("poll failed"),
+        );
+        assert!(matches!(
+            last_error,
+            Some(LaunchError::LauncherFailed { .. })
+        ));
     }
 }

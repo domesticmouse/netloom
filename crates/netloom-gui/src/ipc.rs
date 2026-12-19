@@ -106,6 +106,43 @@ fn classify_accept_error(err: &io::Error) -> AcceptErrorAction {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct AcceptBackoffState {
+    backoff: Duration,
+    last_log: Option<Instant>,
+}
+
+impl AcceptBackoffState {
+    fn new() -> Self {
+        Self {
+            backoff: ACCEPT_BACKOFF_INITIAL,
+            last_log: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.backoff = ACCEPT_BACKOFF_INITIAL;
+    }
+
+    fn should_log(&mut self, now: Instant) -> bool {
+        let log = self
+            .last_log
+            .is_none_or(|prev| now.duration_since(prev) >= ACCEPT_LOG_INTERVAL);
+        if log {
+            self.last_log = Some(now);
+        }
+        log
+    }
+
+    fn current_delay(&self) -> Duration {
+        self.backoff
+    }
+
+    fn advance(&mut self) {
+        self.backoff = (self.backoff * 2).min(ACCEPT_BACKOFF_MAX);
+    }
+}
+
 /// A single NDJSON request received on a client Unix socket paired with its per-request reply channel.
 pub struct IpcCommand {
     /// Parsed wire request envelope.
@@ -382,8 +419,7 @@ pub fn start_gpui_ipc_server(
             Accepted(io::Result<UnixStream>),
         }
 
-        let mut backoff = ACCEPT_BACKOFF_INITIAL;
-        let mut last_backoff_log: Option<Instant> = None;
+        let mut backoff_state = AcceptBackoffState::new();
 
         loop {
             let step = {
@@ -401,7 +437,7 @@ pub fn start_gpui_ipc_server(
             match step {
                 AcceptStep::Shutdown => break,
                 AcceptStep::Accepted(Ok(stream)) => {
-                    backoff = ACCEPT_BACKOFF_INITIAL;
+                    backoff_state.reset();
                     let tx = tx.clone();
                     let shutdown = shutdown_rx.clone();
                     conn_bg
@@ -415,21 +451,18 @@ pub fn start_gpui_ipc_server(
                         break;
                     }
                     AcceptErrorAction::Backoff => {
-                        let now = Instant::now();
-                        let should_log = last_backoff_log
-                            .is_none_or(|prev| now.duration_since(prev) >= ACCEPT_LOG_INTERVAL);
-                        if should_log {
+                        if backoff_state.should_log(Instant::now()) {
                             eprintln!("netloom-gui: transient IPC accept error (retrying): {err}");
-                            last_backoff_log = Some(now);
                         }
 
+                        let delay = backoff_state.current_delay();
                         let stop_during_backoff = {
                             let shutdown_fut = async {
                                 let _ = shutdown_rx.recv().await;
                                 true
                             };
                             let timer_fut = async {
-                                timer_bg.timer(backoff).await;
+                                timer_bg.timer(delay).await;
                                 false
                             };
                             futures_lite::future::or(shutdown_fut, timer_fut).await
@@ -437,7 +470,7 @@ pub fn start_gpui_ipc_server(
                         if stop_during_backoff {
                             break;
                         }
-                        backoff = (backoff * 2).min(ACCEPT_BACKOFF_MAX);
+                        backoff_state.advance();
                     }
                 },
             }
@@ -535,8 +568,23 @@ mod tests {
         let Err(err) = bind_single_instance_listener(sock_path) else {
             panic!("expected remove_file error when sock_path is a non-empty directory");
         };
-        assert!(matches!(err, IpcBindError::Io(_)));
         assert!(std::error::Error::source(&err).is_some());
+        let IpcBindError::Io(io_err) = err else {
+            panic!("expected IpcBindError::Io, got {err:?}");
+        };
+        assert_ne!(
+            io_err.kind(),
+            io::ErrorKind::AddrInUse,
+            "remove_file error must propagate before UnixListener::bind runs"
+        );
+        assert!(
+            matches!(
+                io_err.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory
+            ),
+            "expected remove_file directory error, got {:?}",
+            io_err.kind()
+        );
     }
 
     #[test]
@@ -729,6 +777,101 @@ mod tests {
         assert_eq!(
             classify_accept_error(&io::Error::new(io::ErrorKind::OutOfMemory, "ENOMEM")),
             AcceptErrorAction::Backoff
+        );
+    }
+
+    #[test]
+    fn max_ipc_line_bytes_is_16_mib() {
+        assert_eq!(MAX_IPC_LINE_BYTES, 16_777_216);
+    }
+
+    #[test]
+    fn read_bounded_line_propagates_non_eintr_error() {
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+
+        struct ErrorOnceReader {
+            errored: bool,
+        }
+
+        impl futures_lite::io::AsyncRead for ErrorOnceReader {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                _buf: &mut [u8],
+            ) -> Poll<io::Result<usize>> {
+                Poll::Ready(Ok(0))
+            }
+        }
+
+        impl AsyncBufRead for ErrorOnceReader {
+            fn poll_fill_buf(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<io::Result<&[u8]>> {
+                if !self.errored {
+                    self.errored = true;
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "peer closed",
+                    )));
+                }
+                Poll::Ready(Ok(b"should-not-retry\n"))
+            }
+
+            fn consume(self: Pin<&mut Self>, _amt: usize) {}
+        }
+
+        futures_lite::future::block_on(async {
+            let mut reader = ErrorOnceReader { errored: false };
+            let mut buf = Vec::new();
+            let err = read_bounded_line(&mut reader, &mut buf, 16)
+                .await
+                .expect_err("non-EINTR error must not be retried");
+            assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        });
+    }
+
+    #[test]
+    fn accept_backoff_state_doubles_caps_resets_and_rate_limits_logs() {
+        let mut state = AcceptBackoffState::new();
+        assert_eq!(state.current_delay(), Duration::from_millis(50));
+
+        state.advance();
+        assert_eq!(state.current_delay(), Duration::from_millis(100));
+        state.advance();
+        assert_eq!(state.current_delay(), Duration::from_millis(200));
+        state.advance();
+        assert_eq!(state.current_delay(), Duration::from_millis(400));
+        state.advance();
+        assert_eq!(state.current_delay(), Duration::from_millis(800));
+        state.advance();
+        assert_eq!(state.current_delay(), Duration::from_millis(1600));
+        state.advance();
+        assert_eq!(state.current_delay(), ACCEPT_BACKOFF_MAX);
+        state.advance();
+        assert_eq!(state.current_delay(), ACCEPT_BACKOFF_MAX);
+
+        state.reset();
+        assert_eq!(state.current_delay(), ACCEPT_BACKOFF_INITIAL);
+
+        let t0 = Instant::now();
+        assert!(state.should_log(t0), "first transient error should log");
+        assert!(
+            !state.should_log(t0 + ACCEPT_LOG_INTERVAL.saturating_sub(Duration::from_millis(1))),
+            "log must be suppressed before ACCEPT_LOG_INTERVAL elapses"
+        );
+        assert!(
+            state.should_log(t0 + ACCEPT_LOG_INTERVAL),
+            "log must trigger at exact ACCEPT_LOG_INTERVAL boundary"
+        );
+        assert!(
+            !state.should_log(t0 + ACCEPT_LOG_INTERVAL + Duration::from_millis(1)),
+            "last_log timestamp must advance after logging"
+        );
+        assert!(
+            state.should_log(t0 + ACCEPT_LOG_INTERVAL * 2 + Duration::from_secs(1)),
+            "log must trigger after interval elapses beyond boundary"
         );
     }
 }

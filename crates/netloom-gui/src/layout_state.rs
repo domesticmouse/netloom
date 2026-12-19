@@ -480,4 +480,44 @@ mod tests {
         assert!(b4.x.abs() < 1e-6, "b4 should wrap to x=0, got {}", b4.x);
         assert!(b4.y > 0.0, "b4 should wrap to y>0, got {}", b4.y);
     }
+
+    #[test]
+    fn set_unit_positions_snapped_ignores_exact_epsilon_delta_on_x_and_y() {
+        let mut circuit = Circuit::new("eps_test");
+        circuit
+            .components
+            .push(unit_comp("cmp_1", "R1", "unt_1", None));
+
+        let mut existing = SheetLayout::default();
+        existing.units.insert(
+            "unt_1".into(),
+            UnitPlacement {
+                x: 1e-6,
+                y: 0.0,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+        );
+        let mut state_x = LayoutState::from_circuit(&circuit, Some(existing));
+        assert!(!state_x.set_unit_positions_snapped(&[("unt_1".into(), 0.0, 0.0)]));
+        assert!(!state_x.is_dirty());
+        assert_eq!(state_x.version(), 1);
+
+        let mut existing_y = SheetLayout::default();
+        existing_y.units.insert(
+            "unt_1".into(),
+            UnitPlacement {
+                x: 0.0,
+                y: 1e-6,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+        );
+        let mut state_y = LayoutState::from_circuit(&circuit, Some(existing_y));
+        assert!(!state_y.set_unit_positions_snapped(&[("unt_1".into(), 0.0, 0.0)]));
+        assert!(!state_y.is_dirty());
+        assert_eq!(state_y.version(), 1);
+    }
 }
