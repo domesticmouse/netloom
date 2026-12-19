@@ -1569,8 +1569,13 @@ mod tests {
         assert_eq!(UnicodeWidthStr::width(lines[1]), header_w);
         assert_eq!(UnicodeWidthStr::width(lines[2]), header_w);
         assert_eq!(UnicodeWidthStr::width(lines[3]), header_w);
+        assert!(
+            lines[2].contains("10kΩ") && lines[2].contains("抵抗"),
+            "non-control Unicode must not be escaped:\n{rendered}"
+        );
         assert!(lines[3].contains("\\u{1b}[31m"));
         assert!(lines[3].contains("a\\nb\\rc"));
+        assert_eq!(sanitize_human_cell_text(r#"a'b"c\d"#), r#"a'b"c\d"#);
 
         // Ragged rows wider and shorter than query.columns never panic and align columns.
         let ragged = QueryResult {
