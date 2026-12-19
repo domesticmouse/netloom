@@ -22,6 +22,9 @@ use crate::symbol::sexpr::{SExpr, fmt_f64};
 /// Default KiCad 10 symbol library format version written to `<board>.symbols.kicad_sym`.
 pub const KICAD_SYM_VERSION: u32 = 2024_1209;
 
+/// Maximum allowed `(extends ...)` inheritance hops when flattening symbols.
+pub const MAX_EXTENDS_DEPTH: usize = 64;
+
 const STANDARD_SYMBOL_PROPS: &[&str] = &[
     "Reference",
     "Value",
@@ -568,7 +571,7 @@ fn parse_library_internal(
     let mut generator = "netloom".to_owned();
     let mut raw_symbols: BTreeMap<String, RawSymbol> = BTreeMap::new();
 
-    for child in &items[1..] {
+    for child in items.get(1..).unwrap_or_default() {
         match child.tag() {
             Some("version") => {
                 if let Some(v) = child
@@ -598,10 +601,10 @@ fn parse_library_internal(
     }
 
     let mut resolved: BTreeMap<String, SymbolDefinition> = BTreeMap::new();
-    let mut visiting = HashSet::new();
+    let mut resolved_depth: BTreeMap<String, usize> = BTreeMap::new();
 
     for name in raw_symbols.keys() {
-        resolve_symbol(name, &raw_symbols, &mut resolved, &mut visiting)?;
+        resolve_symbol(name, &raw_symbols, &mut resolved, &mut resolved_depth)?;
     }
 
     let mut final_symbols = BTreeMap::new();
@@ -622,100 +625,129 @@ fn parse_library_internal(
 }
 
 fn resolve_symbol(
-    name: &str,
+    start_name: &str,
     raw_map: &BTreeMap<String, RawSymbol>,
     resolved: &mut BTreeMap<String, SymbolDefinition>,
-    visiting: &mut HashSet<String>,
-) -> Result<SymbolDefinition, CoreError> {
-    if let Some(existing) = resolved.get(name) {
-        return Ok(existing.clone());
-    }
-    if !visiting.insert(name.to_owned()) {
-        return Err(CoreError::Validation(format!(
-            "cyclic symbol extends inheritance involving '{name}'"
-        )));
+    resolved_depth: &mut BTreeMap<String, usize>,
+) -> Result<(), CoreError> {
+    if resolved.contains_key(start_name) {
+        return Ok(());
     }
 
-    let raw = raw_map.get(name).ok_or_else(|| CoreError::NotFound {
-        kind: "symbol",
-        target: name.to_owned(),
-    })?;
+    let mut chain: Vec<&str> = Vec::new();
+    let mut visiting: HashSet<&str> = HashSet::new();
+    let mut current = start_name;
 
-    let def = if let Some(parent_name) = &raw.extends {
-        let parent = resolve_symbol(parent_name, raw_map, resolved, visiting)?;
-        let mut merged = parent;
-        merged.symbol_id.clone_from(&raw.name);
-        match raw.power_scope {
-            Some(scope @ (PowerScope::Global | PowerScope::Local)) => {
-                merged.power_scope = Some(scope);
+    while !resolved.contains_key(current) {
+        if !visiting.insert(current) {
+            return Err(CoreError::Validation(format!(
+                "cyclic symbol extends inheritance involving '{current}'"
+            )));
+        }
+        let raw = raw_map.get(current).ok_or_else(|| CoreError::NotFound {
+            kind: "symbol",
+            target: current.to_owned(),
+        })?;
+        chain.push(current);
+        if let Some(parent_name) = raw.extends.as_deref() {
+            current = parent_name;
+        } else {
+            break;
+        }
+    }
+
+    for name in chain.into_iter().rev() {
+        let raw = &raw_map[name];
+        let (def, depth) = if let Some(parent_name) = raw.extends.as_deref() {
+            let depth = resolved_depth[parent_name] + 1;
+            if depth > MAX_EXTENDS_DEPTH {
+                return Err(CoreError::Validation(format!(
+                    "symbol '{name}' extends inheritance depth {depth} exceeds limit of {MAX_EXTENDS_DEPTH}"
+                )));
             }
-            Some(PowerScope::Unspecified) if merged.power_scope.is_none() => {
-                merged.power_scope = Some(PowerScope::Unspecified);
-            }
-            Some(PowerScope::Unspecified) | None => {}
-        }
-        if let Some(in_bom) = raw.in_bom {
-            merged.in_bom = in_bom;
-        }
-        if let Some(on_board) = raw.on_board {
-            merged.on_board = on_board;
-        }
-        if let Some(offset) = raw.pin_names_offset {
-            merged.pin_names_offset = Some(offset);
-        }
-        if raw.pin_names_hide {
-            merged.pin_names_hide = true;
-        }
-        if raw.pin_numbers_hide {
-            merged.pin_numbers_hide = true;
-        }
-        for (k, v) in &raw.properties {
-            merged.properties.insert(k.clone(), v.clone());
-        }
-        if !raw.shared_graphics.is_empty() {
-            merged.shared_graphics.extend(raw.shared_graphics.clone());
-        }
-        if !raw.shared_pins.is_empty() {
-            merged.shared_pins.extend(raw.shared_pins.clone());
-        }
-        for (unit_num, unit) in &raw.units {
-            merged.units.insert(*unit_num, unit.clone());
-        }
-        merged
-    } else {
-        let mut units = raw.units.clone();
-        // Ensure symbols with only unit-0 shared pins/graphics (no explicit numbered units)
-        // still have an empty Unit 1 so every Component instantiates at least Unit 1.
-        if units.is_empty() {
-            units.insert(
-                1,
-                SymbolUnit {
-                    unit_number: 1,
-                    body_style: 1,
-                    graphics: Vec::new(),
-                    pins: Vec::new(),
-                },
-            );
-        }
+            (merge_extended_symbol(raw, &resolved[parent_name]), depth)
+        } else {
+            (build_base_symbol(raw), 0)
+        };
 
-        SymbolDefinition {
-            symbol_id: raw.name.clone(),
-            power_scope: raw.power_scope,
-            in_bom: raw.in_bom.unwrap_or(raw.power_scope.is_none()),
-            on_board: raw.on_board.unwrap_or(raw.power_scope.is_none()),
-            pin_names_offset: raw.pin_names_offset,
-            pin_names_hide: raw.pin_names_hide,
-            pin_numbers_hide: raw.pin_numbers_hide,
-            properties: raw.properties.clone(),
-            shared_graphics: raw.shared_graphics.clone(),
-            shared_pins: raw.shared_pins.clone(),
-            units,
-        }
-    };
+        resolved_depth.insert(name.to_owned(), depth);
+        resolved.insert(name.to_owned(), def);
+    }
 
-    visiting.remove(name);
-    resolved.insert(name.to_owned(), def.clone());
-    Ok(def)
+    Ok(())
+}
+
+fn merge_extended_symbol(raw: &RawSymbol, parent: &SymbolDefinition) -> SymbolDefinition {
+    let mut merged = parent.clone();
+    merged.symbol_id.clone_from(&raw.name);
+    match raw.power_scope {
+        Some(scope @ (PowerScope::Global | PowerScope::Local)) => {
+            merged.power_scope = Some(scope);
+        }
+        Some(PowerScope::Unspecified) if merged.power_scope.is_none() => {
+            merged.power_scope = Some(PowerScope::Unspecified);
+        }
+        Some(PowerScope::Unspecified) | None => {}
+    }
+    if let Some(in_bom) = raw.in_bom {
+        merged.in_bom = in_bom;
+    }
+    if let Some(on_board) = raw.on_board {
+        merged.on_board = on_board;
+    }
+    if let Some(offset) = raw.pin_names_offset {
+        merged.pin_names_offset = Some(offset);
+    }
+    if raw.pin_names_hide {
+        merged.pin_names_hide = true;
+    }
+    if raw.pin_numbers_hide {
+        merged.pin_numbers_hide = true;
+    }
+    for (k, v) in &raw.properties {
+        merged.properties.insert(k.clone(), v.clone());
+    }
+    if !raw.shared_graphics.is_empty() {
+        merged.shared_graphics.extend(raw.shared_graphics.clone());
+    }
+    if !raw.shared_pins.is_empty() {
+        merged.shared_pins.extend(raw.shared_pins.clone());
+    }
+    for (unit_num, unit) in &raw.units {
+        merged.units.insert(*unit_num, unit.clone());
+    }
+    merged
+}
+
+fn build_base_symbol(raw: &RawSymbol) -> SymbolDefinition {
+    let mut units = raw.units.clone();
+    // Ensure symbols with only unit-0 shared pins/graphics (no explicit numbered units)
+    // still have an empty Unit 1 so every Component instantiates at least Unit 1.
+    if units.is_empty() {
+        units.insert(
+            1,
+            SymbolUnit {
+                unit_number: 1,
+                body_style: 1,
+                graphics: Vec::new(),
+                pins: Vec::new(),
+            },
+        );
+    }
+
+    SymbolDefinition {
+        symbol_id: raw.name.clone(),
+        power_scope: raw.power_scope,
+        in_bom: raw.in_bom.unwrap_or(raw.power_scope.is_none()),
+        on_board: raw.on_board.unwrap_or(raw.power_scope.is_none()),
+        pin_names_offset: raw.pin_names_offset,
+        pin_names_hide: raw.pin_names_hide,
+        pin_numbers_hide: raw.pin_numbers_hide,
+        properties: raw.properties.clone(),
+        shared_graphics: raw.shared_graphics.clone(),
+        shared_pins: raw.shared_pins.clone(),
+        units,
+    }
 }
 
 fn parse_raw_symbol(expr: &SExpr) -> Result<RawSymbol, CoreError> {
@@ -743,7 +775,7 @@ fn parse_raw_symbol(expr: &SExpr) -> Result<RawSymbol, CoreError> {
         units: BTreeMap::new(),
     };
 
-    for child in &items[2..] {
+    for child in items.get(2..).unwrap_or_default() {
         match child.tag() {
             Some("extends") => {
                 if let Some(parent) = child
@@ -790,7 +822,7 @@ fn parse_pin_names_flags(expr: &SExpr, raw: &mut RawSymbol) {
     let Some(items) = expr.as_list() else {
         return;
     };
-    for child in &items[1..] {
+    for child in items.get(1..).unwrap_or_default() {
         if child.as_str() == Some("hide") {
             raw.pin_names_hide = true;
         } else if child.tag() == Some("hide") {
@@ -798,11 +830,7 @@ fn parse_pin_names_flags(expr: &SExpr, raw: &mut RawSymbol) {
                 raw.pin_names_hide = true;
             }
         } else if child.tag() == Some("offset")
-            && let Some(val) = child
-                .as_list()
-                .and_then(|l| l.get(1))
-                .and_then(SExpr::as_str)
-                .and_then(|s| s.parse::<f64>().ok())
+            && let Some(val) = child.as_list().and_then(|l| parse_f64_at(l, 1))
         {
             raw.pin_names_offset = Some(val);
         }
@@ -813,7 +841,7 @@ fn has_hide_flag(expr: &SExpr) -> bool {
     let Some(items) = expr.as_list() else {
         return false;
     };
-    for child in &items[1..] {
+    for child in items.get(1..).unwrap_or_default() {
         if child.as_str() == Some("hide") {
             return true;
         }
@@ -844,14 +872,14 @@ fn parse_property(expr: &SExpr) -> Result<SymbolProperty, CoreError> {
     let value = items
         .get(2)
         .and_then(SExpr::as_str)
-        .unwrap_or("")
+        .ok_or_else(|| CoreError::Validation("property missing value".into()))?
         .to_owned();
 
     let mut at = Point { x: 0.0, y: 0.0 };
     let mut angle = 0.0;
     let mut hide = false;
 
-    for child in &items[3..] {
+    for child in items.get(3..).unwrap_or_default() {
         match child.tag() {
             Some("at") => {
                 let (pt, ang) = parse_at(child);
@@ -896,7 +924,7 @@ fn parse_sub_symbol(expr: &SExpr, raw: &mut RawSymbol) -> Result<(), CoreError> 
     let mut graphics = Vec::new();
     let mut pins = Vec::new();
 
-    for child in &items[2..] {
+    for child in items.get(2..).unwrap_or_default() {
         match child.tag() {
             Some("polyline") => graphics.push(parse_polyline(child)?),
             Some("rectangle") => graphics.push(parse_rectangle(child)?),
@@ -971,7 +999,7 @@ fn parse_pin(expr: &SExpr) -> Result<SymbolPin, CoreError> {
     let mut number = String::new();
     let mut hide = false;
 
-    for child in &items[3..] {
+    for child in items.get(3..).unwrap_or_default() {
         if child.as_str() == Some("hide") {
             hide = true;
             continue;
@@ -983,12 +1011,7 @@ fn parse_pin(expr: &SExpr) -> Result<SymbolPin, CoreError> {
                 angle = ang;
             }
             Some("length") => {
-                if let Some(len) = child
-                    .as_list()
-                    .and_then(|l| l.get(1))
-                    .and_then(SExpr::as_str)
-                    .and_then(|s| s.parse::<f64>().ok())
-                {
+                if let Some(len) = child.as_list().and_then(|l| parse_f64_at(l, 1)) {
                     length = len;
                 }
             }
@@ -1088,7 +1111,12 @@ fn parse_xy(expr: &SExpr) -> Option<Point> {
 }
 
 fn parse_f64_at(items: &[SExpr], index: usize) -> Option<f64> {
-    items.get(index)?.as_str()?.parse::<f64>().ok()
+    items
+        .get(index)?
+        .as_str()?
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
 }
 
 fn parse_stroke_and_fill(items: &[SExpr]) -> (Stroke, FillType) {
@@ -1098,7 +1126,7 @@ fn parse_stroke_and_fill(items: &[SExpr]) -> (Stroke, FillType) {
         match child.tag() {
             Some("stroke") => {
                 if let Some(sub) = child.as_list() {
-                    for s_item in &sub[1..] {
+                    for s_item in sub.get(1..).unwrap_or_default() {
                         match s_item.tag() {
                             Some("width") => {
                                 if let Some(w) = s_item.as_list().and_then(|l| parse_f64_at(l, 1)) {
@@ -1121,7 +1149,7 @@ fn parse_stroke_and_fill(items: &[SExpr]) -> (Stroke, FillType) {
             }
             Some("fill") => {
                 if let Some(sub) = child.as_list() {
-                    for f_item in &sub[1..] {
+                    for f_item in sub.get(1..).unwrap_or_default() {
                         if f_item.tag() == Some("type")
                             && let Some(t) = f_item
                                 .as_list()
@@ -1145,7 +1173,7 @@ fn parse_pts(items: &[SExpr]) -> Vec<Point> {
         if child.tag() == Some("pts")
             && let Some(pts) = child.as_list()
         {
-            for p in &pts[1..] {
+            for p in pts.get(1..).unwrap_or_default() {
                 if p.tag() == Some("xy")
                     && let Some(pt) = parse_xy(p)
                 {
@@ -1161,8 +1189,9 @@ fn parse_polyline(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
     let items = expr
         .as_list()
         .ok_or_else(|| CoreError::Validation("expected list for polyline".into()))?;
-    let points = parse_pts(&items[1..]);
-    let (stroke, fill) = parse_stroke_and_fill(&items[1..]);
+    let rest = items.get(1..).unwrap_or_default();
+    let points = parse_pts(rest);
+    let (stroke, fill) = parse_stroke_and_fill(rest);
     Ok(SymbolGraphic::Polyline {
         points,
         stroke,
@@ -1174,8 +1203,9 @@ fn parse_bezier(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
     let items = expr
         .as_list()
         .ok_or_else(|| CoreError::Validation("expected list for bezier".into()))?;
-    let points = parse_pts(&items[1..]);
-    let (stroke, fill) = parse_stroke_and_fill(&items[1..]);
+    let rest = items.get(1..).unwrap_or_default();
+    let points = parse_pts(rest);
+    let (stroke, fill) = parse_stroke_and_fill(rest);
     Ok(SymbolGraphic::Bezier {
         points,
         stroke,
@@ -1187,9 +1217,10 @@ fn parse_rectangle(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
     let items = expr
         .as_list()
         .ok_or_else(|| CoreError::Validation("expected list for rectangle".into()))?;
+    let rest = items.get(1..).unwrap_or_default();
     let mut start = Point { x: 0.0, y: 0.0 };
     let mut end = Point { x: 0.0, y: 0.0 };
-    for child in &items[1..] {
+    for child in rest {
         match child.tag() {
             Some("start") => {
                 if let Some(pt) = parse_xy(child) {
@@ -1204,7 +1235,7 @@ fn parse_rectangle(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
             _ => {}
         }
     }
-    let (stroke, fill) = parse_stroke_and_fill(&items[1..]);
+    let (stroke, fill) = parse_stroke_and_fill(rest);
     Ok(SymbolGraphic::Rectangle {
         start,
         end,
@@ -1217,9 +1248,10 @@ fn parse_circle(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
     let items = expr
         .as_list()
         .ok_or_else(|| CoreError::Validation("expected list for circle".into()))?;
+    let rest = items.get(1..).unwrap_or_default();
     let mut center = Point { x: 0.0, y: 0.0 };
     let mut radius = 0.0;
-    for child in &items[1..] {
+    for child in rest {
         match child.tag() {
             Some("center") => {
                 if let Some(pt) = parse_xy(child) {
@@ -1234,7 +1266,7 @@ fn parse_circle(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
             _ => {}
         }
     }
-    let (stroke, fill) = parse_stroke_and_fill(&items[1..]);
+    let (stroke, fill) = parse_stroke_and_fill(rest);
     Ok(SymbolGraphic::Circle {
         center,
         radius,
@@ -1247,10 +1279,11 @@ fn parse_arc(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
     let items = expr
         .as_list()
         .ok_or_else(|| CoreError::Validation("expected list for arc".into()))?;
+    let rest = items.get(1..).unwrap_or_default();
     let mut start = Point { x: 0.0, y: 0.0 };
     let mut mid = Point { x: 0.0, y: 0.0 };
     let mut end = Point { x: 0.0, y: 0.0 };
-    for child in &items[1..] {
+    for child in rest {
         match child.tag() {
             Some("start") => {
                 if let Some(pt) = parse_xy(child) {
@@ -1270,7 +1303,7 @@ fn parse_arc(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
             _ => {}
         }
     }
-    let (stroke, fill) = parse_stroke_and_fill(&items[1..]);
+    let (stroke, fill) = parse_stroke_and_fill(rest);
     Ok(SymbolGraphic::Arc {
         start,
         mid,
@@ -1287,12 +1320,12 @@ fn parse_text(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
     let text = items
         .get(1)
         .and_then(SExpr::as_str)
-        .unwrap_or("")
+        .ok_or_else(|| CoreError::Validation("text missing content".into()))?
         .to_owned();
     let mut at = Point { x: 0.0, y: 0.0 };
     let mut angle = 0.0;
     let mut font_size = (1.27, 1.27);
-    for child in &items[2..] {
+    for child in items.get(2..).unwrap_or_default() {
         match child.tag() {
             Some("at") => {
                 let (pt, ang) = parse_at(child);
@@ -1301,11 +1334,11 @@ fn parse_text(expr: &SExpr) -> Result<SymbolGraphic, CoreError> {
             }
             Some("effects") => {
                 if let Some(eff) = child.as_list() {
-                    for e in &eff[1..] {
+                    for e in eff.get(1..).unwrap_or_default() {
                         if e.tag() == Some("font")
                             && let Some(font) = e.as_list()
                         {
-                            for f in &font[1..] {
+                            for f in font.get(1..).unwrap_or_default() {
                                 if f.tag() == Some("size")
                                     && let Some(sz) = f.as_list()
                                     && let (Some(w), Some(h)) =
@@ -1913,5 +1946,136 @@ mod tests {
             .to_sexpr_with_lib_id("EmptyPart:", true)
             .to_kicad_string();
         assert!(empty_part.contains("\"EmptyPart:_0_0\""));
+    }
+
+    #[test]
+    fn truncated_forms_return_validation_errors_without_panicking() {
+        let truncated_property = r#"(kicad_symbol_lib (symbol "S" (property "Ref")))"#;
+        let err =
+            SymbolLibrary::parse(truncated_property).expect_err("truncated property should fail");
+        assert!(
+            matches!(err, CoreError::Validation(_)),
+            "expected Validation error, got {err:?}"
+        );
+
+        let truncated_pin = r#"(kicad_symbol_lib (symbol "S" (symbol "S_1_1" (pin passive))))"#;
+        let err = SymbolLibrary::parse(truncated_pin).expect_err("truncated pin should fail");
+        assert!(
+            matches!(err, CoreError::Validation(_)),
+            "expected Validation error, got {err:?}"
+        );
+
+        let truncated_text = r#"(kicad_symbol_lib (symbol "S" (symbol "S_0_1" (text))))"#;
+        let err = SymbolLibrary::parse(truncated_text).expect_err("truncated text should fail");
+        assert!(
+            matches!(err, CoreError::Validation(_)),
+            "expected Validation error, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn empty_lists_in_graphics_and_helpers_do_not_panic() {
+        let empty = SExpr::List(Vec::new());
+        assert!(!has_hide_flag(&empty));
+        let mut raw = RawSymbol {
+            name: "S".into(),
+            extends: None,
+            power_scope: None,
+            in_bom: None,
+            on_board: None,
+            pin_names_offset: None,
+            pin_names_hide: false,
+            pin_numbers_hide: false,
+            properties: BTreeMap::new(),
+            shared_graphics: Vec::new(),
+            shared_pins: Vec::new(),
+            units: BTreeMap::new(),
+        };
+        parse_pin_names_flags(&empty, &mut raw);
+        assert!(parse_polyline(&empty).is_ok());
+        assert!(parse_bezier(&empty).is_ok());
+        assert!(parse_rectangle(&empty).is_ok());
+        assert!(parse_circle(&empty).is_ok());
+        assert!(parse_arc(&empty).is_ok());
+        assert!(parse_property(&empty).is_err());
+        assert!(parse_text(&empty).is_err());
+        assert!(parse_pin(&empty).is_err());
+    }
+
+    fn build_extends_chain_lib(hops: usize, ascending: bool) -> String {
+        use std::fmt::Write as _;
+
+        let mut src = String::from("(kicad_symbol_lib (version 20241209)\n");
+        let total = hops + 1;
+        for idx in 0..total {
+            let name = if ascending {
+                format!("A{idx:03}")
+            } else {
+                format!("Z{:03}", total - 1 - idx)
+            };
+            if idx == hops {
+                let _ = writeln!(
+                    src,
+                    "  (symbol \"{name}\" (property \"Reference\" \"U\") (symbol \"{name}_1_1\" (pin passive line (at 0 0 0) (length 2.54) (name \"P\") (number \"1\"))))"
+                );
+            } else {
+                let parent = if ascending {
+                    format!("A{:03}", idx + 1)
+                } else {
+                    format!("Z{:03}", total - 2 - idx)
+                };
+                let _ = writeln!(src, "  (symbol \"{name}\" (extends \"{parent}\"))");
+            }
+        }
+        src.push_str(")\n");
+        src
+    }
+
+    #[test]
+    fn extends_depth_limit_is_enforced_deterministically_in_both_orderings() {
+        for ascending in [true, false] {
+            let at_limit = build_extends_chain_lib(MAX_EXTENDS_DEPTH, ascending);
+            let lib = SymbolLibrary::parse(&at_limit)
+                .expect("extends chain at MAX_EXTENDS_DEPTH hops should succeed");
+            assert_eq!(lib.symbols.len(), MAX_EXTENDS_DEPTH + 1);
+
+            let over_limit = build_extends_chain_lib(MAX_EXTENDS_DEPTH + 1, ascending);
+            let err = SymbolLibrary::parse(&over_limit)
+                .expect_err("extends chain above MAX_EXTENDS_DEPTH hops should fail");
+            assert!(
+                matches!(err, CoreError::Validation(_)),
+                "expected Validation error, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_finite_floats_fall_back_to_defaults() {
+        let src = r#"
+(kicad_symbol_lib
+  (version 20241209)
+  (symbol "NonFinite"
+    (pin_names (offset NaN))
+    (property "Reference" "U" (at inf -inf NaN))
+    (symbol "NonFinite_1_1"
+      (pin passive line (at NaN inf -inf) (length inf) (name "A") (number "1"))
+    )
+  )
+)
+"#;
+        let lib = SymbolLibrary::parse(src).unwrap();
+        let sym = lib.get("NonFinite").unwrap();
+        assert_eq!(sym.pin_names_offset, None);
+
+        let prop = sym.properties.get("Reference").unwrap();
+        approx(prop.at.x, 0.0);
+        approx(prop.at.y, 0.0);
+        approx(prop.angle, 0.0);
+
+        let pin = &sym.units[&1].pins[0];
+        approx(pin.at.x, 0.0);
+        approx(pin.at.y, 0.0);
+        approx(pin.angle, 0.0);
+        approx(pin.length, 2.54);
     }
 }

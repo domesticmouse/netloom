@@ -7,6 +7,7 @@ pub mod export;
 pub mod id;
 pub mod ipc;
 pub mod model;
+pub(crate) mod path_safety;
 pub mod persistence;
 pub mod projection;
 pub mod protocol;

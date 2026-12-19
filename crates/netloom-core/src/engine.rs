@@ -210,7 +210,7 @@ pub fn execute_with_symbols(
                 circuit,
                 symbols,
                 None,
-                &circuit.name,
+                "",
                 &target_dir,
                 ExportOptions { net, sch, bom },
             ) {
@@ -254,6 +254,15 @@ pub fn execute_with_symbols(
     }
 }
 
+fn next_revision(current: u64) -> Result<u64, CoreError> {
+    current.checked_add(1).ok_or_else(|| {
+        CoreError::Validation(
+            "circuit revision overflowed u64::MAX; reset `revision` in .circuit.yaml before mutating"
+                .into(),
+        )
+    })
+}
+
 fn execute_batch(
     circuit: &mut Circuit,
     symbols: &SymbolLibrary,
@@ -292,7 +301,19 @@ fn execute_batch(
         }
     }
 
-    working.revision += 1;
+    match next_revision(working.revision) {
+        Ok(next) => working.revision = next,
+        Err(err) => {
+            return Response::failure(
+                ResponseMeta {
+                    mode,
+                    revision: circuit.revision,
+                    dirty: false,
+                },
+                &err,
+            );
+        }
+    }
     *circuit = working;
 
     let meta = ResponseMeta {
@@ -428,7 +449,19 @@ fn execute_review_pin(
 
     match result {
         Ok(pin) => {
-            working.revision += 1;
+            match next_revision(working.revision) {
+                Ok(next) => working.revision = next,
+                Err(err) => {
+                    return Response::failure(
+                        ResponseMeta {
+                            mode,
+                            revision: circuit.revision,
+                            dirty: false,
+                        },
+                        &err,
+                    );
+                }
+            }
             *circuit = working;
             Response::success(
                 ResponseMeta {
@@ -739,6 +772,9 @@ fn apply_add_component(
         return Err(CoreError::Validation(format!(
             "duplicate component refdes: {refdes}"
         )));
+    }
+    if let Some((lib_name, _)) = symbol_id.split_once(':') {
+        crate::path_safety::validate_path_segment(lib_name, "symbol library name")?;
     }
 
     let built_units = if let Some(sym_def) = symbols.get(symbol_id) {

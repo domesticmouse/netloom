@@ -363,3 +363,166 @@ fn describe_filters_by_search_term_across_blocks_components_sourcing_and_nets() 
     assert_eq!(desc.components[0].refdes, "U1");
     assert_eq!(desc.nets.len(), 0);
 }
+
+#[test]
+fn revision_overflow_at_u64_max_returns_validation_error_without_mutating_circuit() {
+    use netloom_core::protocol::{ReviewPinAction, ReviewTargetSpec};
+
+    let mut circuit = Circuit::new("overflow_test");
+    circuit.revision = u64::MAX;
+
+    let batch_resp = execute(
+        &mut circuit,
+        Request::Batch {
+            expected_revision: Some(u64::MAX),
+            ops: vec![BatchOp::AddNet {
+                name: "SIG".into(),
+                net_class: None,
+                power_rail: None,
+            }],
+        },
+        ExecutionMode::Ipc,
+    );
+    assert!(!batch_resp.ok);
+    assert_eq!(
+        batch_resp.error.expect("batch error").code,
+        ErrorCode::Validation
+    );
+    assert_eq!(batch_resp.meta.revision, u64::MAX);
+    assert!(!batch_resp.meta.dirty);
+    assert_eq!(circuit.revision, u64::MAX);
+    assert_eq!(circuit.nets.len(), 0);
+
+    let review_resp = execute(
+        &mut circuit,
+        Request::ReviewPin {
+            action: ReviewPinAction::Add {
+                target: ReviewTargetSpec::Circuit,
+                author: "reviewer".into(),
+                body: "check rails".into(),
+                owner: None,
+            },
+        },
+        ExecutionMode::Ipc,
+    );
+    assert!(!review_resp.ok);
+    assert_eq!(
+        review_resp.error.expect("review error").code,
+        ErrorCode::Validation
+    );
+    assert_eq!(review_resp.meta.revision, u64::MAX);
+    assert!(!review_resp.meta.dirty);
+    assert_eq!(circuit.revision, u64::MAX);
+    assert_eq!(circuit.review_pins.len(), 0);
+}
+
+#[test]
+fn add_component_rejects_traversal_symbol_id_but_allows_bare_and_removing_existing_invalid() {
+    use netloom_core::model::{Component, Unit};
+
+    let mut circuit = Circuit::new("symbol_id_guard");
+    let inline_unit = vec![UnitSpec {
+        unit_number: 1,
+        name: None,
+        block: None,
+        pins: vec![PinSpec {
+            number: "1".into(),
+            name: "1".into(),
+            electrical_type: PinElectricalType::Passive,
+        }],
+    }];
+
+    for bad_id in ["../../etc/foo:Part", "a\\b:Part", "/abs:Part", "a\0b:Part"] {
+        let resp = execute(
+            &mut circuit,
+            Request::Batch {
+                expected_revision: Some(0),
+                ops: vec![BatchOp::AddComponent {
+                    refdes: "R1".into(),
+                    symbol_id: bad_id.into(),
+                    value: "10k".into(),
+                    footprint: None,
+                    assembly_bucket: AssemblyBucket::BasicSmd,
+                    sourcing: Sourcing::default(),
+                    units: inline_unit.clone(),
+                }],
+            },
+            ExecutionMode::Headless,
+        );
+        assert!(!resp.ok, "expected {bad_id:?} to be rejected");
+        assert_eq!(resp.error.expect("error").code, ErrorCode::Validation);
+    }
+    assert_eq!(circuit.components.len(), 0);
+
+    // Bare symbol_id without ':' continues to work.
+    let bare_resp = execute(
+        &mut circuit,
+        Request::Batch {
+            expected_revision: Some(0),
+            ops: vec![BatchOp::AddComponent {
+                refdes: "R1".into(),
+                symbol_id: "BareResistor".into(),
+                value: "10k".into(),
+                footprint: None,
+                assembly_bucket: AssemblyBucket::BasicSmd,
+                sourcing: Sourcing::default(),
+                units: inline_unit,
+            }],
+        },
+        ExecutionMode::Headless,
+    );
+    assert!(bare_resp.ok, "bare symbol_id should succeed: {bare_resp:?}");
+
+    // Pre-existing invalid symbol_id loaded from disk can still be removed.
+    circuit.components.push(Component::new(
+        "R_BAD",
+        "../legacy/evil:Part",
+        "1k",
+        None,
+        AssemblyBucket::BasicSmd,
+        Sourcing::default(),
+        vec![Unit::new(1, None, None, Vec::new())],
+    ));
+    let rev = circuit.revision;
+    let remove_resp = execute(
+        &mut circuit,
+        Request::Batch {
+            expected_revision: Some(rev),
+            ops: vec![BatchOp::RemoveComponent {
+                component: "R_BAD".into(),
+            }],
+        },
+        ExecutionMode::Headless,
+    );
+    assert!(
+        remove_resp.ok,
+        "RemoveComponent must repair pre-existing invalid symbol_id: {remove_resp:?}"
+    );
+    assert_eq!(circuit.components.len(), 1);
+}
+
+#[test]
+fn request_export_normalizes_human_readable_circuit_name_with_slash() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut circuit = Circuit::new("Audio In/Out");
+
+    let resp = execute(
+        &mut circuit,
+        Request::Export {
+            net: true,
+            sch: true,
+            bom: true,
+            out_dir: Some(dir.path().to_string_lossy().into_owned()),
+        },
+        ExecutionMode::Headless,
+    );
+
+    assert!(resp.ok, "expected export to succeed, got {resp:?}");
+    let Some(ResponseData::Export(export_res)) = resp.data else {
+        panic!("expected Export response data");
+    };
+    assert_eq!(export_res.artifacts.len(), 3);
+    assert!(dir.path().join("Audio In_Out.net").is_file());
+    assert!(dir.path().join("Audio In_Out.kicad_sch").is_file());
+    assert!(dir.path().join("Audio In_Out_jlcpcb_bom.csv").is_file());
+}
