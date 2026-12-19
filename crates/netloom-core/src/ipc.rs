@@ -93,9 +93,17 @@ pub fn fits_unix_sun_path(path: &Path) -> bool {
     path.as_os_str().as_encoded_bytes().len() < MAX_UNIX_SOCKET_PATH_BYTES
 }
 
-/// Validates that `sock_path` fits within [`MAX_UNIX_SOCKET_PATH_BYTES`] (including NUL).
+/// Validates that `sock_path` contains no interior NUL bytes and fits within
+/// [`MAX_UNIX_SOCKET_PATH_BYTES`] (including trailing NUL).
 pub fn validate_socket_path_len(sock_path: &Path) -> Result<(), CoreError> {
-    let len = sock_path.as_os_str().as_encoded_bytes().len();
+    let bytes = sock_path.as_os_str().as_encoded_bytes();
+    if bytes.contains(&0) {
+        return Err(CoreError::Validation(format!(
+            "IPC socket path '{}' contains an interior NUL byte",
+            sock_path.display()
+        )));
+    }
+    let len = bytes.len();
     if len >= MAX_UNIX_SOCKET_PATH_BYTES {
         return Err(CoreError::Validation(format!(
             "IPC socket path '{}' is {len} bytes, exceeding macOS sun_path limit of {} bytes",
@@ -208,6 +216,11 @@ mod tests {
         assert_eq!(exact_too_long.as_os_str().as_encoded_bytes().len(), 104);
         assert!(!fits_unix_sun_path(&exact_too_long));
         assert!(validate_socket_path_len(&exact_too_long).is_err());
+
+        let with_nul = PathBuf::from("/tmp/netloom\0ipc.sock");
+        let err = validate_socket_path_len(&with_nul)
+            .expect_err("socket path with interior NUL must be rejected");
+        assert!(matches!(err, CoreError::Validation(_)));
     }
 
     #[test]

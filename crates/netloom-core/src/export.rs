@@ -84,7 +84,7 @@ pub fn export_to_dir(
 ) -> Result<ExportResult, CoreError> {
     let (want_net, want_sch, want_bom) = options.resolve();
 
-    let stem = normalize_board_stem(board_stem, &circuit.name);
+    let stem = resolve_board_stem(board_stem, &circuit.name)?;
     let source_name = format!("{stem}.circuit.yaml");
 
     let mut artifacts = Vec::new();
@@ -613,16 +613,13 @@ fn strip_footprint_lib_prefix(footprint: Option<&str>) -> String {
     }
 }
 
-fn normalize_board_stem(board_stem: &str, circuit_name: &str) -> String {
+fn resolve_board_stem(board_stem: &str, circuit_name: &str) -> Result<String, CoreError> {
     let trimmed = board_stem.trim();
     if !trimmed.is_empty() {
-        return trimmed.to_owned();
+        crate::path_safety::validate_path_segment(trimmed, "board_stem")?;
+        return Ok(trimmed.to_owned());
     }
-    let fallback = circuit_name.trim();
-    if !fallback.is_empty() {
-        return fallback.to_owned();
-    }
-    "circuit".to_owned()
+    Ok(crate::path_safety::sanitize_fallback_stem(circuit_name))
 }
 
 fn refdes_prefix(refdes: &str) -> String {
@@ -849,9 +846,16 @@ mod tests {
         assert_eq!(strip_footprint_lib_prefix(Some("   ")), "");
         assert_eq!(strip_footprint_lib_prefix(None), "");
 
-        assert_eq!(normalize_board_stem("my_board", "circuit"), "my_board");
-        assert_eq!(normalize_board_stem("   ", "circuit_a"), "circuit_a");
-        assert_eq!(normalize_board_stem("", ""), "circuit");
+        assert_eq!(
+            resolve_board_stem("my_board", "circuit").unwrap(),
+            "my_board"
+        );
+        assert_eq!(resolve_board_stem("   ", "circuit_a").unwrap(), "circuit_a");
+        assert_eq!(resolve_board_stem("", "").unwrap(), "circuit");
+        assert!(matches!(
+            resolve_board_stem("../escape", "circuit"),
+            Err(CoreError::Validation(_))
+        ));
 
         assert_eq!(refdes_prefix("R10"), "R");
         assert_eq!(refdes_prefix("J_PWR"), "J_PWR");

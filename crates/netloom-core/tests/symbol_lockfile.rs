@@ -816,3 +816,65 @@ fn refresh_lockfile_returns_not_found_when_pwr_flag_is_explicitly_requested_and_
         } if target == PWR_FLAG_SYMBOL_ID
     ));
 }
+
+#[test]
+fn refresh_lockfile_rejects_traversal_symbol_ids_and_malformed_or_deep_libraries() {
+    use netloom_core::symbol::sexpr::MAX_SEXPR_DEPTH;
+
+    let dir = TempDir::new().expect("temp dir");
+    let kicad_dir = dir.path().join("kicad_libs");
+    fs::create_dir_all(&kicad_dir).expect("mkdir");
+    // Place a valid library outside kicad_libs so a traversal escape would find it if unguarded.
+    fs::write(dir.path().join("escaped.kicad_sym"), AMPLIFIER_OP_FIXTURE)
+        .expect("write escaped lib");
+
+    let circuit = Circuit::new("traversal_test");
+    let err = refresh_lockfile(
+        &SymbolLibrary::new(),
+        &circuit,
+        &SymbolRefreshOptions {
+            kicad_lib_dirs: vec![kicad_dir.clone()],
+            requested_symbols: vec!["../escaped:TL074".into()],
+            ..SymbolRefreshOptions::default()
+        },
+    )
+    .expect_err("traversal symbol_id must fail validation");
+    assert!(matches!(err, CoreError::Validation(_)));
+
+    // Truncated .kicad_sym file in local_sym_files fails with Validation instead of panicking.
+    let truncated_path = dir.path().join("truncated.kicad_sym");
+    fs::write(
+        &truncated_path,
+        r#"(kicad_symbol_lib (symbol "Broken" (property "Ref")))"#,
+    )
+    .expect("write truncated lib");
+    let err = refresh_lockfile(
+        &SymbolLibrary::new(),
+        &circuit,
+        &SymbolRefreshOptions {
+            local_sym_files: vec![truncated_path],
+            ..SymbolRefreshOptions::default()
+        },
+    )
+    .expect_err("truncated .kicad_sym must fail validation");
+    assert!(matches!(err, CoreError::Validation(_)));
+
+    // Overly nested .kicad_sym file fails with Validation instead of overflowing the stack.
+    let deep_path = dir.path().join("deep.kicad_sym");
+    let deep_input = format!(
+        "{}{}",
+        "(".repeat(MAX_SEXPR_DEPTH + 2),
+        ")".repeat(MAX_SEXPR_DEPTH + 2)
+    );
+    fs::write(&deep_path, deep_input).expect("write deep lib");
+    let err = refresh_lockfile(
+        &SymbolLibrary::new(),
+        &circuit,
+        &SymbolRefreshOptions {
+            local_sym_files: vec![deep_path],
+            ..SymbolRefreshOptions::default()
+        },
+    )
+    .expect_err("overly nested .kicad_sym must fail validation");
+    assert!(matches!(err, CoreError::Validation(_)));
+}

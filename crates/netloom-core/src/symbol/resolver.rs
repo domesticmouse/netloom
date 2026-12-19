@@ -198,6 +198,7 @@ fn lookup_in_kicad_dirs(
     let Some((lib_name, sym_name)) = symbol_id.split_once(':') else {
         return Ok(None);
     };
+    crate::path_safety::validate_path_segment(lib_name, "symbol library name")?;
 
     let filename = format!("{lib_name}.kicad_sym");
     for dir in kicad_lib_dirs {
@@ -263,5 +264,27 @@ mod tests {
         let found = lookup_in_local_libs("LibB:SharedPart", &local_libs).unwrap();
         assert_eq!(found.symbol_id, "LibB:SharedPart");
         assert_eq!(found.property_value("Value"), Some("FROM_B"));
+    }
+
+    #[test]
+    fn lookup_in_kicad_dirs_rejects_unsafe_library_names() {
+        let mut cache = HashMap::new();
+        for bad in [
+            "../evil:Part",
+            "a/b:Part",
+            "a\\b:Part",
+            "/abs:Part",
+            "..:Part",
+            ".:Part",
+            "a\0b:Part",
+            " Device :Part",
+        ] {
+            let err = lookup_in_kicad_dirs(bad, &[], &mut cache)
+                .expect_err(&format!("expected {bad:?} to be rejected"));
+            assert!(
+                matches!(err, CoreError::Validation(_)),
+                "expected Validation error for {bad:?}, got {err:?}"
+            );
+        }
     }
 }

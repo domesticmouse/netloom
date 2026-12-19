@@ -830,3 +830,49 @@ fn schematic_pwr_flag_uses_lockfile_first_falls_back_cleanly_guards_duplicates_a
     assert!(SExpr::parse(&sch_dedup).is_ok());
     assert_eq!(sch_dedup.matches("(symbol \"power:PWR_FLAG\"").count(), 1);
 }
+
+#[test]
+fn export_to_dir_rejects_unsafe_board_stem_and_normalizes_fallback_circuit_name() {
+    use netloom_core::error::CoreError;
+    use netloom_core::model::Circuit;
+    use netloom_core::symbol::SymbolLibrary;
+
+    let circuit = Circuit::new("Audio In/Out");
+    let symbols = SymbolLibrary::new();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out_dir = dir.path().join("exports");
+
+    for bad_stem in ["../escape", "/tmp/pwn", "a/b", "a\\b", "C:evil", "a\0b"] {
+        let err = export_to_dir(
+            &circuit,
+            &symbols,
+            None,
+            bad_stem,
+            &out_dir,
+            ExportOptions::default(),
+        )
+        .expect_err(&format!("expected unsafe board_stem {bad_stem:?} to fail"));
+        assert!(
+            matches!(err, CoreError::Validation(_)),
+            "expected Validation error for {bad_stem:?}, got {err:?}"
+        );
+    }
+    assert!(
+        !out_dir.exists(),
+        "unsafe board_stem must fail before creating out_dir or writing files"
+    );
+
+    let result = export_to_dir(
+        &circuit,
+        &symbols,
+        None,
+        "",
+        &out_dir,
+        ExportOptions::default(),
+    )
+    .expect("blank board_stem should normalize circuit.name");
+    assert_eq!(result.artifacts.len(), 3);
+    assert!(out_dir.join("Audio In_Out.net").is_file());
+    assert!(out_dir.join("Audio In_Out.kicad_sch").is_file());
+    assert!(out_dir.join("Audio In_Out_jlcpcb_bom.csv").is_file());
+}
