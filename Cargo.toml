@@ -34,6 +34,7 @@ futures-channel = "0.3"
 futures-lite = "2"
 gpui-kit = "1"
 notify-debouncer-mini = "0.8"
+open = "5"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
@@ -43,6 +44,7 @@ tempfile = "3"
 thiserror = "2"
 ulid = "3"
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+url = "2"
 
 [profile.dev]
 debug = "limited"

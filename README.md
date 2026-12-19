@@ -46,6 +46,14 @@ Netloom grew out of the architecture research and throwaway prototype evaluation
 
 - Run: `cargo test`
 
+### Git Hooks
+
+Enable the tracked Git hooks (formatting check on `pre-commit`, workspace test suite on `pre-push`):
+
+```sh
+git config core.hooksPath .githooks
+```
+
 ## License
 
 Licensed under the Apache License, Version 2.0. See [`LICENSE`](./LICENSE) for details.
