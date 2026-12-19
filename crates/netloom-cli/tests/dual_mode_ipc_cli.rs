@@ -129,6 +129,7 @@ impl MockLiveGuiState {
                 )
             }
             other => {
+                let save_after = matches!(other, Request::Batch { save: true, .. });
                 let is_mut = matches!(other, Request::Batch { .. } | Request::ReviewPin { .. });
                 let mut resp = execute_with_projection(
                     &mut self.circuit,
@@ -139,6 +140,12 @@ impl MockLiveGuiState {
                 );
                 if is_mut && resp.ok {
                     self.dirty = true;
+                }
+                if save_after && resp.ok {
+                    self.store
+                        .save_circuit(&self.circuit)
+                        .expect("save circuit");
+                    self.dirty = false;
                 }
                 resp.meta.dirty = self.dirty;
                 resp
@@ -468,5 +475,133 @@ fn cli_dual_mode_routes_live_ipc_and_falls_back_to_headless() {
             vec![QueryValue::Text("CLI_LIVE_NET".to_owned())],
             vec![QueryValue::Text("CLI_SAVED_NET".to_owned())],
         ]
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn batch_save_sends_single_ipc_request_and_fails_fast_on_socket_drop_or_dirty_gui() {
+    let board_dir = TempDir::new().expect("board tempdir");
+    let board_path = copy_u1_fixture_to(board_dir.path());
+    let sock_dir = tempfile::Builder::new()
+        .tempdir_in("/tmp")
+        .expect("short /tmp sock dir");
+
+    // 1. Mid-request socket drop (EOF after accept) returns ErrorCode::Ipc without headless fallback.
+    let drop_sock = sock_dir.path().join("drop.sock");
+    let listener = UnixListener::bind(&drop_sock).expect("bind drop listener");
+    let drop_handle = thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            // Drop stream without replying.
+        }
+    });
+
+    let mut child = netloom_bin()
+        .env(IPC_SOCKET_ENV, &drop_sock)
+        .args([
+            "--circuit",
+            board_path.to_str().unwrap(),
+            "--output-preset",
+            "agent",
+            "--output-format",
+            "json",
+            "batch",
+            "--stdin",
+            "--save",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn netloom batch --save against dropping server");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(br#"{ "ops": [ { "op": "add_net", "name": "DROPPED_NET" } ] }"#)
+        .expect("write stdin");
+    let out = child.wait_with_output().expect("wait child");
+    drop_handle.join().expect("join drop handle");
+    assert!(!out.status.success());
+    let resp: Response = serde_json::from_slice(&out.stdout).expect("parse drop resp");
+    assert!(!resp.ok);
+    assert_eq!(resp.meta.mode, ExecutionMode::Ipc);
+    assert_eq!(resp.error.as_ref().map(|e| e.code), Some(ErrorCode::Ipc));
+
+    // 2. Older GUI returning ok=true, dirty=true for Request::Batch { save: true } fails fast.
+    let old_sock = sock_dir.path().join("old_gui.sock");
+    let old_listener = UnixListener::bind(&old_sock).expect("bind old_gui listener");
+    let request_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count_bg = Arc::clone(&request_count);
+    let old_handle = thread::spawn(move || {
+        if let Ok((mut stream, _)) = old_listener.accept() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            count_bg.fetch_add(1, Ordering::SeqCst);
+            let fake_resp = Response::success(
+                ResponseMeta {
+                    mode: ExecutionMode::Ipc,
+                    revision: 1,
+                    dirty: true,
+                },
+                ResponseData::Batch(netloom_core::protocol::BatchResult {
+                    revision: 1,
+                    applied_ops: 1,
+                }),
+            );
+            let mut raw = serde_json::to_string(&fake_resp).unwrap();
+            raw.push('\n');
+            stream.write_all(raw.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        }
+    });
+
+    let mut child2 = netloom_bin()
+        .env(IPC_SOCKET_ENV, &old_sock)
+        .args([
+            "--circuit",
+            board_path.to_str().unwrap(),
+            "--output-preset",
+            "agent",
+            "--output-format",
+            "json",
+            "batch",
+            "--stdin",
+            "--save",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn netloom batch --save against older mock gui");
+    child2
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(br#"{ "ops": [ { "op": "add_net", "name": "OLD_GUI_NET" } ] }"#)
+        .expect("write stdin");
+    let out2 = child2.wait_with_output().expect("wait child2");
+    old_handle.join().expect("join old_handle");
+    assert_eq!(
+        request_count.load(Ordering::SeqCst),
+        1,
+        "batch --save must send only one IPC request"
+    );
+    assert!(!out2.status.success());
+    let resp2: Response = serde_json::from_slice(&out2.stdout).expect("parse old gui resp");
+    assert!(!resp2.ok);
+    assert_eq!(resp2.error.as_ref().map(|e| e.code), Some(ErrorCode::Ipc));
+    assert!(resp2.meta.dirty);
+    assert!(
+        resp2
+            .error
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("version mismatch"),
+        "unexpected error: {:?}",
+        resp2.error
     );
 }

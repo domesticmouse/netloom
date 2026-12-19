@@ -8,6 +8,7 @@
 //! for domain/validation failures.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
 use netloom_core::error::ErrorCode;
@@ -189,6 +190,7 @@ pub struct ViewportHighlightParams {
 pub struct NetloomMcpServer {
     default_circuit: PathBuf,
     dispatch_options: DispatchOptions,
+    parts_client: Arc<OnceLock<PartsClient>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -198,6 +200,7 @@ impl NetloomMcpServer {
         Self {
             default_circuit,
             dispatch_options,
+            parts_client: Arc::new(OnceLock::new()),
             tool_router: Self::tool_router(),
         }
     }
@@ -278,31 +281,15 @@ impl NetloomMcpServer {
         annotations(destructive_hint = false, idempotent_hint = false)
     )]
     async fn batch(&self, Parameters(params): Parameters<BatchParams>) -> CallToolResult {
-        let circuit_path = self.resolve_circuit(params.circuit.as_deref());
-        let opts = self.dispatch_options.clone();
-        let save_after = params.save;
-        let request = Request::Batch {
-            expected_revision: params.expected_revision,
-            ops: params.ops,
-        };
-        let response = match tokio::task::spawn_blocking(move || {
-            let mut resp = dispatch_dual_mode(&circuit_path, request, &opts);
-            if save_after && resp.ok && resp.meta.mode == ExecutionMode::Ipc {
-                let save_resp = dispatch_dual_mode(&circuit_path, Request::Save, &opts);
-                if save_resp.ok {
-                    resp.meta.dirty = save_resp.meta.dirty;
-                } else {
-                    resp = save_resp;
-                }
-            }
-            resp
-        })
+        self.dispatch(
+            params.circuit.as_deref(),
+            Request::Batch {
+                expected_revision: params.expected_revision,
+                ops: params.ops,
+                save: params.save,
+            },
+        )
         .await
-        {
-            Ok(resp) => resp,
-            Err(err) => internal_join_error(&err),
-        };
-        response_to_call_tool_result(&response)
     }
 
     /// Persists dirty in-memory edits to disk in Live GUI mode (no-op `already_saved` in headless mode).
@@ -389,8 +376,9 @@ impl NetloomMcpServer {
         &self,
         Parameters(params): Parameters<PartsSearchParams>,
     ) -> CallToolResult {
+        let parts_client = Arc::clone(&self.parts_client);
         let response = match tokio::task::spawn_blocking(move || {
-            let client = PartsClient::new(PartsConfig::from_env());
+            let client = parts_client.get_or_init(|| PartsClient::new(PartsConfig::from_env()));
             into_response(
                 client.search(&params.query, params.basic_only, params.limit),
                 ResponseData::PartsSearch,
@@ -415,8 +403,9 @@ impl NetloomMcpServer {
         &self,
         Parameters(params): Parameters<PartsDatasheetParams>,
     ) -> CallToolResult {
+        let parts_client = Arc::clone(&self.parts_client);
         let response = match tokio::task::spawn_blocking(move || {
-            let client = PartsClient::new(PartsConfig::from_env());
+            let client = parts_client.get_or_init(|| PartsClient::new(PartsConfig::from_env()));
             into_response(
                 client.fetch_datasheet(&params.lcsc_id, Path::new(&params.out_dir)),
                 ResponseData::PartsDatasheet,
@@ -700,5 +689,41 @@ mod tests {
     fn default_helpers_match_cli_constants() {
         assert_eq!(default_search_limit(), DEFAULT_SEARCH_LIMIT);
         assert_eq!(default_datasheets_dir(), "datasheets");
+    }
+
+    #[test]
+    fn parts_client_is_initialized_lazily_and_reused_across_calls() {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let server = NetloomMcpServer::new(PathBuf::from("circuit"), DispatchOptions::default());
+        assert!(
+            server.parts_client.get().is_none(),
+            "PartsClient must not initialize eagerly during NetloomMcpServer::new"
+        );
+
+        // Non-parts helpers leave parts_client uninitialized.
+        assert_eq!(server.resolve_circuit(None), PathBuf::from("circuit"));
+        assert!(server.parts_client.get().is_none());
+
+        // Validation-failing parts_search initializes the shared client once without network I/O.
+        let res1 = rt.block_on(server.parts_search(Parameters(PartsSearchParams {
+            query: "   ".to_owned(),
+            basic_only: false,
+            limit: 5,
+        })));
+        assert_eq!(res1.is_error, Some(true));
+        let first_ptr = std::ptr::from_ref(
+            server
+                .parts_client
+                .get()
+                .expect("PartsClient should initialize on first parts_search"),
+        );
+
+        let res2 = rt.block_on(server.parts_datasheet(Parameters(PartsDatasheetParams {
+            lcsc_id: "not-an-lcsc".to_owned(),
+            out_dir: "datasheets".to_owned(),
+        })));
+        assert_eq!(res2.is_error, Some(true));
+        let second_ptr = std::ptr::from_ref(server.parts_client.get().unwrap());
+        assert_eq!(first_ptr, second_ptr, "PartsClient instance must be reused");
     }
 }

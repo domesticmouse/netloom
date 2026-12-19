@@ -20,6 +20,7 @@ fn seed_circuit() -> Circuit {
     let resp = execute(
         &mut circuit,
         Request::Batch {
+            save: false,
             expected_revision: Some(0),
             ops: vec![
                 BatchOp::AddBlock {
@@ -103,6 +104,7 @@ fn protocol_check_and_waiver_batch_ops_round_trip_yaml_and_sqlite() {
         &mut symbols,
         &mut proj,
         Request::Batch {
+            save: false,
             expected_revision: Some(rev),
             ops: vec![BatchOp::AddErcWaiver {
                 rule: "not_a_real_rule".into(),
@@ -122,6 +124,7 @@ fn protocol_check_and_waiver_batch_ops_round_trip_yaml_and_sqlite() {
         &mut symbols,
         &mut proj,
         Request::Batch {
+            save: false,
             expected_revision: Some(rev),
             ops: vec![BatchOp::AddErcWaiver {
                 rule: "floating_pin".into(),
@@ -142,6 +145,7 @@ fn protocol_check_and_waiver_batch_ops_round_trip_yaml_and_sqlite() {
         &mut symbols,
         &mut proj,
         Request::Batch {
+            save: false,
             expected_revision: Some(rev),
             ops: vec![BatchOp::AddErcWaiver {
                 rule: "floating_pin".into(),
@@ -203,6 +207,7 @@ fn protocol_check_and_waiver_batch_ops_round_trip_yaml_and_sqlite() {
         &mut symbols,
         &mut proj,
         Request::Batch {
+            save: false,
             expected_revision: Some(rev),
             ops: vec![BatchOp::RemoveErcWaiver { waiver: waiver_id }],
         },
@@ -411,6 +416,7 @@ fn review_pins_add_reply_resolve_orphan_preservation_yaml_and_sqlite() {
         &mut symbols,
         &mut proj,
         Request::Batch {
+            save: false,
             expected_revision: Some(rev),
             ops: vec![BatchOp::RemoveComponent {
                 component: "R1".into(),

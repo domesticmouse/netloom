@@ -485,6 +485,7 @@ impl MockLiveGui {
                 }
             }
             other => {
+                let save_after = matches!(other, Request::Batch { save: true, .. });
                 let is_mut = matches!(other, Request::Batch { .. } | Request::ReviewPin { .. });
                 let mut resp = execute_with_projection(
                     &mut self.circuit,
@@ -495,6 +496,31 @@ impl MockLiveGui {
                 );
                 if is_mut && resp.ok {
                     self.dirty = true;
+                }
+                if save_after && resp.ok {
+                    if self.fail_next_save {
+                        self.fail_next_save = false;
+                        return Response::failure_payload(
+                            ResponseMeta {
+                                mode: ExecutionMode::Ipc,
+                                revision: self.circuit.revision,
+                                dirty: self.dirty,
+                            },
+                            ErrorPayload {
+                                code: ErrorCode::Io,
+                                message: format!(
+                                    "batch applied in memory (rev {}), but saving to disk failed: simulated save I/O failure",
+                                    self.circuit.revision
+                                ),
+                                expected_revision: None,
+                                actual_revision: None,
+                            },
+                        );
+                    }
+                    self.store
+                        .save_circuit(&self.circuit)
+                        .expect("save circuit");
+                    self.dirty = false;
                 }
                 resp.meta.dirty = self.dirty;
                 resp

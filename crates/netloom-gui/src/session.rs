@@ -480,7 +480,35 @@ impl DocumentSession {
     #[allow(clippy::too_many_lines)]
     pub fn handle_ipc_request(&mut self, request: Request) -> Response {
         match request {
-            Request::Batch { .. } => self.apply_live_circuit_mutation(request, "batch edit"),
+            request @ Request::Batch { save, .. } => {
+                let mut resp = self.apply_live_circuit_mutation(request, "batch edit");
+                if resp.ok && save {
+                    match self.save_to_disk() {
+                        Ok(_) => {
+                            resp.meta.dirty = self.is_dirty();
+                        }
+                        Err(err) => {
+                            let rev = self.circuit.revision;
+                            return Response::failure_payload(
+                                ResponseMeta {
+                                    mode: ExecutionMode::Ipc,
+                                    revision: rev,
+                                    dirty: self.is_dirty(),
+                                },
+                                ErrorPayload {
+                                    code: err.code(),
+                                    message: format!(
+                                        "batch applied in memory (rev {rev}), but saving to disk failed: {err}"
+                                    ),
+                                    expected_revision: None,
+                                    actual_revision: None,
+                                },
+                            );
+                        }
+                    }
+                }
+                resp
+            }
             Request::ReviewPin { .. } => {
                 self.apply_live_circuit_mutation(request, "review pin edit")
             }
@@ -882,6 +910,81 @@ mod tests {
         assert_eq!(
             session.last_synced_hashes().symbols,
             Some(CircuitFileHashes::hash_bytes(new_sym))
+        );
+    }
+
+    #[test]
+    fn batch_save_persists_skips_on_error_and_reports_partial_failure() {
+        use netloom_core::protocol::BatchOp;
+
+        let (_dir, mut session) = sample_session();
+        let initial_rev = session.circuit.revision;
+
+        // 1. Batch with save: true succeeds and clears dirty flag on disk.
+        let ok_resp = session.handle_ipc_request(Request::Batch {
+            expected_revision: Some(initial_rev),
+            ops: vec![BatchOp::AddBlock {
+                name: "SavedBlock".to_owned(),
+                parent_block: None,
+                description: None,
+            }],
+            save: true,
+        });
+        assert!(ok_resp.ok, "batch --save should succeed: {ok_resp:?}");
+        assert!(!ok_resp.meta.dirty);
+        assert!(!session.is_dirty());
+        let reloaded = session.store.load_circuit().unwrap();
+        assert!(reloaded.blocks.iter().any(|b| b.name == "SavedBlock"));
+
+        // 2. Batch with save: true failing validation does not save pre-existing dirty edits.
+        let before_drag = session.layout_state.snapshot();
+        assert!(
+            session
+                .layout_state
+                .set_unit_positions_snapped(&[("unt_1".into(), 50.8, 50.8)])
+        );
+        session.commit_layout_drag(before_drag);
+        assert!(session.is_dirty());
+        let err_resp = session.handle_ipc_request(Request::Batch {
+            expected_revision: Some(999),
+            ops: vec![],
+            save: true,
+        });
+        assert!(!err_resp.ok);
+        assert!(
+            session.is_dirty(),
+            "failed batch must not call save_to_disk"
+        );
+
+        // 3. Batch succeeds in memory while save_to_disk fails -> keeps commit & reports partial failure.
+        let circuit_path = session.store.paths().circuit_yaml.clone();
+        std::fs::remove_file(&circuit_path).unwrap();
+        std::fs::create_dir(&circuit_path).unwrap();
+        let rev_before_partial = session.circuit.revision;
+        let partial_resp = session.handle_ipc_request(Request::Batch {
+            expected_revision: Some(rev_before_partial),
+            ops: vec![BatchOp::AddBlock {
+                name: "PartialBlock".to_owned(),
+                parent_block: None,
+                description: None,
+            }],
+            save: true,
+        });
+        assert!(!partial_resp.ok);
+        assert_eq!(partial_resp.meta.revision, rev_before_partial + 1);
+        assert!(partial_resp.meta.dirty);
+        assert!(
+            session
+                .circuit
+                .blocks
+                .iter()
+                .any(|b| b.name == "PartialBlock")
+        );
+        let err_msg = &partial_resp.error.as_ref().unwrap().message;
+        assert!(
+            err_msg.contains("batch applied in memory")
+                && err_msg.contains("saving to disk failed"),
+            "unexpected partial failure message: {err_msg}"
         );
     }
 }

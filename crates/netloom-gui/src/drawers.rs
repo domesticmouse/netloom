@@ -291,6 +291,7 @@ impl DrawerState {
                     rationale: rationale.to_owned(),
                     author: Some(author),
                 }],
+                save: false,
             },
             ExecutionMode::Ipc,
         );

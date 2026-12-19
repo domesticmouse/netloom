@@ -140,8 +140,9 @@ pub fn handle_live_ipc_wire_request(
             envelope.request,
         ),
         other => {
+            let before_revision = session.circuit.revision;
             let resp = session.handle_ipc_request(other);
-            if resp.ok {
+            if resp.ok || session.circuit.revision != before_revision {
                 selection.prune_for_circuit(&session.circuit);
             }
             resp
@@ -448,6 +449,44 @@ mod tests {
         assert_eq!(
             resolve_active_block(&session.circuit, &[], &sel_missing),
             None
+        );
+    }
+
+    #[test]
+    fn partial_failure_batch_save_still_prunes_deleted_selection() {
+        use netloom_core::protocol::BatchOp;
+
+        let (_dir, mut session) = sample_session();
+        let mut camera = Camera::default();
+        let mut selection = SelectionState::default();
+        selection.selected_units.insert("unt_1".into());
+        let drawers = DrawerState::new(&session.circuit);
+
+        // Force save_to_disk failure by replacing circuit_yaml with a directory.
+        let circuit_path = session.store.paths().circuit_yaml.clone();
+        std::fs::remove_file(&circuit_path).unwrap();
+        std::fs::create_dir(&circuit_path).unwrap();
+
+        let before_rev = session.circuit.revision;
+        let resp = handle_live_ipc_wire_request(
+            &mut session,
+            &mut camera,
+            &mut selection,
+            &drawers,
+            (800.0, 600.0),
+            WireRequest::Bare(Request::Batch {
+                expected_revision: Some(before_rev),
+                ops: vec![BatchOp::RemoveComponent {
+                    component: "U1".to_owned(),
+                }],
+                save: true,
+            }),
+        );
+        assert!(!resp.ok);
+        assert_eq!(session.circuit.revision, before_rev + 1);
+        assert!(
+            selection.selected_units.is_empty(),
+            "selection must be pruned when batch committed in memory before save failed"
         );
     }
 }

@@ -114,6 +114,7 @@ pub fn execute_with_symbols(
         Request::Batch {
             expected_revision,
             ops,
+            ..
         } => execute_batch(circuit, symbols, expected_revision, &ops, mode),
         Request::Describe { search } => {
             let result = build_describe(circuit, search.as_deref());
@@ -1676,6 +1677,7 @@ mod tests {
                 Request::Batch {
                     expected_revision: Some(0),
                     ops: vec![],
+                    save: false,
                 },
                 mode,
             );

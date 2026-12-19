@@ -173,6 +173,7 @@ fn batch_builds_multi_unit_circuit_and_supports_dual_uuid_or_name_addressing() {
     let resp = execute(
         &mut circuit,
         Request::Batch {
+            save: false,
             expected_revision: Some(0),
             ops: vec![
                 BatchOp::AddBlock {
@@ -222,6 +223,7 @@ fn batch_builds_multi_unit_circuit_and_supports_dual_uuid_or_name_addressing() {
     let resp2 = execute(
         &mut circuit,
         Request::Batch {
+            save: false,
             expected_revision: Some(1),
             ops: vec![
                 BatchOp::ConnectPin {
@@ -267,6 +269,7 @@ fn stale_expected_revision_returns_conflict_without_mutating() {
     let resp = execute(
         &mut circuit,
         Request::Batch {
+            save: false,
             expected_revision: Some(3),
             ops: vec![BatchOp::AddNet {
                 name: "SHOULD_NOT_EXIST".into(),
@@ -291,6 +294,7 @@ fn failed_op_rolls_back_entire_batch_atomically() {
     let resp = execute(
         &mut circuit,
         Request::Batch {
+            save: false,
             expected_revision: Some(0),
             ops: vec![
                 BatchOp::AddNet {
@@ -319,6 +323,7 @@ fn describe_filters_by_search_term_across_blocks_components_sourcing_and_nets() 
     let _ = execute(
         &mut circuit,
         Request::Batch {
+            save: false,
             expected_revision: Some(0),
             ops: vec![
                 BatchOp::AddBlock {
@@ -374,6 +379,7 @@ fn revision_overflow_at_u64_max_returns_validation_error_without_mutating_circui
     let batch_resp = execute(
         &mut circuit,
         Request::Batch {
+            save: false,
             expected_revision: Some(u64::MAX),
             ops: vec![BatchOp::AddNet {
                 name: "SIG".into(),
@@ -436,6 +442,7 @@ fn add_component_rejects_traversal_symbol_id_but_allows_bare_and_removing_existi
         let resp = execute(
             &mut circuit,
             Request::Batch {
+                save: false,
                 expected_revision: Some(0),
                 ops: vec![BatchOp::AddComponent {
                     refdes: "R1".into(),
@@ -458,6 +465,7 @@ fn add_component_rejects_traversal_symbol_id_but_allows_bare_and_removing_existi
     let bare_resp = execute(
         &mut circuit,
         Request::Batch {
+            save: false,
             expected_revision: Some(0),
             ops: vec![BatchOp::AddComponent {
                 refdes: "R1".into(),
@@ -487,6 +495,7 @@ fn add_component_rejects_traversal_symbol_id_but_allows_bare_and_removing_existi
     let remove_resp = execute(
         &mut circuit,
         Request::Batch {
+            save: false,
             expected_revision: Some(rev),
             ops: vec![BatchOp::RemoveComponent {
                 component: "R_BAD".into(),
@@ -525,4 +534,34 @@ fn request_export_normalizes_human_readable_circuit_name_with_slash() {
     assert!(dir.path().join("Audio In_Out.net").is_file());
     assert!(dir.path().join("Audio In_Out.kicad_sch").is_file());
     assert!(dir.path().join("Audio In_Out_jlcpcb_bom.csv").is_file());
+}
+
+#[test]
+fn request_batch_save_serde_omits_false_and_defaults_missing() {
+    let req_false = Request::Batch {
+        expected_revision: None,
+        ops: vec![],
+        save: false,
+    };
+    let json_false = serde_json::to_string(&req_false).expect("serialize save=false");
+    assert!(
+        !json_false.contains("\"save\""),
+        "save=false should be omitted on the wire: {json_false}"
+    );
+    let parsed_false: Request =
+        serde_json::from_str(&json_false).expect("deserialize omitted save");
+    assert_eq!(parsed_false, req_false);
+
+    let req_true = Request::Batch {
+        expected_revision: Some(2),
+        ops: vec![],
+        save: true,
+    };
+    let json_true = serde_json::to_string(&req_true).expect("serialize save=true");
+    assert!(
+        json_true.contains("\"save\":true"),
+        "save=true should be serialized: {json_true}"
+    );
+    let parsed_true: Request = serde_json::from_str(&json_true).expect("deserialize save=true");
+    assert_eq!(parsed_true, req_true);
 }
