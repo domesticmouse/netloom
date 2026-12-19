@@ -1,0 +1,45 @@
+name: Mutation Testing
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Daily full mutation sweep of netloom-core and netloom-cli
+    - cron: "0 9 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+
+jobs:
+  mutants-daily:
+    name: Mutation Testing (Core & CLI sweep)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: mutants
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants, nextest
+      - name: Run cargo-mutants on netloom-core and netloom-cli
+        run: |
+          cargo mutants \
+            --test-tool=nextest \
+            -p netloom-core -p netloom-cli \
+            --all-features \
+            --cargo-arg=--locked
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants
+          path: mutants.out/

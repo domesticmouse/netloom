@@ -48,7 +48,7 @@ Netloom grew out of the architecture research and throwaway prototype evaluation
 
 ### Git Hooks
 
-Enable the tracked Git hooks (formatting check on `pre-commit`, workspace test suite on `pre-push`):
+Enable the tracked Git hook (formatting check on `pre-commit`):
 
 ```sh
 git config core.hooksPath .githooks

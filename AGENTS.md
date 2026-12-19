@@ -14,4 +14,4 @@ Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `doc
 
 ### Testing & IPC
 
-Mutation-testing patterns (`cargo-mutants` PR diff), `!Send` GUI session / `AF_UNIX` IPC test harnesses, and incremental wire re-routing invariants. See `docs/agents/testing-and-ipc.md`.
+Mutation-testing patterns (`cargo-mutants`), `!Send` GUI session / `AF_UNIX` IPC test harnesses, and incremental wire re-routing invariants. See `docs/agents/testing-and-ipc.md`.
