@@ -14,7 +14,7 @@ compatibility: >-
 
 Rename the active Antigravity conversation to a concise summary of what it covers.
 
-## Prerequisites (BAML CLI)
+## Prerequisites & Tool Audit
 
 The helper script [`scripts/rename_tab/baml_src/rename_tab.baml`](./scripts/rename_tab/baml_src/rename_tab.baml) requires the BAML CLI (`baml`, tested with `baml-cli 0.27.0`).
 

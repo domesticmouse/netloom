@@ -994,7 +994,7 @@ function cli_usage() -> string {
         Verify a KiCad 10 .kicad_sch via ERC and SKiDL .net parity.
 
         Usage:
-          baml run --project-dir .agents/skills/skidl/scripts/verify_schematic -- [OPTIONS] <SCHEMATIC>
+          baml run --project-dir <skill-dir>/scripts/verify_schematic -- [OPTIONS] <SCHEMATIC>
 
         Options:
           --netlist PATH         Optional reference SKiDL .net file for pin-group parity check
