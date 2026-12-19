@@ -327,6 +327,10 @@ pub enum Request {
         expected_revision: Option<u64>,
         /// Ordered operations to execute atomically.
         ops: Vec<BatchOp>,
+        /// When `true`, persists the Circuit to disk in the same IPC request after applying the
+        /// batch in Live GUI mode (no-op in headless mode, which always persists).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        save: bool,
     },
     /// Progressive-discovery summary of the Circuit, optionally filtered by a search term.
     Describe {

@@ -464,6 +464,7 @@ fn add_component_from_locked_symbol_eagerly_instantiates_all_five_tl074_units_an
         &mut circuit,
         &mut symbols,
         Request::Batch {
+            save: false,
             expected_revision: Some(0),
             ops: vec![
                 BatchOp::AddBlock {
@@ -571,6 +572,7 @@ fn add_component_without_units_fails_not_found_when_symbol_is_not_locked() {
         &mut circuit,
         &mut symbols,
         Request::Batch {
+            save: false,
             expected_revision: Some(0),
             ops: vec![BatchOp::AddComponent {
                 refdes: "U1".into(),

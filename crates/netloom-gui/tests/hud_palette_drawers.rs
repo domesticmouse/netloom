@@ -530,6 +530,7 @@ fn review_pins_drawer_create_reply_resolve_orphan_and_focus() {
     let remove_resp = execute(
         &mut board.circuit,
         Request::Batch {
+            save: false,
             expected_revision: None,
             ops: vec![BatchOp::RemoveComponent {
                 component: "R1".to_owned(),
@@ -655,6 +656,7 @@ fn palette_indexes_export_action_and_session_exports_live_state() {
     )]));
 
     let batch_resp = session.handle_ipc_request(Request::Batch {
+        save: false,
         expected_revision: None,
         ops: vec![BatchOp::UpdateComponent {
             component: "R15".to_owned(),

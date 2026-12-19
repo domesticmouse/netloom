@@ -300,6 +300,7 @@ fn phase2_envelope_follower_u1_live_ipc_roundtrip_gate() {
 
     // 3. Apply a live multi-op atomic `batch` over AF_UNIX adding two resistors + a new routed net.
     let batch_req = Request::Batch {
+        save: false,
         expected_revision: Some(initial_rev),
         ops: vec![
             BatchOp::AddComponent {
@@ -458,6 +459,7 @@ fn phase2_envelope_follower_u1_live_ipc_roundtrip_gate() {
     let conflict_resp = server.send(
         Some(&board_path),
         Request::Batch {
+            save: false,
             expected_revision: Some(initial_rev), // stale!
             ops: vec![BatchOp::AddNet {
                 name: "SHOULD_NOT_EXIST".to_owned(),
@@ -685,4 +687,38 @@ fn live_ipc_shutdown_closes_idle_client_connection() {
         .expect("idle client should observe EOF on server shutdown");
     assert_eq!(n, 0, "expected EOF on idle client after server shutdown");
     assert!(!sock_path.exists(), "ipc.sock should be removed on drop");
+}
+
+#[test]
+fn live_ipc_batch_with_save_persists_in_single_roundtrip() {
+    let board_dir = TempDir::new().expect("board tempdir");
+    let board_path = copy_u1_fixture_to(board_dir.path());
+    let sock_dir = tempfile::Builder::new()
+        .tempdir_in("/tmp")
+        .expect("short /tmp sock dir");
+    let sock_path = sock_dir.path().join("ipc.sock");
+    let server = LiveTestGuiServer::start(&board_path, sock_path);
+
+    let resp = server.send(
+        Some(&board_path),
+        Request::Batch {
+            expected_revision: None,
+            ops: vec![BatchOp::AddNet {
+                name: "SINGLE_RTT_SAVED".to_owned(),
+                net_class: None,
+                power_rail: None,
+            }],
+            save: true,
+        },
+    );
+    assert!(resp.ok, "single-RTT batch --save should succeed: {resp:?}");
+    assert_eq!(resp.meta.mode, ExecutionMode::Ipc);
+    assert!(!resp.meta.dirty, "single-RTT batch --save must clear dirty");
+
+    let store = CircuitStore::new(&board_path);
+    let reloaded = store.load_circuit().expect("reload circuit from disk");
+    assert!(
+        reloaded.nets.iter().any(|n| n.name == "SINGLE_RTT_SAVED"),
+        "single-RTT batch --save must persist net to disk"
+    );
 }

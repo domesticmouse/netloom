@@ -7,14 +7,12 @@ mod mcp;
 mod parts;
 
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use netloom_core::protocol::{
-    BatchOp, ExecutionMode, Request, ResponseData, ReviewPinAction, ReviewTargetSpec,
-};
+use netloom_core::protocol::{BatchOp, Request, ResponseData, ReviewPinAction, ReviewTargetSpec};
 use netloom_core::symbol::CustomSymbolSpec;
 
 use crate::cli::{
@@ -77,12 +75,8 @@ fn run() -> Result<bool> {
                 force_headless: args.headless,
                 ipc_socket: args.ipc_socket.clone(),
             };
-            let mut save_after_batch = false;
             let request = match other {
-                Command::Batch(batch_args) => {
-                    save_after_batch = batch_args.save;
-                    parse_batch_request(&batch_args)?
-                }
+                Command::Batch(batch_args) => parse_batch_request(&batch_args)?,
                 Command::Check(check_args) => {
                     if check_args.diagnostic_format == DiagnosticFormat::Json
                         && output_format == OutputFormat::Text
@@ -128,21 +122,12 @@ fn run() -> Result<bool> {
                 },
                 Command::Mcp | Command::Parts(_) => unreachable!(),
             };
-            let mut resp = dispatch_dual_mode(&args.circuit, request, &dispatch_opts);
-            if save_after_batch && resp.ok && resp.meta.mode == ExecutionMode::Ipc {
-                let save_resp = dispatch_dual_mode(&args.circuit, Request::Save, &dispatch_opts);
-                if save_resp.ok {
-                    resp.meta.dirty = save_resp.meta.dirty;
-                } else {
-                    resp = save_resp;
-                }
-            }
-            resp
+            dispatch_dual_mode(&args.circuit, request, &dispatch_opts)
         }
     };
 
     let rendered = format_response(&response, preset, output_format)?;
-    println!("{rendered}");
+    write_stdout_line(&mut io::stdout().lock(), &rendered)?;
 
     let exit_ok = match &response.data {
         Some(ResponseData::Check(report)) => response.ok && report.passed,
@@ -189,6 +174,7 @@ fn parse_batch_request(args: &BatchArgs) -> Result<Request> {
     Ok(Request::Batch {
         expected_revision: args.expected_revision.or(payload_rev),
         ops,
+        save: args.save,
     })
 }
 
@@ -285,4 +271,43 @@ fn build_review_target_spec(args: &ReviewPinAddArgs) -> Result<ReviewTargetSpec>
             target: require_target("net")?,
         },
     })
+}
+
+fn write_stdout_line(writer: &mut impl Write, line: &str) -> io::Result<()> {
+    match writeln!(writer, "{line}") {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FailingWriter(io::ErrorKind);
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(self.0, "simulated write error"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_stdout_line_swallows_broken_pipe_and_propagates_other_errors() {
+        let mut buf = Vec::new();
+        write_stdout_line(&mut buf, "hello").unwrap();
+        assert_eq!(buf, b"hello\n");
+
+        let mut broken = FailingWriter(io::ErrorKind::BrokenPipe);
+        assert!(write_stdout_line(&mut broken, "ignored").is_ok());
+
+        let mut denied = FailingWriter(io::ErrorKind::PermissionDenied);
+        let err = write_stdout_line(&mut denied, "fails").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
 }

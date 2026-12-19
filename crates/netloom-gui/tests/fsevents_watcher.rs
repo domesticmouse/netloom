@@ -95,6 +95,7 @@ fn add_resistor_batch_request(refdes: &str, value: &str, net_name: Option<&str>)
     }
 
     Request::Batch {
+        save: false,
         expected_revision: None,
         ops,
     }
