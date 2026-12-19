@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "==> Checking Rust formatting (cargo fmt --all -- --check)"
+if ! cargo fmt --all -- --check; then
+  echo "ERROR: Rust formatting check failed. Run 'cargo fmt --all' and restage your changes." >&2
+  exit 1
+fi
