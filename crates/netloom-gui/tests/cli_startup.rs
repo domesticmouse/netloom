@@ -4,7 +4,6 @@ use std::fs;
 use std::process::Command;
 
 use netloom_core::persistence::CircuitStore;
-use netloom_gui::app::LoadedCircuit;
 use netloom_gui::camera::Camera;
 use netloom_gui::minimap::{MINIMAP_HEIGHT_PX, MINIMAP_WIDTH_PX, MinimapTransform};
 use netloom_gui::session::DocumentSession;
@@ -115,14 +114,7 @@ fn newly_created_empty_circuit_loads_through_session_scene_and_camera() {
     let store = CircuitStore::try_new(&circuit_path).unwrap();
     store.create_circuit(false).unwrap();
 
-    let loaded = LoadedCircuit::open(&circuit_path).unwrap();
-    let session = DocumentSession::new(
-        loaded.store,
-        loaded.circuit,
-        loaded.symbols,
-        loaded.layout_state,
-    )
-    .unwrap();
+    let session = DocumentSession::open(&circuit_path).unwrap();
     let bounds = session.scene.world_bounds;
     assert!(bounds.min_x.is_finite() && bounds.max_x.is_finite());
     assert!(bounds.min_y.is_finite() && bounds.max_y.is_finite());

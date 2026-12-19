@@ -153,7 +153,7 @@ impl LiveViewportTestServer {
                 DEFAULT_VIEWPORT_HEIGHT_PX,
             );
             let mut selection = SelectionState::default();
-            let mut drawers = DrawerState::new(&session.circuit);
+            let mut drawers = DrawerState::new(session.circuit());
             let viewport_wh = (DEFAULT_VIEWPORT_WIDTH_PX, DEFAULT_VIEWPORT_HEIGHT_PX);
             let _ = ready_tx.send(());
 
@@ -176,7 +176,7 @@ impl LiveViewportTestServer {
                         reply,
                     } => {
                         let comp = session
-                            .circuit
+                            .circuit()
                             .components
                             .iter()
                             .find(|c| c.refdes == refdes)
@@ -223,7 +223,7 @@ impl LiveViewportTestServer {
                         let _ = reply.send(());
                     }
                     ForegroundMsg::OpenDrawer { drawer, reply } => {
-                        drawers.open_drawer(drawer, &session.circuit);
+                        drawers.open_drawer(drawer, session.circuit());
                         let _ = reply.send(());
                     }
                     ForegroundMsg::CreateAndOpenReviewPin {
@@ -231,15 +231,17 @@ impl LiveViewportTestServer {
                         body,
                         reply,
                     } => {
-                        drawers.open_drawer(ActiveDrawer::ReviewPins, &session.circuit);
-                        let pin = drawers
-                            .submit_new_review_pin(
-                                &mut session.circuit,
-                                ReviewTargetSpec::Component { target: refdes },
-                                "human",
-                                &body,
-                                None,
-                            )
+                        drawers.open_drawer(ActiveDrawer::ReviewPins, session.circuit());
+                        let pin = session
+                            .edit_circuit("new review pin", |circuit| {
+                                drawers.submit_new_review_pin(
+                                    circuit,
+                                    ReviewTargetSpec::Component { target: refdes },
+                                    "human",
+                                    &body,
+                                    None,
+                                )
+                            })
                             .expect("create review pin");
                         let _ = reply.send(pin.id);
                     }
@@ -263,7 +265,7 @@ impl LiveViewportTestServer {
                             unrelated_unit_dimmed: selection.should_dim_unit(unrelated_unit),
                             pre_net_illuminated: selection.is_net_illuminated("NET_U1A_POS"),
                             unrelated_net_dimmed: selection.should_dim_net(&unrelated_net),
-                            selected_unit_count: selection.selected_units.len(),
+                            selected_unit_count: selection.selected_unit_count(),
                             camera,
                         });
                     }
@@ -388,7 +390,7 @@ fn live_ipc_viewport_state_focus_highlight_and_clear_gate() {
     // Open a read-only copy to look up UUIDs and expected scene bounds.
     let reference = DocumentSession::open(&board_path).expect("open reference session");
     let u1 = reference
-        .circuit
+        .circuit()
         .components
         .iter()
         .find(|c| c.refdes == "U1")
@@ -397,14 +399,14 @@ fn live_ipc_viewport_state_focus_highlight_and_clear_gate() {
     let u1_unit1_id = u1.units[0].id.clone();
     let u1_unit2_id = u1.units[1].id.clone();
     let pre_net = reference
-        .circuit
+        .circuit()
         .nets
         .iter()
         .find(|n| n.name == "NET_U1A_POS")
         .expect("NET_U1A_POS net exists");
     let pre_net_id = pre_net.id.clone();
     let block = reference
-        .circuit
+        .circuit()
         .blocks
         .iter()
         .find(|b| b.name == "input_preamp")

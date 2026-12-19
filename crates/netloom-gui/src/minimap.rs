@@ -255,7 +255,7 @@ pub fn paint_minimap(
         let (x1, y1) = xform.world_to_local(WorldPoint::new(unit.bounds.max_x, unit.bounds.max_y));
         let color = if state.selection.is_unit_highlighted(&unit.unit_id) {
             palette.unit_highlighted
-        } else if state.selection.selected_units.contains(&unit.unit_id) {
+        } else if state.selection.is_unit_selected(&unit.unit_id) {
             palette.unit_selected
         } else if state.selection.should_dim_unit(unit) {
             palette.unit_dim

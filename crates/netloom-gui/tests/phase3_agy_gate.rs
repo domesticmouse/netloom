@@ -137,7 +137,7 @@ impl LiveGuiGateServer {
                 DEFAULT_VIEWPORT_HEIGHT_PX,
             );
             let mut selection = SelectionState::default();
-            let drawers = DrawerState::new(&session.circuit);
+            let drawers = DrawerState::new(session.circuit());
             let _ = ready_tx.send(());
 
             while let Ok(msg) = fg_rx.recv_blocking() {
@@ -168,7 +168,7 @@ impl LiveGuiGateServer {
                         reply,
                     } => {
                         let comp = session
-                            .circuit
+                            .circuit()
                             .components
                             .iter()
                             .find(|c| c.refdes == refdes)
@@ -197,21 +197,21 @@ impl LiveGuiGateServer {
                     }
                     ForegroundMsg::VisualSnapshot { reply } => {
                         let r901_uid = session
-                            .circuit
+                            .circuit()
                             .components
                             .iter()
                             .find(|c| c.refdes == "R901")
                             .and_then(|c| c.units.first())
                             .map(|u| u.id.clone());
                         let j901_uid = session
-                            .circuit
+                            .circuit()
                             .components
                             .iter()
                             .find(|c| c.refdes == "J901")
                             .and_then(|c| c.units.first())
                             .map(|u| u.id.clone());
                         let unrelated_uid = session
-                            .circuit
+                            .circuit()
                             .components
                             .iter()
                             .find(|c| c.refdes == "R1")
@@ -239,7 +239,7 @@ impl LiveGuiGateServer {
 
                         let _ = reply.send(GateVisualSnapshot {
                             dirty: !session.undo_history.is_at_saved_state(),
-                            revision: session.circuit.revision,
+                            revision: session.circuit().revision,
                             r901_highlighted,
                             j901_highlighted,
                             mon_tap_illuminated,

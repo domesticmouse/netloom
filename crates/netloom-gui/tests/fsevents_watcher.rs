@@ -162,7 +162,7 @@ fn blake3_self_write_suppression_across_cmd_s_save_and_batch_save() {
     assert!(session.external_conflict().is_none());
 
     // 2. Interactive Sheet Layout edit + Cmd+S (`save_to_disk()`).
-    let first_unit = session.circuit.components[0].units[0].id.clone();
+    let first_unit = session.circuit().components[0].units[0].id.clone();
     assert!(session.rotate_units(&[first_unit]));
     assert!(session.is_dirty());
 
@@ -195,12 +195,12 @@ fn clean_document_auto_reloads_on_external_circuit_layout_and_symbol_edits() {
     let tmp = TempDir::new().expect("tempdir");
     let board_path = copy_u1_fixture_to(tmp.path());
     let mut session = DocumentSession::open(&board_path).expect("open session");
-    let mut drawers = DrawerState::new(&session.circuit);
+    let mut drawers = DrawerState::new(session.circuit());
     let mut selection = SelectionState::default();
 
     // Select an existing unit so we can verify selection survives clean reload.
-    let kept_unit_id = session.circuit.components[0].units[0].id.clone();
-    let kept_comp_id = session.circuit.components[0].id.clone();
+    let kept_unit_id = session.circuit().components[0].units[0].id.clone();
+    let kept_comp_id = session.circuit().components[0].id.clone();
     selection.select_unit(&kept_unit_id, &kept_comp_id, false);
 
     let (_watcher, rx) =
@@ -286,7 +286,7 @@ fn clean_document_auto_reloads_on_external_circuit_layout_and_symbol_edits() {
     assert!(session.scene_refresh_count() > initial_refresh);
     assert!(
         session
-            .circuit
+            .circuit()
             .components
             .iter()
             .any(|c| c.refdes == "R_EXT1")
@@ -299,9 +299,9 @@ fn clean_document_auto_reloads_on_external_circuit_layout_and_symbol_edits() {
         f64::from(MINIMAP_HEIGHT_PX),
     );
     assert!(minimap.scale > 0.0);
-    drawers.refresh_erc(&session.circuit);
-    selection.prune_for_circuit(&session.circuit);
-    assert!(selection.selected_units.contains(&kept_unit_id));
+    drawers.refresh_erc(session.circuit());
+    selection.prune_for_circuit(session.circuit());
+    assert!(selection.is_unit_selected(&kept_unit_id));
 
     // 2. External edit to `<board>.layout.yaml`.
     let mut ext_layout = session.layout_state.snapshot();
@@ -376,7 +376,7 @@ fn dirty_document_surfaces_conflict_and_supports_keep_local_and_reload_without_d
     let batch_resp =
         session.handle_ipc_request(add_resistor_batch_request("R_LOCAL", "100k", None));
     assert!(batch_resp.ok);
-    let first_unit = session.circuit.components[0].units[0].id.clone();
+    let first_unit = session.circuit().components[0].units[0].id.clone();
     let initial_rot = session
         .layout_state
         .placement(&first_unit)
@@ -412,7 +412,7 @@ fn dirty_document_surfaces_conflict_and_supports_keep_local_and_reload_without_d
     // Verify ZERO data loss: local edits are untouched, external_v1 did NOT clobber memory.
     assert!(session.external_conflict().is_some());
     assert!(session.is_dirty());
-    assert_ne!(session.circuit.name, "external_v1");
+    assert_ne!(session.circuit().name, "external_v1");
     assert!(query_component_exists(&mut session, "R_LOCAL"));
     assert_ne!(
         session
@@ -458,7 +458,7 @@ fn dirty_document_surfaces_conflict_and_supports_keep_local_and_reload_without_d
         .expect("resolve conflict reload");
     assert!(session.external_conflict().is_none());
     assert!(!session.is_dirty());
-    assert_eq!(session.circuit.name, "external_v2");
+    assert_eq!(session.circuit().name, "external_v2");
     assert!(!query_component_exists(&mut session, "R_LOCAL"));
     assert_eq!(
         session
@@ -496,7 +496,7 @@ fn malformed_external_yaml_returns_read_error_without_corrupting_session() {
     let tmp = TempDir::new().expect("tempdir");
     let board_path = copy_u1_fixture_to(tmp.path());
     let mut session = DocumentSession::open(&board_path).expect("open session");
-    let original_comp_count = session.circuit.components.len();
+    let original_comp_count = session.circuit().components.len();
 
     // Simulate an external editor writing truncated/invalid YAML mid-save.
     fs::write(
@@ -507,7 +507,7 @@ fn malformed_external_yaml_returns_read_error_without_corrupting_session() {
 
     let action = session.check_external_disk_changes();
     assert!(matches!(action, ExternalSyncAction::ReadError(_)));
-    assert_eq!(session.circuit.components.len(), original_comp_count);
+    assert_eq!(session.circuit().components.len(), original_comp_count);
     assert!(!session.is_dirty());
 }
 

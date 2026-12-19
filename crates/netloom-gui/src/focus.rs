@@ -698,7 +698,7 @@ mod tests {
             600.0,
             &FocusTarget::Block("B2".into()),
         ));
-        assert!(selection.selected_units.contains("unt_2a"));
-        assert!(!selection.selected_units.contains("unt_1a"));
+        assert!(selection.is_unit_selected("unt_2a"));
+        assert!(!selection.is_unit_selected("unt_1a"));
     }
 }

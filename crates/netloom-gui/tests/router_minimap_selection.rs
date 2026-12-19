@@ -16,13 +16,13 @@ use netloom_core::symbol::{
     FillType, PinGraphicStyle, Point, Stroke, SymbolDefinition, SymbolGraphic, SymbolLibrary,
     SymbolPin, SymbolUnit,
 };
-use netloom_gui::app::LoadedCircuit;
 use netloom_gui::camera::Camera;
 use netloom_gui::geometry::WorldPoint;
 use netloom_gui::minimap::{MINIMAP_HEIGHT_PX, MINIMAP_WIDTH_PX, MinimapTransform};
 use netloom_gui::router::WireSegment;
 use netloom_gui::scene::SceneCache;
 use netloom_gui::selection::{HitTarget, SelectionState};
+use netloom_gui::session::DocumentSession;
 
 fn fixture_board_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -317,9 +317,9 @@ fn astar_routes_orthogonally_around_intervening_obstacle_body() {
 
 #[test]
 fn envelope_follower_u1_routes_all_signal_nets_with_zero_overlaps() {
-    let loaded = LoadedCircuit::open(fixture_board_path()).expect("open U1 fixture");
+    let loaded = DocumentSession::open(fixture_board_path()).expect("open U1 fixture");
     let scene = SceneCache::build(
-        &loaded.circuit,
+        loaded.circuit(),
         &loaded.symbols,
         loaded.layout_state.layout(),
         loaded.layout_state.version(),
@@ -341,10 +341,10 @@ fn envelope_follower_u1_routes_all_signal_nets_with_zero_overlaps() {
 
 #[test]
 fn incremental_cache_invalidation_reroutes_only_affected_nets_on_move_and_rotate() {
-    let mut loaded = LoadedCircuit::open(fixture_board_path()).expect("open U1 fixture");
+    let mut loaded = DocumentSession::open(fixture_board_path()).expect("open U1 fixture");
     let v1 = loaded.layout_state.version();
     let scene_v1 = SceneCache::build(
-        &loaded.circuit,
+        loaded.circuit(),
         &loaded.symbols,
         loaded.layout_state.layout(),
         v1,
@@ -369,7 +369,7 @@ fn incremental_cache_invalidation_reroutes_only_affected_nets_on_move_and_rotate
 
     let scene_v2 = SceneCache::rebuild_incremental(
         &scene_v1,
-        &loaded.circuit,
+        loaded.circuit(),
         &loaded.symbols,
         loaded.layout_state.layout(),
         v2,
@@ -397,7 +397,7 @@ fn incremental_cache_invalidation_reroutes_only_affected_nets_on_move_and_rotate
     let v3 = loaded.layout_state.version();
     let scene_v3 = SceneCache::rebuild_incremental(
         &scene_v2,
-        &loaded.circuit,
+        loaded.circuit(),
         &loaded.symbols,
         loaded.layout_state.layout(),
         v3,
@@ -412,9 +412,9 @@ fn incremental_cache_invalidation_reroutes_only_affected_nets_on_move_and_rotate
 #[test]
 #[allow(clippy::similar_names)]
 fn minimap_transform_synchronizes_bidirectionally_with_camera() {
-    let loaded = LoadedCircuit::open(fixture_board_path()).expect("open U1 fixture");
+    let loaded = DocumentSession::open(fixture_board_path()).expect("open U1 fixture");
     let scene = SceneCache::build(
-        &loaded.circuit,
+        loaded.circuit(),
         &loaded.symbols,
         loaded.layout_state.layout(),
         loaded.layout_state.version(),
@@ -461,9 +461,9 @@ fn minimap_transform_synchronizes_bidirectionally_with_camera() {
 
 #[test]
 fn hit_testing_and_selection_state_transitions_on_multi_unit_fixture() {
-    let loaded = LoadedCircuit::open(fixture_board_path()).expect("open U1 fixture");
+    let loaded = DocumentSession::open(fixture_board_path()).expect("open U1 fixture");
     let scene = SceneCache::build(
-        &loaded.circuit,
+        loaded.circuit(),
         &loaded.symbols,
         loaded.layout_state.layout(),
         loaded.layout_state.version(),
@@ -498,11 +498,8 @@ fn hit_testing_and_selection_state_transitions_on_multi_unit_fixture() {
         })
     );
     sel.apply_click(body_hit, false);
-    assert!(sel.selected_units.contains(&u1a.unit_id));
-    assert_eq!(
-        sel.selected_component.as_deref(),
-        Some(u1a.component_id.as_str())
-    );
+    assert!(sel.is_unit_selected(&u1a.unit_id));
+    assert_eq!(sel.selected_component(), Some(u1a.component_id.as_str()));
     assert!(sel.selected_pin.is_none());
     assert!(sel.illuminated_net.is_none());
 
@@ -550,7 +547,7 @@ fn hit_testing_and_selection_state_transitions_on_multi_unit_fixture() {
     sel.apply_click(wire_hit, false);
     assert_eq!(sel.illuminated_net.as_deref(), Some("NET_RECT_OUT"));
     assert!(sel.selected_pin.is_none());
-    assert!(sel.selected_units.is_empty());
+    assert!(!sel.has_selected_units());
     // U1D is connected to NET_RECT_OUT so it stays bright; U1A is dimmed.
     assert!(!sel.should_dim_unit(u1d));
     assert!(sel.should_dim_unit(u1a));

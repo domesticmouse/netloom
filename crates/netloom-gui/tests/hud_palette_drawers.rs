@@ -11,12 +11,12 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use netloom_core::engine::execute;
 use netloom_core::erc::ErcRule;
-use netloom_core::model::{AssemblyBucket, PinState};
+use netloom_core::model::{AssemblyBucket, Circuit, PinState};
 use netloom_core::protocol::{BatchOp, ExecutionMode, Request, ReviewTargetSpec};
-use netloom_gui::app::LoadedCircuit;
 use netloom_gui::camera::Camera;
 use netloom_gui::drawers::{
     ActiveDrawer, DrawerState, ErcFilter, ReviewPinFilter, default_review_target_for_selection,
@@ -25,33 +25,28 @@ use netloom_gui::drawers::{
 use netloom_gui::focus::{
     FocusTarget, apply_focus_target, resolve_erc_diagnostic_target, resolve_review_pin_target,
 };
-use netloom_gui::hud::PartDetailsProjection;
+use netloom_gui::hud::{MultiComponentSummary, PartDetailsProjection};
 use netloom_gui::launcher::{LaunchError, validate_external_url, validate_local_datasheet};
 use netloom_gui::palette::{PaletteAction, PaletteGroup, PaletteIndex, ThemeChoice};
 use netloom_gui::scene::SceneCache;
 use netloom_gui::selection::{PinRef, SelectionState};
+use netloom_gui::session::DocumentSession;
 
 fn fixture_board_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/envelope-follower-u1/envelope_follower_u1.circuit.yaml")
 }
 
-fn load_u1_fixture() -> (LoadedCircuit, SceneCache) {
-    let board =
-        LoadedCircuit::open(fixture_board_path()).expect("load envelope-follower-u1 fixture");
-    let scene = SceneCache::build(
-        &board.circuit,
-        &board.symbols,
-        board.layout_state.layout(),
-        board.layout_state.version(),
-    );
-    (board, scene)
+fn load_u1_fixture() -> (Circuit, Rc<SceneCache>) {
+    let session =
+        DocumentSession::open(fixture_board_path()).expect("load envelope-follower-u1 fixture");
+    (session.circuit().clone(), Rc::clone(&session.scene))
 }
 
 #[test]
 fn hud_projection_covers_all_four_assembly_buckets_on_u1_fixture() {
-    let (board, _scene) = load_u1_fixture();
-    let circuit = &board.circuit;
+    let (circuit, _scene) = load_u1_fixture();
+    let circuit = &circuit;
 
     // 1. extended_smd: U1 (multi-unit TL074HIDR)
     let u1 = circuit
@@ -157,15 +152,14 @@ fn hud_projects_datasheet_path_and_launcher_validates_targets() {
     fs::write(&outside_pdf, b"%PDF-1.4\n").expect("write outside pdf");
 
     let u1 = board
-        .circuit
         .components
         .iter_mut()
         .find(|c| c.refdes == "U1")
         .expect("U1");
     u1.sourcing.datasheet_path = Some("datasheets/C2878713.pdf".to_owned());
 
-    let proj = PartDetailsProjection::for_component(&board.circuit, "U1", None, None)
-        .expect("U1 projection");
+    let proj =
+        PartDetailsProjection::for_component(&board, "U1", None, None).expect("U1 projection");
     assert_eq!(
         proj.sourcing.datasheet_path.as_deref(),
         Some("datasheets/C2878713.pdf")
@@ -232,7 +226,7 @@ fn hud_projects_datasheet_path_and_launcher_validates_targets() {
 #[test]
 fn palette_indexes_all_entities_and_ranks_fuzzy_queries() {
     let (board, _scene) = load_u1_fixture();
-    let circuit = &board.circuit;
+    let circuit = &board;
     let index = PaletteIndex::build(circuit);
 
     let comp_count = index
@@ -339,7 +333,7 @@ fn palette_indexes_all_entities_and_ranks_fuzzy_queries() {
 #[test]
 fn erc_drawer_waiver_creation_and_click_to_focus() {
     let (mut board, scene) = load_u1_fixture();
-    let mut drawers = DrawerState::new(&board.circuit);
+    let mut drawers = DrawerState::new(&board);
     assert_eq!(
         drawers.erc_report.error_count, 0,
         "U1 fixture starts ERC-clean"
@@ -347,14 +341,13 @@ fn erc_drawer_waiver_creation_and_click_to_focus() {
 
     // Introduce a real ERC error: clear LCSC on basic_smd component R1.
     let r1 = board
-        .circuit
         .components
         .iter_mut()
         .find(|c| c.refdes == "R1")
         .expect("R1");
     r1.sourcing.lcsc = None;
 
-    drawers.open_drawer(ActiveDrawer::Erc, &board.circuit);
+    drawers.open_drawer(ActiveDrawer::Erc, &board);
     assert_eq!(drawers.active_drawer, Some(ActiveDrawer::Erc));
     assert_eq!(drawers.erc_report.error_count, 1);
 
@@ -367,12 +360,12 @@ fn erc_drawer_waiver_creation_and_click_to_focus() {
     assert!(!diag.waived);
 
     // Click-to-focus resolves R1 and frames camera + selection on R1.
-    let target = resolve_erc_diagnostic_target(&board.circuit, &diag)
-        .expect("focus target for MissingSmdLcsc");
+    let target =
+        resolve_erc_diagnostic_target(&board, &diag).expect("focus target for MissingSmdLcsc");
     let mut selection = SelectionState::default();
     let mut camera = Camera::default();
     assert!(apply_focus_target(
-        &board.circuit,
+        &board,
         &scene,
         &mut selection,
         &mut camera,
@@ -381,31 +374,23 @@ fn erc_drawer_waiver_creation_and_click_to_focus() {
         &target,
     ));
     let r1_id = board
-        .circuit
         .components
         .iter()
         .find(|c| c.refdes == "R1")
         .expect("R1")
         .id
         .clone();
-    assert_eq!(
-        selection.selected_component.as_deref(),
-        Some(r1_id.as_str())
-    );
+    assert_eq!(selection.selected_component(), Some(r1_id.as_str()));
 
     // Begin waiver draft; empty rationale is rejected.
     drawers.begin_waiver(&diag);
     assert!(drawers.waiver_draft.is_some());
-    assert!(
-        drawers
-            .submit_waiver(&mut board.circuit, "   ", None)
-            .is_err()
-    );
+    assert!(drawers.submit_waiver(&mut board, "   ", None).is_err());
 
     // Submitting a rationale records the waiver, clears error_count, and updates filters.
     let msg = drawers
         .submit_waiver(
-            &mut board.circuit,
+            &mut board,
             "Hand-soldered prototype resistor during bring-up",
             Some("brett"),
         )
@@ -414,7 +399,7 @@ fn erc_drawer_waiver_creation_and_click_to_focus() {
     assert!(drawers.waiver_draft.is_none());
     assert_eq!(drawers.erc_report.error_count, 0);
     assert_eq!(drawers.erc_report.waived_count, 1);
-    assert_eq!(board.circuit.erc_waivers.len(), 1);
+    assert_eq!(board.erc_waivers.len(), 1);
 
     drawers.erc_filter = ErcFilter::Active;
     assert_eq!(drawers.filtered_diagnostics().len(), 0);
@@ -426,12 +411,11 @@ fn erc_drawer_waiver_creation_and_click_to_focus() {
 #[allow(clippy::too_many_lines)]
 fn review_pins_drawer_create_reply_resolve_orphan_and_focus() {
     let (mut board, scene) = load_u1_fixture();
-    let mut drawers = DrawerState::new(&board.circuit);
-    drawers.open_drawer(ActiveDrawer::ReviewPins, &board.circuit);
+    let mut drawers = DrawerState::new(&board);
+    drawers.open_drawer(ActiveDrawer::ReviewPins, &board);
 
     // Anchor new Review Pin to selected U1A unit.
     let u1 = board
-        .circuit
         .components
         .iter()
         .find(|c| c.refdes == "U1")
@@ -440,8 +424,7 @@ fn review_pins_drawer_create_reply_resolve_orphan_and_focus() {
     let mut selection = SelectionState::default();
     selection.select_unit(&u1a_id, &u1.id, false);
 
-    let (target_spec, target_label) =
-        default_review_target_for_selection(&board.circuit, &selection);
+    let (target_spec, target_label) = default_review_target_for_selection(&board, &selection);
     assert_eq!(target_label, "Unit U1A");
     assert_eq!(
         target_spec,
@@ -450,16 +433,16 @@ fn review_pins_drawer_create_reply_resolve_orphan_and_focus() {
         }
     );
 
-    drawers.begin_new_review_pin(&board.circuit, &selection);
+    drawers.begin_new_review_pin(&board, &selection);
     assert!(
         drawers
-            .submit_new_review_pin(&mut board.circuit, target_spec.clone(), "human", "  ", None)
+            .submit_new_review_pin(&mut board, target_spec.clone(), "human", "  ", None)
             .is_err()
     );
 
     let created = drawers
         .submit_new_review_pin(
-            &mut board.circuit,
+            &mut board,
             target_spec,
             "human",
             "Verify x2.00 gain ratio on U1A",
@@ -469,16 +452,13 @@ fn review_pins_drawer_create_reply_resolve_orphan_and_focus() {
     assert!(!created.resolved);
     assert!(!created.orphaned);
     assert_eq!(created.messages.len(), 1);
-    assert_eq!(
-        describe_review_target(&board.circuit, &created.target),
-        "Unit U1A"
-    );
+    assert_eq!(describe_review_target(&board, &created.target), "Unit U1A");
 
     // Reply to thread.
     drawers.begin_reply(&created.id);
     let replied = drawers
         .submit_reply(
-            &mut board.circuit,
+            &mut board,
             &created.id,
             "agy",
             "Confirmed R3=10k and R4=10k give exact +6dB gain.",
@@ -488,12 +468,12 @@ fn review_pins_drawer_create_reply_resolve_orphan_and_focus() {
 
     // Click-to-focus resolves anchored Unit U1A and focuses camera + selection.
     let focus_target =
-        resolve_review_pin_target(&board.circuit, &replied).expect("focus target for U1A pin");
+        resolve_review_pin_target(&board, &replied).expect("focus target for U1A pin");
     assert_eq!(focus_target, FocusTarget::Unit(u1a_id.clone()));
     let mut focus_sel = SelectionState::default();
     let mut camera = Camera::default();
     assert!(apply_focus_target(
-        &board.circuit,
+        &board,
         &scene,
         &mut focus_sel,
         &mut camera,
@@ -501,12 +481,12 @@ fn review_pins_drawer_create_reply_resolve_orphan_and_focus() {
         900.0,
         &focus_target,
     ));
-    assert!(focus_sel.selected_units.contains(&u1a_id));
+    assert!(focus_sel.is_unit_selected(&u1a_id));
 
     // Resolve and reopen.
     let resolved = drawers
         .set_review_pin_resolved(
-            &mut board.circuit,
+            &mut board,
             &created.id,
             true,
             Some("human"),
@@ -518,7 +498,7 @@ fn review_pins_drawer_create_reply_resolve_orphan_and_focus() {
     // Create a second Review Pin on a component, then remove that component to test orphaned state.
     let r1_pin = drawers
         .submit_new_review_pin(
-            &mut board.circuit,
+            &mut board,
             ReviewTargetSpec::Component {
                 target: "R1".to_owned(),
             },
@@ -528,7 +508,7 @@ fn review_pins_drawer_create_reply_resolve_orphan_and_focus() {
         )
         .expect("create R1 review pin");
     let remove_resp = execute(
-        &mut board.circuit,
+        &mut board,
         Request::Batch {
             save: false,
             expected_revision: None,
@@ -540,31 +520,31 @@ fn review_pins_drawer_create_reply_resolve_orphan_and_focus() {
     );
     assert!(remove_resp.ok);
 
-    let counts = DrawerState::review_pin_counts(&board.circuit);
+    let counts = DrawerState::review_pin_counts(&board);
     assert_eq!(counts.total, 2);
     assert_eq!(counts.resolved, 1);
     assert_eq!(counts.orphaned, 1);
     assert_eq!(counts.active, 0);
 
     drawers.review_filter = ReviewPinFilter::Orphaned;
-    let orphaned_list = drawers.filtered_review_pins(&board.circuit);
+    let orphaned_list = drawers.filtered_review_pins(&board);
     assert_eq!(orphaned_list.len(), 1);
     assert_eq!(orphaned_list[0].id, r1_pin.id);
-    assert!(resolve_review_pin_target(&board.circuit, orphaned_list[0]).is_none());
+    assert!(resolve_review_pin_target(&board, orphaned_list[0]).is_none());
 
     drawers.review_filter = ReviewPinFilter::Resolved;
-    assert_eq!(drawers.filtered_review_pins(&board.circuit).len(), 1);
+    assert_eq!(drawers.filtered_review_pins(&board).len(), 1);
 }
 
 #[test]
 fn escape_dismisses_inline_draft_then_drawer_then_canvas_selection() {
     let (board, _scene) = load_u1_fixture();
-    let mut drawers = DrawerState::new(&board.circuit);
+    let mut drawers = DrawerState::new(&board);
     let mut selection = SelectionState::default();
     selection.illuminate_net("NET_PREAMP_OUT");
 
-    drawers.open_drawer(ActiveDrawer::ReviewPins, &board.circuit);
-    drawers.begin_new_review_pin(&board.circuit, &selection);
+    drawers.open_drawer(ActiveDrawer::ReviewPins, &board);
+    drawers.begin_new_review_pin(&board, &selection);
     assert!(drawers.new_review_pin_draft.is_some());
 
     // 1st Esc cancels inline draft while keeping drawer open.
@@ -588,7 +568,7 @@ fn palette_indexes_export_action_and_session_exports_live_state() {
     use netloom_gui::session::DocumentSession;
 
     let (board, _scene) = load_u1_fixture();
-    let palette = PaletteIndex::build(&board.circuit);
+    let palette = PaletteIndex::build(&board);
 
     // Verify Cmd+K palette exposes Export KiCad Schematic, Netlist & JLCPCB BOM (Cmd+E).
     for query in ["export", "schematic", "sch", "netlist", "jlcpcb", "bom"] {
@@ -641,7 +621,7 @@ fn palette_indexes_export_action_and_session_exports_live_state() {
     // Move a Unit in live in-memory SheetLayout without saving, apply a live IPC Circuit mutation,
     // then export via live IPC -> reflects BOTH unsaved Circuit and unsaved SheetLayout edits!
     let r15_unit_id = session
-        .circuit
+        .circuit()
         .components
         .iter()
         .find(|c| c.refdes == "R15")
@@ -689,4 +669,39 @@ fn palette_indexes_export_action_and_session_exports_live_state() {
     let live_sch = std::fs::read_to_string(ipc_out.join("envelope_follower_u1.kicad_sch")).unwrap();
     assert!(live_sch.contains("(at 254 127 0)"));
     assert!(live_sch.contains("\"2.2k\""));
+}
+
+#[test]
+fn multi_component_hud_summary_projects_two_plus_components_and_restores_part_details_on_deselect()
+{
+    let (circuit, _scene) = load_u1_fixture();
+    let u1 = circuit
+        .components
+        .iter()
+        .find(|c| c.refdes == "U1")
+        .expect("U1");
+    let r1 = circuit
+        .components
+        .iter()
+        .find(|c| c.refdes == "R1")
+        .expect("R1");
+
+    let mut sel = SelectionState::default();
+    sel.select_unit(&u1.units[0].id, &u1.id, false);
+    sel.select_unit(&r1.units[0].id, &r1.id, true);
+
+    assert_eq!(sel.selected_component(), None);
+    assert!(PartDetailsProjection::from_selection(&circuit, &sel).is_none());
+    let summary =
+        MultiComponentSummary::from_selection(&circuit, &sel).expect("multi-component summary");
+    assert_eq!(summary.components.len(), 2);
+    assert_eq!(summary.components[0].refdes, "R1");
+    assert_eq!(summary.components[1].refdes, "U1");
+
+    // Additive-deselecting R1 restores U1's PartDetailsProjection
+    sel.select_unit(&r1.units[0].id, &r1.id, true);
+    assert_eq!(sel.selected_component(), Some(u1.id.as_str()));
+    assert!(MultiComponentSummary::from_selection(&circuit, &sel).is_none());
+    let part = PartDetailsProjection::from_selection(&circuit, &sel).expect("U1 part details");
+    assert_eq!(part.refdes, "U1");
 }

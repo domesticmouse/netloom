@@ -47,7 +47,7 @@ pub fn build_viewport_state(
     drawers: &DrawerState,
     viewport_wh: (f64, f64),
 ) -> ViewportStateResult {
-    let selected_component = selection.selected_component.as_deref().and_then(|comp_id| {
+    let selected_component = selection.selected_component().and_then(|comp_id| {
         circuit
             .components
             .iter()
@@ -62,7 +62,7 @@ pub fn build_viewport_state(
     let mut selected_units: Vec<SelectedUnitInfo> = Vec::new();
     for comp in &circuit.components {
         for unit in &comp.units {
-            if selection.selected_units.contains(&unit.id) {
+            if selection.is_unit_selected(&unit.id) {
                 selected_units.push(SelectedUnitInfo {
                     id: unit.id.clone(),
                     component_id: comp.id.clone(),
@@ -129,21 +129,32 @@ pub fn handle_live_ipc_wire_request(
     }
 
     match envelope.request {
-        Request::ViewportState
-        | Request::ViewportFocus { .. }
-        | Request::ViewportHighlight { .. } => handle_viewport_request(
-            session,
-            camera,
-            selection,
-            drawers,
-            viewport_wh,
-            envelope.request,
-        ),
+        Request::ViewportState => {
+            selection.prune_for_circuit(session.circuit());
+            handle_viewport_request(
+                session,
+                camera,
+                selection,
+                drawers,
+                viewport_wh,
+                Request::ViewportState,
+            )
+        }
+        Request::ViewportFocus { .. } | Request::ViewportHighlight { .. } => {
+            handle_viewport_request(
+                session,
+                camera,
+                selection,
+                drawers,
+                viewport_wh,
+                envelope.request,
+            )
+        }
         other => {
-            let before_revision = session.circuit.revision;
+            let before_generation = session.circuit_generation();
             let resp = session.handle_ipc_request(other);
-            if resp.ok || session.circuit.revision != before_revision {
-                selection.prune_for_circuit(&session.circuit);
+            if session.circuit_generation() != before_generation {
+                selection.prune_for_circuit(session.circuit());
             }
             resp
         }
@@ -162,18 +173,18 @@ pub fn handle_viewport_request(
 ) -> Response {
     let meta = ResponseMeta {
         mode: ExecutionMode::Ipc,
-        revision: session.circuit.revision,
+        revision: session.circuit().revision,
         dirty: session.is_dirty(),
     };
 
     match request {
         Request::ViewportState => {
             let state =
-                build_viewport_state(&session.circuit, *camera, selection, drawers, viewport_wh);
+                build_viewport_state(session.circuit(), *camera, selection, drawers, viewport_wh);
             Response::success(meta, ResponseData::ViewportState(Box::new(state)))
         }
         Request::ViewportFocus { target } => {
-            let resolved = match resolve_focus_target(&session.circuit, &target) {
+            let resolved = match resolve_focus_target(session.circuit(), &target) {
                 Ok(t) => t,
                 Err(err) => return Response::failure(meta, &err),
             };
@@ -211,11 +222,11 @@ pub fn handle_viewport_request(
                     }),
                 );
             }
-            let resolved = match resolve_highlight_targets(&session.circuit, &targets) {
+            let resolved = match resolve_highlight_targets(session.circuit(), &targets) {
                 Ok(list) => list,
                 Err(err) => return Response::failure(meta, &err),
             };
-            selection.set_highlights(&session.circuit, resolved.clone());
+            selection.set_highlights(session.circuit(), resolved.clone());
             Response::success(
                 meta,
                 ResponseData::ViewportHighlight(ViewportHighlightResult {
@@ -351,7 +362,7 @@ mod tests {
         let (_dir, session) = sample_session();
         let mut camera = Camera::default();
         let mut selection = SelectionState::default();
-        let drawers = DrawerState::new(&session.circuit);
+        let drawers = DrawerState::new(session.circuit());
 
         // Focusing a Component does NOT set active_block
         let focus_comp = handle_viewport_request(
@@ -418,36 +429,30 @@ mod tests {
     fn resolve_active_block_matches_by_name_or_id_and_rejects_unknown() {
         let (_dir, session) = sample_session();
 
-        let sel_by_name = SelectionState {
-            active_block: Some("B2".into()),
-            ..Default::default()
-        };
+        let mut sel_by_name = SelectionState::default();
+        sel_by_name.active_block = Some("B2".into());
         assert_eq!(
-            resolve_active_block(&session.circuit, &[], &sel_by_name),
+            resolve_active_block(session.circuit(), &[], &sel_by_name),
             Some(ActiveBlockInfo {
                 id: "blk_2".into(),
                 name: "B2".into(),
             })
         );
 
-        let sel_by_id = SelectionState {
-            active_block: Some("blk_2".into()),
-            ..Default::default()
-        };
+        let mut sel_by_id = SelectionState::default();
+        sel_by_id.active_block = Some("blk_2".into());
         assert_eq!(
-            resolve_active_block(&session.circuit, &[], &sel_by_id),
+            resolve_active_block(session.circuit(), &[], &sel_by_id),
             Some(ActiveBlockInfo {
                 id: "blk_2".into(),
                 name: "B2".into(),
             })
         );
 
-        let sel_missing = SelectionState {
-            active_block: Some("MISSING".into()),
-            ..Default::default()
-        };
+        let mut sel_missing = SelectionState::default();
+        sel_missing.active_block = Some("MISSING".into());
         assert_eq!(
-            resolve_active_block(&session.circuit, &[], &sel_missing),
+            resolve_active_block(session.circuit(), &[], &sel_missing),
             None
         );
     }
@@ -459,15 +464,15 @@ mod tests {
         let (_dir, mut session) = sample_session();
         let mut camera = Camera::default();
         let mut selection = SelectionState::default();
-        selection.selected_units.insert("unt_1".into());
-        let drawers = DrawerState::new(&session.circuit);
+        selection.select_unit("unt_1", "cmp_1", false);
+        let drawers = DrawerState::new(session.circuit());
 
         // Force save_to_disk failure by replacing circuit_yaml with a directory.
         let circuit_path = session.store.paths().circuit_yaml.clone();
         std::fs::remove_file(&circuit_path).unwrap();
         std::fs::create_dir(&circuit_path).unwrap();
 
-        let before_rev = session.circuit.revision;
+        let before_rev = session.circuit().revision;
         let resp = handle_live_ipc_wire_request(
             &mut session,
             &mut camera,
@@ -483,10 +488,98 @@ mod tests {
             }),
         );
         assert!(!resp.ok);
-        assert_eq!(session.circuit.revision, before_rev + 1);
+        assert_eq!(session.circuit().revision, before_rev + 1);
         assert!(
-            selection.selected_units.is_empty(),
+            !selection.has_selected_units(),
             "selection must be pruned when batch committed in memory before save failed"
         );
+    }
+
+    #[test]
+    fn viewport_state_prunes_after_undo_and_reports_none_component_for_multi_component_selection() {
+        use netloom_core::protocol::BatchOp;
+
+        let (_dir, mut session) = sample_session();
+        let mut camera = Camera::default();
+        let mut selection = SelectionState::default();
+        let drawers = DrawerState::new(session.circuit());
+
+        // Add a second component via IPC Batch
+        let before_rev = session.circuit().revision;
+        let add_resp = handle_live_ipc_wire_request(
+            &mut session,
+            &mut camera,
+            &mut selection,
+            &drawers,
+            (1200.0, 800.0),
+            WireRequest::Bare(Request::Batch {
+                expected_revision: Some(before_rev),
+                ops: vec![BatchOp::AddComponent {
+                    refdes: "R2".into(),
+                    symbol_id: "Lib:R".into(),
+                    value: "4.7k".into(),
+                    footprint: None,
+                    units: vec![netloom_core::protocol::UnitSpec {
+                        unit_number: 1,
+                        name: None,
+                        block: Some("B1".into()),
+                        pins: vec![],
+                    }],
+                    sourcing: Sourcing::default(),
+                    assembly_bucket: AssemblyBucket::BasicSmd,
+                }],
+                save: false,
+            }),
+        );
+        assert!(add_resp.ok);
+        let r2 = session
+            .circuit()
+            .components
+            .iter()
+            .find(|c| c.refdes == "R2")
+            .expect("R2 added");
+        let r2_comp_id = r2.id.clone();
+        let r2_unit_id = r2.units[0].id.clone();
+
+        // Select both U1 (cmp_1) and R2 -> viewport_state reports selected_component: None + 2 units
+        selection.select_unit("unt_1", "cmp_1", false);
+        selection.select_unit(&r2_unit_id, &r2_comp_id, true);
+        let vs_multi = handle_live_ipc_wire_request(
+            &mut session,
+            &mut camera,
+            &mut selection,
+            &drawers,
+            (1200.0, 800.0),
+            WireRequest::Bare(Request::ViewportState),
+        );
+        assert!(vs_multi.ok);
+        let Some(ResponseData::ViewportState(state)) = vs_multi.data else {
+            panic!("expected ViewportState");
+        };
+        assert!(state.selected_component.is_none());
+        assert_eq!(state.selected_units.len(), 2);
+
+        // Undo removes R2 -> subsequent ViewportState prunes R2 and resolves selected_component to U1
+        assert!(session.undo().is_some());
+        let vs_after_undo = handle_live_ipc_wire_request(
+            &mut session,
+            &mut camera,
+            &mut selection,
+            &drawers,
+            (1200.0, 800.0),
+            WireRequest::Bare(Request::ViewportState),
+        );
+        assert!(vs_after_undo.ok);
+        let Some(ResponseData::ViewportState(state_after)) = vs_after_undo.data else {
+            panic!("expected ViewportState");
+        };
+        assert_eq!(
+            state_after
+                .selected_component
+                .as_ref()
+                .map(|c| c.refdes.as_str()),
+            Some("U1")
+        );
+        assert_eq!(state_after.selected_units.len(), 1);
     }
 }

@@ -14,7 +14,6 @@ use netloom_core::symbol::{
     FillType, PinGraphicStyle, Point, Stroke, SymbolDefinition, SymbolGraphic, SymbolLibrary,
     SymbolPin, SymbolUnit,
 };
-use netloom_gui::app::LoadedCircuit;
 use netloom_gui::camera::Camera;
 use netloom_gui::geometry::{
     SCHEMATIC_GRID_MM, WorldPoint, WorldRect, compute_unit_world_bounds, normalize_rotation_deg,
@@ -23,6 +22,7 @@ use netloom_gui::geometry::{
 };
 use netloom_gui::layout_state::LayoutState;
 use netloom_gui::scene::{PowerSymbolKind, RenderedGraphic, SceneCache};
+use netloom_gui::session::DocumentSession;
 use tempfile::TempDir;
 
 fn fixture_board_path() -> PathBuf {
@@ -40,7 +40,7 @@ fn assert_approx(actual: f64, expected: f64, eps: f64) {
 
 #[test]
 fn tl074_pin_transforms_are_exact_across_all_rotations() {
-    let loaded = LoadedCircuit::open(fixture_board_path()).expect("open U1 fixture");
+    let loaded = DocumentSession::open(fixture_board_path()).expect("open U1 fixture");
     let tl074 = loaded
         .symbols
         .get("Amplifier_Operational:TL074")
@@ -304,15 +304,15 @@ fn scene_renders_all_kicad_graphic_primitive_kinds() {
 
 #[test]
 fn envelope_follower_u1_fixture_renders_all_units_power_rails_and_no_connect() {
-    let loaded = LoadedCircuit::open(fixture_board_path()).expect("open U1 fixture");
+    let loaded = DocumentSession::open(fixture_board_path()).expect("open U1 fixture");
     let scene = SceneCache::build(
-        &loaded.circuit,
+        loaded.circuit(),
         &loaded.symbols,
         loaded.layout_state.layout(),
         loaded.layout_state.version(),
     );
 
-    assert_eq!(loaded.circuit.components.len(), 35);
+    assert_eq!(loaded.circuit().components.len(), 35);
     assert_eq!(scene.units.len(), 39);
     assert_eq!(scene.blocks.len(), 5);
     assert!(
@@ -411,12 +411,12 @@ fn layout_edit_and_atomic_save_leave_circuit_yaml_byte_identical() {
     let symbols_bytes_before = fs::read(&dst_symbols).expect("read symbols bytes");
     assert!(!dst_layout.exists());
 
-    let mut loaded = LoadedCircuit::open(&dst_circuit).expect("open temp board");
+    let mut loaded = DocumentSession::open(&dst_circuit).expect("open temp board");
     assert!(!loaded.layout_state.is_dirty());
 
     // Pick two units (U1A and U1B) for grouped move + rotate tests.
-    let first_unit_id = loaded.circuit.components[0].units[0].id.clone();
-    let second_unit_id = loaded.circuit.components[0].units[1].id.clone();
+    let first_unit_id = loaded.circuit().components[0].units[0].id.clone();
+    let second_unit_id = loaded.circuit().components[0].units[1].id.clone();
     let first_before = loaded
         .layout_state
         .placement(&first_unit_id)
@@ -523,7 +523,7 @@ fn layout_edit_and_atomic_save_leave_circuit_yaml_byte_identical() {
         .expect("layout exists");
     assert_eq!(reloaded_layout, *loaded.layout_state.layout());
 
-    let reopened = LoadedCircuit::open(&dst_circuit).expect("reopen board");
+    let reopened = DocumentSession::open(&dst_circuit).expect("reopen board");
     assert_eq!(
         reopened.layout_state.placement(&first_unit_id).unwrap(),
         loaded.layout_state.placement(&first_unit_id).unwrap()
@@ -536,7 +536,7 @@ fn layout_edit_and_atomic_save_leave_circuit_yaml_byte_identical() {
     // Also verify LayoutState::from_circuit preserves partial existing layouts.
     let mut partial = SheetLayout::default();
     partial.units.insert(first_unit_id.clone(), first_after);
-    let merged = LayoutState::from_circuit(&loaded.circuit, Some(partial));
+    let merged = LayoutState::from_circuit(loaded.circuit(), Some(partial));
     assert_eq!(merged.placement(&first_unit_id).unwrap(), first_after);
     assert_eq!(merged.layout().units.len(), 39);
 }

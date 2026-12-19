@@ -137,6 +137,44 @@ impl DrawerState {
         self.erc_report = run_erc(circuit);
     }
 
+    /// Prunes dangling inline drafts and `active_review_pin_id` against `circuit` and
+    /// `self.erc_report` after a `Circuit` mutation, undo/redo, or reload.
+    pub fn prune_for_circuit(&mut self, circuit: &Circuit) {
+        if self
+            .reply_draft
+            .as_ref()
+            .is_some_and(|draft| !circuit.review_pins.iter().any(|p| p.id == draft.pin_id))
+        {
+            self.reply_draft = None;
+        }
+
+        if self
+            .active_review_pin_id
+            .as_deref()
+            .is_some_and(|id| !circuit.review_pins.iter().any(|p| p.id == id))
+        {
+            self.active_review_pin_id = None;
+        }
+
+        if self.waiver_draft.as_ref().is_some_and(|draft| {
+            !self
+                .erc_report
+                .diagnostics
+                .iter()
+                .any(|d| !d.waived && d.rule == draft.rule && d.target == draft.target)
+        }) {
+            self.waiver_draft = None;
+        }
+
+        if self
+            .new_review_pin_draft
+            .as_ref()
+            .is_some_and(|draft| !review_target_spec_exists(circuit, &draft.target))
+        {
+            self.new_review_pin_draft = None;
+        }
+    }
+
     /// Toggles `drawer`: closes it if already active, otherwise opens it and clears stale drafts.
     pub fn toggle_drawer(&mut self, drawer: ActiveDrawer, circuit: &Circuit) {
         if self.active_drawer == Some(drawer) {
@@ -499,8 +537,8 @@ pub fn default_review_target_for_selection(
             format!("Pin {}.{}", pin.display_refdes, pin.pin_number),
         );
     }
-    if selection.selected_units.len() == 1
-        && let Some(uid) = selection.selected_units.iter().next()
+    if selection.selected_unit_count() == 1
+        && let Some(uid) = selection.selected_unit_ids().next()
         && let Some((comp, unit)) = circuit
             .components
             .iter()
@@ -513,7 +551,7 @@ pub fn default_review_target_for_selection(
             format!("Unit {}", format_unit_display_refdes(comp, unit)),
         );
     }
-    if let Some(comp_id) = &selection.selected_component
+    if let Some(comp_id) = selection.selected_component()
         && let Some(comp) = circuit.components.iter().find(|c| c.id == *comp_id)
     {
         return (
@@ -582,5 +620,150 @@ pub fn describe_review_target(circuit: &Circuit, target: &ReviewTarget) -> Strin
             .iter()
             .find(|n| n.id == *id || n.name == *id)
             .map_or_else(|| format!("Net {id}"), |n| format!("Net {}", n.name)),
+    }
+}
+
+fn review_target_spec_exists(circuit: &Circuit, spec: &ReviewTargetSpec) -> bool {
+    match spec {
+        ReviewTargetSpec::Circuit => true,
+        ReviewTargetSpec::Block { target } => circuit
+            .blocks
+            .iter()
+            .any(|b| b.id == *target || b.name == *target),
+        ReviewTargetSpec::Component { target } => circuit
+            .components
+            .iter()
+            .any(|c| c.id == *target || c.refdes == *target),
+        ReviewTargetSpec::Unit { target } => circuit
+            .components
+            .iter()
+            .any(|c| c.units.iter().any(|u| u.id == *target)),
+        ReviewTargetSpec::Pin { target } => {
+            let Some((comp_key, pin_num)) = target.split_once('.') else {
+                return false;
+            };
+            circuit
+                .components
+                .iter()
+                .find(|c| c.id == comp_key || c.refdes == comp_key)
+                .is_some_and(|c| {
+                    c.units
+                        .iter()
+                        .any(|u| u.pins.iter().any(|p| p.number == pin_num))
+                })
+        }
+        ReviewTargetSpec::Net { target } => circuit
+            .nets
+            .iter()
+            .any(|n| n.id == *target || n.name == *target),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use netloom_core::model::{
+        AssemblyBucket, Block, Component, ErcWaiver, Net, Pin, PinElectricalType, PinState,
+        ReviewPin, ReviewTarget, Sourcing, Unit,
+    };
+
+    use super::*;
+
+    fn sample_circuit_with_pin_and_review() -> Circuit {
+        let mut circuit = Circuit::new("drawer_prune_test");
+        circuit.blocks.push(Block::new("B1", None, None));
+        let mut u1 = Unit::new(
+            1,
+            None,
+            Some("B1"),
+            vec![Pin {
+                number: "1".into(),
+                name: "IN".into(),
+                electrical_type: PinElectricalType::Input,
+                state: PinState::Floating,
+            }],
+        );
+        u1.id = "unt_1".into();
+        circuit.components.push(Component {
+            id: "cmp_1".into(),
+            refdes: "U1".into(),
+            symbol_id: "Lib:Op".into(),
+            value: "TL072".into(),
+            footprint: None,
+            sourcing: Sourcing::default(),
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            units: vec![u1],
+        });
+        circuit.nets.push(Net::new("SIG", None));
+        let mut rp = ReviewPin::new(ReviewTarget::Circuit, "human", "Check gain", None);
+        rp.id = "rpn_1".into();
+        circuit.review_pins.push(rp);
+        circuit
+    }
+
+    #[test]
+    fn prune_for_circuit_retains_valid_drafts_and_clears_dangling_or_waived() {
+        let mut circuit = sample_circuit_with_pin_and_review();
+        let mut drawers = DrawerState::new(&circuit);
+
+        let diag = drawers
+            .erc_report
+            .diagnostics
+            .iter()
+            .find(|d| !d.waived)
+            .expect("unwaived diagnostic")
+            .clone();
+
+        drawers.waiver_draft = Some(WaiverDraft {
+            rule: diag.rule,
+            target: diag.target.clone(),
+            author: "human".into(),
+        });
+        drawers.reply_draft = Some(ReplyReviewPinDraft {
+            pin_id: "rpn_1".into(),
+            author: "human".into(),
+        });
+        drawers.active_review_pin_id = Some("rpn_1".into());
+        drawers.new_review_pin_draft = Some(NewReviewPinDraft {
+            target: ReviewTargetSpec::Pin {
+                target: "U1.1".into(),
+            },
+            target_label: "Pin U1.1".into(),
+            author: "human".into(),
+        });
+
+        // All valid -> all retained
+        drawers.prune_for_circuit(&circuit);
+        assert!(drawers.waiver_draft.is_some());
+        assert!(drawers.reply_draft.is_some());
+        assert_eq!(drawers.active_review_pin_id.as_deref(), Some("rpn_1"));
+        assert!(drawers.new_review_pin_draft.is_some());
+
+        // Waiving the diagnostic clears waiver_draft even though diagnostic remains with waived=true
+        circuit.erc_waivers.push(ErcWaiver::new(
+            diag.rule.as_str(),
+            diag.target.clone(),
+            "intentional",
+            Some("human"),
+        ));
+        drawers.refresh_erc(&circuit);
+        drawers.prune_for_circuit(&circuit);
+        assert!(drawers.waiver_draft.is_none());
+
+        // Deleting review pin and pin number clears reply_draft, active_review_pin_id, and pin draft
+        circuit.review_pins.clear();
+        circuit.components[0].units[0].pins.clear();
+        drawers.prune_for_circuit(&circuit);
+        assert!(drawers.reply_draft.is_none());
+        assert!(drawers.active_review_pin_id.is_none());
+        assert!(drawers.new_review_pin_draft.is_none());
+
+        // ReviewTargetSpec::Circuit is always retained
+        drawers.new_review_pin_draft = Some(NewReviewPinDraft {
+            target: ReviewTargetSpec::Circuit,
+            target_label: "Circuit".into(),
+            author: "human".into(),
+        });
+        drawers.prune_for_circuit(&circuit);
+        assert!(drawers.new_review_pin_draft.is_some());
     }
 }

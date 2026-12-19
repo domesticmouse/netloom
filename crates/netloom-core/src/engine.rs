@@ -91,6 +91,73 @@ pub fn execute_with_projection(
     }
 }
 
+/// Executes read-only-circuit `Request` variants (`Describe`, `Check`, and `SymbolRefresh`)
+/// against an immutable `&Circuit` and mutable `&mut SymbolLibrary`.
+///
+/// Returns `None` for requests that mutate `Circuit` or require a SQLite projection / persistence
+/// context (`Batch`, `ReviewPin`, `Query`, `Save`, `Export`, `Viewport*`).
+pub fn execute_read_only(
+    circuit: &Circuit,
+    symbols: &mut SymbolLibrary,
+    request: Request,
+    mode: ExecutionMode,
+) -> Option<Response> {
+    match request {
+        Request::Describe { search } => {
+            let result = build_describe(circuit, search.as_deref());
+            let meta = ResponseMeta {
+                mode,
+                revision: circuit.revision,
+                dirty: false,
+            };
+            Some(Response::success(meta, ResponseData::Describe(result)))
+        }
+        Request::Check => {
+            let report = run_erc(circuit);
+            let meta = ResponseMeta {
+                mode,
+                revision: circuit.revision,
+                dirty: false,
+            };
+            Some(Response::success(meta, ResponseData::Check(report)))
+        }
+        Request::SymbolRefresh {
+            kicad_lib_dirs,
+            local_sym_files,
+            custom_symbols,
+            requested_symbols,
+        } => {
+            let options = SymbolRefreshOptions {
+                kicad_lib_dirs: kicad_lib_dirs.into_iter().map(PathBuf::from).collect(),
+                local_sym_files: local_sym_files.into_iter().map(PathBuf::from).collect(),
+                custom_symbols,
+                requested_symbols,
+            };
+            let resp = match refresh_lockfile(symbols, circuit, &options) {
+                Ok((new_lib, report)) => {
+                    *symbols = new_lib;
+                    let meta = ResponseMeta {
+                        mode,
+                        revision: circuit.revision,
+                        dirty: false,
+                    };
+                    Response::success(meta, ResponseData::SymbolRefresh(report))
+                }
+                Err(err) => Response::failure(
+                    ResponseMeta {
+                        mode,
+                        revision: circuit.revision,
+                        dirty: false,
+                    },
+                    &err,
+                ),
+            };
+            Some(resp)
+        }
+        _ => None,
+    }
+}
+
 /// Executes a `Request` against a `Circuit` and its flattened `SymbolLibrary` lockfile in memory,
 /// returning a uniform `Response`.
 ///
@@ -116,14 +183,9 @@ pub fn execute_with_symbols(
             ops,
             ..
         } => execute_batch(circuit, symbols, expected_revision, &ops, mode),
-        Request::Describe { search } => {
-            let result = build_describe(circuit, search.as_deref());
-            let meta = ResponseMeta {
-                mode,
-                revision: circuit.revision,
-                dirty: false,
-            };
-            Response::success(meta, ResponseData::Describe(result))
+        request @ (Request::Describe { .. } | Request::Check | Request::SymbolRefresh { .. }) => {
+            execute_read_only(circuit, symbols, request, mode)
+                .expect("execute_read_only handles Describe, Check, and SymbolRefresh")
         }
         Request::Query { sql } => {
             let outcome = CircuitProjection::from_circuit(circuit).and_then(|p| p.query(&sql));
@@ -137,48 +199,7 @@ pub fn execute_with_symbols(
                 Err(err) => Response::failure(meta, &err),
             }
         }
-        Request::Check => {
-            let report = run_erc(circuit);
-            let meta = ResponseMeta {
-                mode,
-                revision: circuit.revision,
-                dirty: false,
-            };
-            Response::success(meta, ResponseData::Check(report))
-        }
         Request::ReviewPin { action } => execute_review_pin(circuit, action, mode),
-        Request::SymbolRefresh {
-            kicad_lib_dirs,
-            local_sym_files,
-            custom_symbols,
-            requested_symbols,
-        } => {
-            let options = SymbolRefreshOptions {
-                kicad_lib_dirs: kicad_lib_dirs.into_iter().map(PathBuf::from).collect(),
-                local_sym_files: local_sym_files.into_iter().map(PathBuf::from).collect(),
-                custom_symbols,
-                requested_symbols,
-            };
-            match refresh_lockfile(symbols, circuit, &options) {
-                Ok((new_lib, report)) => {
-                    *symbols = new_lib;
-                    let meta = ResponseMeta {
-                        mode,
-                        revision: circuit.revision,
-                        dirty: false,
-                    };
-                    Response::success(meta, ResponseData::SymbolRefresh(report))
-                }
-                Err(err) => Response::failure(
-                    ResponseMeta {
-                        mode,
-                        revision: circuit.revision,
-                        dirty: false,
-                    },
-                    &err,
-                ),
-            }
-        }
         Request::Save => Response::success(
             ResponseMeta {
                 mode,
