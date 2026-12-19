@@ -629,10 +629,10 @@ fn palette_indexes_export_action_and_session_exports_live_state() {
         .units[0]
         .id
         .clone();
-    assert!(session.layout_state.set_unit_positions_snapped(&[(
-        r15_unit_id.clone(),
+    assert!(session.layout_state.set_unit_positions_snapped([(
+        r15_unit_id.as_str(),
         254.0,
-        127.0
+        127.0,
     )]));
 
     let batch_resp = session.handle_ipc_request(Request::Batch {

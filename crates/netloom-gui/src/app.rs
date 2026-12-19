@@ -75,7 +75,17 @@ use gui_actions::{
     SaveLayout, ToggleErcDrawer, ToggleReviewPinsDrawer, ToggleTheme, UndoLayout, ZoomIn, ZoomOut,
 };
 
-#[derive(Debug, Clone)]
+fn canvas_event_to_world(
+    canvas_bounds: Bounds<Pixels>,
+    camera: &Camera,
+    position: Point<Pixels>,
+) -> WorldPoint {
+    let lx = f64::from(f32::from(position.x - canvas_bounds.origin.x));
+    let ly = f64::from(f32::from(position.y - canvas_bounds.origin.y));
+    camera.local_to_world(lx, ly)
+}
+
+#[derive(Debug)]
 enum DragMode {
     Pan {
         last_pos: Point<Pixels>,
@@ -388,10 +398,6 @@ impl SchematicView {
         }
     }
 
-    fn rebuild_scene(&mut self) {
-        self.session.rebuild_scene();
-    }
-
     fn pin_hit_tolerance_mm(&self) -> f64 {
         (8.0 / self.camera.zoom).clamp(1.2, 3.2)
     }
@@ -426,8 +432,7 @@ impl SchematicView {
     }
 
     fn event_to_world(&self, position: Point<Pixels>) -> WorldPoint {
-        let (lx, ly) = self.event_local_xy(position);
-        self.camera.local_to_world(lx, ly)
+        canvas_event_to_world(self.canvas_bounds.get(), &self.camera, position)
     }
 
     fn viewport_wh(&self, window: &Window) -> (f64, f64) {
@@ -848,60 +853,55 @@ impl SchematicView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(drag) = self.drag_mode.clone() {
+        if matches!(self.drag_mode, Some(DragMode::MinimapPan)) {
+            self.pan_camera_from_minimap(event.position);
+            cx.notify();
+            return;
+        }
+
+        if let Some(drag) = self.drag_mode.as_mut() {
             match drag {
                 DragMode::Pan {
-                    last_pos,
-                    moved,
-                    clear_on_click,
+                    last_pos, moved, ..
                 } => {
                     let dx = f64::from(f32::from(event.position.x - last_pos.x));
                     let dy = f64::from(f32::from(event.position.y - last_pos.y));
-                    let did_move = moved || dx.hypot(dy) > 2.0;
+                    *moved = *moved || dx.hypot(dy) > 2.0;
+                    *last_pos = event.position;
                     self.camera.pan_by_pixels(dx, dy);
-                    self.drag_mode = Some(DragMode::Pan {
-                        last_pos: event.position,
-                        moved: did_move,
-                        clear_on_click,
-                    });
                     cx.notify();
                 }
-                DragMode::MinimapPan => {
-                    self.pan_camera_from_minimap(event.position);
-                    cx.notify();
-                }
+                DragMode::MinimapPan => {}
                 DragMode::MoveUnits {
                     start_world,
                     initial_positions,
                     ..
                 } => {
-                    let current_world = self.event_to_world(event.position);
+                    let current_world = canvas_event_to_world(
+                        self.canvas_bounds.get(),
+                        &self.camera,
+                        event.position,
+                    );
                     let dx = current_world.x - start_world.x;
                     let dy = current_world.y - start_world.y;
-                    let updates: Vec<(String, f64, f64)> = initial_positions
+                    let updates = initial_positions
                         .iter()
-                        .map(|(id, x0, y0)| (id.clone(), x0 + dx, y0 + dy))
-                        .collect();
+                        .map(|(id, x0, y0)| (id.as_str(), x0 + dx, y0 + dy));
                     if self
                         .session
                         .layout_state
-                        .set_unit_positions_snapped(&updates)
+                        .set_unit_positions_snapped(updates)
                     {
-                        self.rebuild_scene();
+                        self.session.rebuild_scene();
                         cx.notify();
                     }
                 }
-                DragMode::Marquee {
-                    start_world,
-                    additive,
-                    ..
-                } => {
-                    let current_world = self.event_to_world(event.position);
-                    self.drag_mode = Some(DragMode::Marquee {
-                        start_world,
-                        current_world,
-                        additive,
-                    });
+                DragMode::Marquee { current_world, .. } => {
+                    *current_world = canvas_event_to_world(
+                        self.canvas_bounds.get(),
+                        &self.camera,
+                        event.position,
+                    );
                     cx.notify();
                 }
             }

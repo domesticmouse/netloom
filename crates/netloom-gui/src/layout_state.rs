@@ -1,5 +1,7 @@
 //! Sheet Layout state management, deterministic block-grouped auto-layout,
-//! single/grouped Unit editing, undo/redo, and atomic `.layout.yaml` persistence (ADR-0001).
+//! single/grouped Unit editing, and atomic `.layout.yaml` persistence (ADR-0001).
+//!
+//! Unified undo/redo is owned by [`crate::session::DocumentSession::undo_history`].
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -20,16 +22,15 @@ const MAX_COLS_PER_BLOCK: usize = 4;
 /// Maximum number of Block clusters per horizontal row.
 const MAX_BLOCKS_PER_ROW: usize = 3;
 
-/// In-memory Sheet Layout editor state with undo/redo and dirty tracking.
+/// In-memory Sheet Layout editor state with version and dirty tracking.
 ///
 /// Strictly owns `<board>.layout.yaml` state and never mutates `<board>.circuit.yaml`.
+/// Unified undo/redo is owned by [`crate::session::DocumentSession::undo_history`].
 #[derive(Debug, Clone)]
 pub struct LayoutState {
     layout: SheetLayout,
     dirty: bool,
     version: u64,
-    undo_stack: Vec<SheetLayout>,
-    redo_stack: Vec<SheetLayout>,
 }
 
 impl LayoutState {
@@ -44,8 +45,6 @@ impl LayoutState {
             layout,
             dirty: false,
             version: 1,
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
         }
     }
 
@@ -74,14 +73,16 @@ impl LayoutState {
         self.layout.clone()
     }
 
-    /// Updates positions for one or more Units during an active drag without pushing to undo yet.
-    ///
-    /// Coordinates are snapped to [`SCHEMATIC_GRID_MM`]. Returns `true` if any coordinate changed.
-    pub fn set_unit_positions_snapped(&mut self, updates: &[(String, f64, f64)]) -> bool {
+    /// Updates positions for one or more Units during an active drag, snapped to
+    /// [`SCHEMATIC_GRID_MM`]. Returns `true` if any coordinate changed beyond `1e-6` mm.
+    pub fn set_unit_positions_snapped<'a>(
+        &mut self,
+        updates: impl IntoIterator<Item = (&'a str, f64, f64)>,
+    ) -> bool {
         let mut changed = false;
         for (unit_id, raw_x, raw_y) in updates {
-            let x = snap_to_grid(*raw_x, SCHEMATIC_GRID_MM);
-            let y = snap_to_grid(*raw_y, SCHEMATIC_GRID_MM);
+            let x = snap_to_grid(raw_x, SCHEMATIC_GRID_MM);
+            let y = snap_to_grid(raw_y, SCHEMATIC_GRID_MM);
             if let Some(placement) = self.layout.units.get_mut(unit_id)
                 && ((placement.x - x).abs() > 1e-6 || (placement.y - y).abs() > 1e-6)
             {
@@ -97,44 +98,13 @@ impl LayoutState {
         changed
     }
 
-    /// Translates all specified Units by `(dx, dy)` in a single undoable step, snapped to grid.
-    pub fn move_units_by(&mut self, unit_ids: &[String], dx: f64, dy: f64) -> bool {
-        if unit_ids.is_empty() {
-            return false;
-        }
-        let before = self.layout.clone();
-        let updates: Vec<(String, f64, f64)> = unit_ids
-            .iter()
-            .filter_map(|id| {
-                self.layout
-                    .units
-                    .get(id)
-                    .map(|p| (id.clone(), p.x + dx, p.y + dy))
-            })
-            .collect();
-        if self.set_unit_positions_snapped(&updates) {
-            self.commit_drag_snapshot(before);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Commits a previously captured pre-drag snapshot onto the undo stack if the layout changed.
-    pub fn commit_drag_snapshot(&mut self, before: SheetLayout) {
-        if before != self.layout {
-            self.undo_stack.push(before);
-            self.redo_stack.clear();
-            self.dirty = true;
-        }
-    }
-
-    /// Rotates all specified Units counter-clockwise by 90 degrees (`R` key) as one undoable step.
+    /// Rotates all specified Units counter-clockwise by 90 degrees (`R` key).
+    ///
+    /// Undo/redo snapshots are managed by [`crate::session::DocumentSession::undo_history`].
     pub fn rotate_units(&mut self, unit_ids: &[String]) -> bool {
         if unit_ids.is_empty() {
             return false;
         }
-        let before = self.layout.clone();
         let mut changed = false;
         for unit_id in unit_ids {
             if let Some(placement) = self.layout.units.get_mut(unit_id) {
@@ -143,36 +113,10 @@ impl LayoutState {
             }
         }
         if changed {
-            self.undo_stack.push(before);
-            self.redo_stack.clear();
             self.dirty = true;
             self.version += 1;
         }
         changed
-    }
-
-    /// Undoes the most recent layout edit (`Cmd+Z`).
-    pub fn undo(&mut self) -> bool {
-        let Some(prev) = self.undo_stack.pop() else {
-            return false;
-        };
-        let current = std::mem::replace(&mut self.layout, prev);
-        self.redo_stack.push(current);
-        self.dirty = true;
-        self.version += 1;
-        true
-    }
-
-    /// Redoes the most recently undone layout edit (`Cmd+Shift+Z`).
-    pub fn redo(&mut self) -> bool {
-        let Some(next) = self.redo_stack.pop() else {
-            return false;
-        };
-        let current = std::mem::replace(&mut self.layout, next);
-        self.undo_stack.push(current);
-        self.dirty = true;
-        self.version += 1;
-        true
     }
 
     /// Atomically saves the current `SheetLayout` to `<board>.layout.yaml` via `CircuitStore`,
@@ -336,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn set_positions_commit_rotate_undo_redo_sync_replace_and_dirty() {
+    fn set_positions_rotate_sync_replace_and_dirty() {
         let mut circuit = Circuit::new("layout_ops");
         circuit.blocks.push(Block::new("B1", None, None));
         circuit
@@ -359,35 +303,17 @@ mod tests {
         assert!(!state.is_dirty());
 
         // Same snapped coordinates -> no change
-        assert!(!state.set_unit_positions_snapped(&[("unt_1".into(), 12.7, 25.4)]));
+        assert!(!state.set_unit_positions_snapped([("unt_1", 12.7, 25.4)]));
         assert_eq!(state.version(), 1);
 
         // Moving X only -> changed
-        let before = state.snapshot();
-        assert!(state.set_unit_positions_snapped(&[("unt_1".into(), 25.4, 25.4)]));
+        assert!(state.set_unit_positions_snapped([("unt_1", 25.4, 25.4)]));
         assert_eq!(state.version(), 2);
         assert!((state.placement("unt_1").unwrap().x - 25.4).abs() < 1e-6);
 
         // Moving Y only -> changed
-        assert!(state.set_unit_positions_snapped(&[("unt_1".into(), 25.4, 38.1)]));
+        assert!(state.set_unit_positions_snapped([("unt_1", 25.4, 38.1)]));
         assert_eq!(state.version(), 3);
-        assert!((state.placement("unt_1").unwrap().y - 38.1).abs() < 1e-6);
-
-        // commit_drag_snapshot with unchanged snapshot pushes nothing
-        let unchanged = state.snapshot();
-        state.commit_drag_snapshot(unchanged);
-        assert!(!state.undo());
-
-        // commit_drag_snapshot with actual pre-drag snapshot enables undo & redo
-        state.commit_drag_snapshot(before);
-        let v = state.version();
-        assert!(state.undo());
-        assert_eq!(state.version(), v + 1);
-        assert!((state.placement("unt_1").unwrap().x - 12.7).abs() < 1e-6);
-
-        let v = state.version();
-        assert!(state.redo());
-        assert_eq!(state.version(), v + 1);
         assert!((state.placement("unt_1").unwrap().y - 38.1).abs() < 1e-6);
 
         // rotate_units increments version by 1
@@ -500,7 +426,7 @@ mod tests {
             },
         );
         let mut state_x = LayoutState::from_circuit(&circuit, Some(existing));
-        assert!(!state_x.set_unit_positions_snapped(&[("unt_1".into(), 0.0, 0.0)]));
+        assert!(!state_x.set_unit_positions_snapped([("unt_1", 0.0, 0.0)]));
         assert!(!state_x.is_dirty());
         assert_eq!(state_x.version(), 1);
 
@@ -516,7 +442,7 @@ mod tests {
             },
         );
         let mut state_y = LayoutState::from_circuit(&circuit, Some(existing_y));
-        assert!(!state_y.set_unit_positions_snapped(&[("unt_1".into(), 0.0, 0.0)]));
+        assert!(!state_y.set_unit_positions_snapped([("unt_1", 0.0, 0.0)]));
         assert!(!state_y.is_dirty());
         assert_eq!(state_y.version(), 1);
     }

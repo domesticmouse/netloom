@@ -180,9 +180,15 @@ impl LiveGuiGateServer {
                             .map(|u| u.id.clone())
                             .expect("unit_id for refdes");
                         let before_layout = session.layout_state.snapshot();
-                        session
+                        let pos0 = session
                             .layout_state
-                            .move_units_by(std::slice::from_ref(&unit_id), dx, dy);
+                            .placement(&unit_id)
+                            .expect("unit placement");
+                        session.layout_state.set_unit_positions_snapped([(
+                            unit_id.as_str(),
+                            pos0.x + dx,
+                            pos0.y + dy,
+                        )]);
                         session.commit_layout_drag(before_layout);
                         session.rebuild_scene();
                         selection.select_unit(&unit_id, &comp_id, false);

@@ -359,11 +359,15 @@ fn incremental_cache_invalidation_reroutes_only_affected_nets_on_move_and_rotate
         .clone();
 
     // 1. Move U1A by a small delta: only U1A's nets (and any newly collided net) should re-route.
-    assert!(
-        loaded
-            .layout_state
-            .move_units_by(std::slice::from_ref(&u1a_id), 5.08, -2.54)
-    );
+    let u1a_pos = loaded
+        .layout_state
+        .placement(&u1a_id)
+        .expect("U1A placement");
+    assert!(loaded.layout_state.set_unit_positions_snapped([(
+        u1a_id.as_str(),
+        u1a_pos.x + 5.08,
+        u1a_pos.y - 2.54,
+    )]));
     let v2 = loaded.layout_state.version();
     assert!(v2 > v1);
 
