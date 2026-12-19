@@ -8,7 +8,7 @@ Core implementation of the native macOS `netloom-gui` desktop application and li
 
 ### Crate Root & CLI Entrypoint
 - `[lib.rs:pub mod ...]` Exports `pub mod`s `app`, `camera`, `canvas`, `drawers`, `focus`, `geometry`, `hud`, `ipc`, `launcher`, `layout_state`, `minimap`, `palette`, `router`, `scene`, `selection`, `session`, `viewport`, and `watcher`; `mod overlays;` is crate-private.
-- `[main.rs:main]` Binary entrypoint `fn main() -> Result<()>`; accepts optional positional `[main.rs:Cli::circuit]` (defaults to `[main.rs:DEFAULT_FIXTURE_CIRCUIT]`) and optional `[main.rs:Cli::ipc_socket]` (`--ipc-socket`) flag overriding `NETLOOM_IPC_SOCKET`.
+- `[main.rs:main]` Binary entrypoint `fn main() -> ExitCode` (with clap `version`); accepts optional positional `[main.rs:Cli::circuit]` (defaults to `netloom_core::persistence::DEFAULT_CIRCUIT_FILE` = `"main.circuit.yaml"`) and optional `[main.rs:Cli::ipc_socket]` (`--ipc-socket`) flag overriding `NETLOOM_IPC_SOCKET`. Uses `[main.rs:load_circuit_for_cli]` to validate paths via `CircuitStore::try_new`, open via `LoadedCircuit::open`, and emit formatted `stderr` diagnostics (with a shell-quoted `netloom init` hint exclusively on `NotFound`).
 
 ### Application View & Window Lifecycle (`app.rs`, private `overlays.rs`)
 - `[app.rs:LoadedCircuit]` `pub struct { store: CircuitStore, circuit: Circuit, symbols: SymbolLibrary, layout_state: LayoutState }` with `[app.rs:LoadedCircuit::open]`.

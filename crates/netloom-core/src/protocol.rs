@@ -1031,10 +1031,28 @@ pub struct ExportResult {
     pub bom_placements: Option<usize>,
 }
 
+/// Result payload for `netloom init`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InitResult {
+    /// Derived Circuit name (filename stem).
+    pub name: String,
+    /// Resolved path to `<circuit>.circuit.yaml`.
+    pub circuit_yaml: String,
+    /// Resolved path to `<circuit>.symbols.kicad_sym`.
+    pub symbols_kicad_sym: String,
+    /// Whether `<circuit>.symbols.kicad_sym` was newly created (`false` if adopted).
+    pub created_symbols: bool,
+    /// Pre-existing sibling files preserved when `--adopt` was passed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adopted_siblings: Vec<String>,
+}
+
 /// Typed payload carried inside a successful `Response`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ResponseData {
+    /// Result of `netloom init`.
+    Init(InitResult),
     /// Result of `Request::Batch`.
     Batch(BatchResult),
     /// Result of `Request::Describe`.

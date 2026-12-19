@@ -6,10 +6,23 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use tempfile::NamedTempFile;
+use thiserror::Error;
 
 use crate::error::CoreError;
 use crate::model::{Circuit, SheetLayout};
+use crate::path_safety::validate_path_segment;
 use crate::symbol::SymbolLibrary;
+
+/// Default circuit filename shared across `netloom` CLI, `netloom mcp`, and `netloom-gui`.
+pub const DEFAULT_CIRCUIT_FILE: &str = "main.circuit.yaml";
+
+/// Recognized sibling file suffixes stripped when resolving a Circuit stem.
+const CIRCUIT_SUFFIXES: &[&str] = &[
+    ".circuit.yaml.lock",
+    ".circuit.yaml",
+    ".symbols.kicad_sym",
+    ".layout.yaml",
+];
 
 /// Minimal valid KiCad 10 symbol library lockfile header for newly initialized Circuits.
 pub const EMPTY_SYMBOL_LIB: &str = "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"netloom\")\n\t(generator_version \"0.1\")\n)\n";
@@ -62,18 +75,11 @@ impl CircuitPaths {
 }
 
 fn strip_circuit_suffix(path: &Path) -> PathBuf {
-    const SUFFIXES: &[&str] = &[
-        ".circuit.yaml.lock",
-        ".circuit.yaml",
-        ".symbols.kicad_sym",
-        ".layout.yaml",
-    ];
-
     let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
         return path.to_path_buf();
     };
 
-    for suffix in SUFFIXES {
+    for suffix in CIRCUIT_SUFFIXES {
         if let Some(stripped) = file_name.strip_suffix(suffix) {
             return match path.parent() {
                 Some(parent) if !parent.as_os_str().is_empty() => parent.join(stripped),
@@ -83,6 +89,39 @@ fn strip_circuit_suffix(path: &Path) -> PathBuf {
     }
 
     path.to_path_buf()
+}
+
+/// Outcome of initializing a new Circuit workspace via [`CircuitStore::create_circuit`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedCircuit {
+    /// Newly initialized revision-0 Circuit.
+    pub circuit: Circuit,
+    /// Sibling files that already existed and were preserved (`adopt_siblings == true`).
+    pub adopted_siblings: Vec<PathBuf>,
+    /// Whether `<circuit>.symbols.kicad_sym` was newly written (`false` if an existing lockfile was adopted).
+    pub created_symbols: bool,
+}
+
+/// Structured errors returned by [`CircuitStore::create_circuit`].
+#[derive(Debug, Error)]
+pub enum CreateCircuitError {
+    /// `<circuit>.circuit.yaml` already exists on disk.
+    #[error("circuit already exists: {}", path.display())]
+    CircuitAlreadyExists {
+        /// Existing `<circuit>.circuit.yaml` path.
+        path: PathBuf,
+    },
+    /// One or more sibling files already exist while `<circuit>.circuit.yaml` is missing.
+    #[error("sibling files already exist for {}", circuit_yaml.display())]
+    ExistingSiblings {
+        /// Target `<circuit>.circuit.yaml` path that was not created.
+        circuit_yaml: PathBuf,
+        /// Existing sibling files found on disk.
+        siblings: Vec<PathBuf>,
+    },
+    /// Underlying persistence or I/O error.
+    #[error(transparent)]
+    Core(#[from] CoreError),
 }
 
 /// Locked, crash-safe persistence handle for a three-file Circuit workspace.
@@ -99,15 +138,145 @@ impl CircuitStore {
         }
     }
 
+    /// Validates `path` lexically and against existing directories before constructing a `CircuitStore`.
+    pub fn try_new(path: impl AsRef<Path>) -> Result<Self, CoreError> {
+        let raw = path.as_ref();
+        let raw_bytes = raw.as_os_str().as_encoded_bytes();
+        if raw_bytes.is_empty() {
+            return Err(CoreError::Validation(
+                "invalid circuit path: path must not be empty".to_owned(),
+            ));
+        }
+        if raw_bytes.ends_with(b"/") || raw_bytes.ends_with(b"\\") {
+            return Err(CoreError::Validation(format!(
+                "invalid circuit path '{}': must not end with a directory separator",
+                raw.display()
+            )));
+        }
+        let last_seg = raw_bytes
+            .rsplit(|&b| b == b'/' || b == b'\\')
+            .next()
+            .unwrap_or(raw_bytes);
+        if last_seg == b"." || last_seg == b".." {
+            return Err(CoreError::Validation(format!(
+                "invalid circuit path '{}': must not end with '.' or '..'",
+                raw.display()
+            )));
+        }
+        let Some(file_name) = raw.file_name().and_then(|n| n.to_str()) else {
+            return Err(CoreError::Validation(format!(
+                "invalid circuit path '{}': missing valid UTF-8 filename",
+                raw.display()
+            )));
+        };
+        let stem = CIRCUIT_SUFFIXES
+            .iter()
+            .find_map(|suffix| file_name.strip_suffix(suffix))
+            .unwrap_or(file_name);
+        validate_path_segment(stem, "circuit stem")?;
+
+        let paths = CircuitPaths::from_path(raw);
+        if fs::metadata(raw).is_ok_and(|m| m.is_dir()) {
+            return Err(CoreError::Validation(format!(
+                "invalid circuit path '{}': target is a directory",
+                raw.display()
+            )));
+        }
+        if fs::metadata(&paths.circuit_yaml).is_ok_and(|m| m.is_dir()) {
+            return Err(CoreError::Validation(format!(
+                "invalid circuit path '{}': '{}' is a directory",
+                raw.display(),
+                paths.circuit_yaml.display()
+            )));
+        }
+        Ok(Self { paths })
+    }
+
     /// Returns the resolved sibling paths for this Circuit.
     pub const fn paths(&self) -> &CircuitPaths {
         &self.paths
     }
 
     /// Loads `<board>.circuit.yaml` under a shared advisory lock (`File::lock_shared`).
+    ///
+    /// Checks existence before acquiring the lock so missing-file reads perform zero disk writes.
     pub fn load_circuit(&self) -> Result<Circuit, CoreError> {
+        if !self.paths.circuit_yaml.try_exists()? {
+            return Err(CoreError::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "circuit file not found: {}",
+                    self.paths.circuit_yaml.display()
+                ),
+            )));
+        }
         let _guard = self.acquire_shared_lock()?;
         self.load_circuit_unlocked()
+    }
+
+    /// Initializes a new revision-0 `<circuit>.circuit.yaml` and `<circuit>.symbols.kicad_sym`
+    /// under an exclusive advisory lock without overwriting an existing circuit.
+    ///
+    /// Performs a read-only pre-flight check before locking so rejections perform zero disk writes,
+    /// then re-checks inside the exclusive lock to prevent TOCTOU races.
+    pub fn create_circuit(
+        &self,
+        adopt_siblings: bool,
+    ) -> Result<CreatedCircuit, CreateCircuitError> {
+        self.check_creation_preconditions(adopt_siblings)?;
+        let _guard = self.acquire_exclusive_lock()?;
+        let (symbols_exists, adopted_siblings) =
+            self.check_creation_preconditions(adopt_siblings)?;
+
+        let created_symbols = !symbols_exists;
+        if created_symbols {
+            atomic_write(&self.paths.symbols_kicad_sym, EMPTY_SYMBOL_LIB.as_bytes())?;
+        }
+        let circuit = Circuit::new(self.paths.circuit_name());
+        self.save_circuit_unlocked(&circuit)?;
+
+        Ok(CreatedCircuit {
+            circuit,
+            adopted_siblings,
+            created_symbols,
+        })
+    }
+
+    fn check_creation_preconditions(
+        &self,
+        adopt_siblings: bool,
+    ) -> Result<(bool, Vec<PathBuf>), CreateCircuitError> {
+        if self
+            .paths
+            .circuit_yaml
+            .try_exists()
+            .map_err(CoreError::Io)?
+        {
+            return Err(CreateCircuitError::CircuitAlreadyExists {
+                path: self.paths.circuit_yaml.clone(),
+            });
+        }
+        let symbols_exists = self
+            .paths
+            .symbols_kicad_sym
+            .try_exists()
+            .map_err(CoreError::Io)?;
+        let layout_exists = self.paths.layout_yaml.try_exists().map_err(CoreError::Io)?;
+
+        let mut siblings = Vec::new();
+        if symbols_exists {
+            siblings.push(self.paths.symbols_kicad_sym.clone());
+        }
+        if layout_exists {
+            siblings.push(self.paths.layout_yaml.clone());
+        }
+        if !siblings.is_empty() && !adopt_siblings {
+            return Err(CreateCircuitError::ExistingSiblings {
+                circuit_yaml: self.paths.circuit_yaml.clone(),
+                siblings,
+            });
+        }
+        Ok((symbols_exists, siblings))
     }
 
     /// Saves `<board>.circuit.yaml` atomically under an exclusive advisory lock (`File::lock`).
@@ -436,5 +605,185 @@ mod tests {
         let target = dir.path().join("deep/nested/file.yaml");
         atomic_write(&target, b"hello").unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn try_new_validates_lexical_and_directory_paths() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Valid inputs: bare filename, stem, nested path, sibling suffix, spaces in stem
+        for ok_path in [
+            PathBuf::from(DEFAULT_CIRCUIT_FILE),
+            dir.path().join("vco"),
+            dir.path().join("boards/vco.circuit.yaml"),
+            dir.path().join("boards/vco.symbols.kicad_sym"),
+            dir.path().join("My Board.circuit.yaml"),
+        ] {
+            assert!(
+                CircuitStore::try_new(&ok_path).is_ok(),
+                "expected valid path: {}",
+                ok_path.display()
+            );
+        }
+
+        // Invalid lexical inputs
+        for bad in [
+            "",
+            ".",
+            "..",
+            "foo/.",
+            "foo/..",
+            "boards/",
+            "boards\\",
+            ".circuit.yaml",
+            "boards/.circuit.yaml",
+            "boards/..circuit.yaml",
+            "boards/ .circuit.yaml",
+            "boards/a:b.circuit.yaml",
+        ] {
+            let err =
+                CircuitStore::try_new(bad).expect_err(&format!("expected {bad:?} to be rejected"));
+            assert!(
+                matches!(err, CoreError::Validation(_)),
+                "expected Validation error for {bad:?}, got {err:?}"
+            );
+        }
+
+        // Existing directory at raw path
+        let sub = dir.path().join("existing_dir");
+        fs::create_dir(&sub).unwrap();
+        assert!(matches!(
+            CircuitStore::try_new(&sub),
+            Err(CoreError::Validation(_))
+        ));
+
+        // Existing directory at resolved .circuit.yaml path when given stem
+        let dir_as_circuit = dir.path().join("tricky.circuit.yaml");
+        fs::create_dir(&dir_as_circuit).unwrap();
+        assert!(matches!(
+            CircuitStore::try_new(dir.path().join("tricky")),
+            Err(CoreError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn load_circuit_missing_file_performs_zero_disk_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested_dir = dir.path().join("nonexistent_subdir");
+        let store = CircuitStore::try_new(nested_dir.join("main.circuit.yaml")).unwrap();
+
+        let err = store.load_circuit().unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Io(io_err) if io_err.kind() == io::ErrorKind::NotFound),
+            "expected NotFound, got {err:?}"
+        );
+        assert!(
+            !nested_dir.exists(),
+            "missing-file load_circuit must not create parent directories"
+        );
+        assert!(
+            !store.paths().lock_file.exists(),
+            "missing-file load_circuit must not create a .lock file"
+        );
+    }
+
+    #[test]
+    fn create_circuit_initializes_fresh_and_nested_and_guards_collisions_and_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Fresh creation in nested nonexistent directory
+        let nested = dir.path().join("boards/vco.circuit.yaml");
+        let store = CircuitStore::try_new(&nested).unwrap();
+        let created = store.create_circuit(false).unwrap();
+        assert_eq!(created.circuit.name, "vco");
+        assert_eq!(created.circuit.revision, 0);
+        assert!(created.created_symbols);
+        assert_eq!(created.adopted_siblings, Vec::<PathBuf>::new());
+        assert_eq!(store.load_circuit().unwrap().name, "vco");
+        assert_eq!(
+            store.load_symbols().unwrap().as_deref(),
+            Some(EMPTY_SYMBOL_LIB)
+        );
+
+        // 2. Colliding create_circuit fails with CircuitAlreadyExists without touching disk
+        let colliding_dir = dir.path().join("already");
+        fs::create_dir(&colliding_dir).unwrap();
+        let existing_yaml = colliding_dir.join("main.circuit.yaml");
+        let original = "schema_version: 1\nname: keep_me\nrevision: 3\n";
+        fs::write(&existing_yaml, original).unwrap();
+        let colliding_store = CircuitStore::try_new(&existing_yaml).unwrap();
+        let err = colliding_store.create_circuit(false).unwrap_err();
+        assert!(matches!(
+            err,
+            CreateCircuitError::CircuitAlreadyExists { .. }
+        ));
+        assert_eq!(fs::read_to_string(&existing_yaml).unwrap(), original);
+        assert!(
+            !colliding_store.paths().lock_file.exists(),
+            "pre-flight rejection must not create a .lock file"
+        );
+        // Even with adopt_siblings = true, existing .circuit.yaml must fail
+        assert!(matches!(
+            colliding_store.create_circuit(true),
+            Err(CreateCircuitError::CircuitAlreadyExists { .. })
+        ));
+
+        // 3. Existing sibling files rejected without adopt, zero .lock file created
+        let sib_dir = dir.path().join("siblings");
+        fs::create_dir(&sib_dir).unwrap();
+        let sib_store = CircuitStore::try_new(sib_dir.join("main.circuit.yaml")).unwrap();
+        let custom_lib = sample_library().to_kicad_sym();
+        fs::write(&sib_store.paths().symbols_kicad_sym, &custom_lib).unwrap();
+        let err = sib_store.create_circuit(false).unwrap_err();
+        match err {
+            CreateCircuitError::ExistingSiblings { siblings, .. } => {
+                assert_eq!(siblings, vec![sib_store.paths().symbols_kicad_sym.clone()]);
+            }
+            other => panic!("expected ExistingSiblings, got {other:?}"),
+        }
+        assert!(
+            !sib_store.paths().lock_file.exists(),
+            "ExistingSiblings rejection must not create a .lock file"
+        );
+        assert!(!sib_store.paths().circuit_yaml.exists());
+
+        // 4. Adopting existing sibling preserves custom symbols and writes .circuit.yaml
+        let adopted = sib_store.create_circuit(true).unwrap();
+        assert_eq!(adopted.circuit.name, "main");
+        assert!(!adopted.created_symbols);
+        assert_eq!(
+            adopted.adopted_siblings,
+            vec![sib_store.paths().symbols_kicad_sym.clone()]
+        );
+        assert_eq!(
+            fs::read_to_string(&sib_store.paths().symbols_kicad_sym).unwrap(),
+            custom_lib
+        );
+        assert!(sib_store.paths().circuit_yaml.exists());
+
+        // 5. Adopting existing .layout.yaml alone still writes EMPTY_SYMBOL_LIB
+        let layout_dir = dir.path().join("layout_only");
+        fs::create_dir(&layout_dir).unwrap();
+        let layout_store = CircuitStore::try_new(layout_dir.join("main.circuit.yaml")).unwrap();
+        let layout_content = "schema_version: 1\nunits: {}\n";
+        fs::write(&layout_store.paths().layout_yaml, layout_content).unwrap();
+        assert!(matches!(
+            layout_store.create_circuit(false),
+            Err(CreateCircuitError::ExistingSiblings { .. })
+        ));
+        let adopted_layout = layout_store.create_circuit(true).unwrap();
+        assert!(adopted_layout.created_symbols);
+        assert_eq!(
+            adopted_layout.adopted_siblings,
+            vec![layout_store.paths().layout_yaml.clone()]
+        );
+        assert_eq!(
+            layout_store.load_symbols().unwrap().as_deref(),
+            Some(EMPTY_SYMBOL_LIB)
+        );
+        assert_eq!(
+            fs::read_to_string(&layout_store.paths().layout_yaml).unwrap(),
+            layout_content
+        );
     }
 }
