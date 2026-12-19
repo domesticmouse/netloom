@@ -3,6 +3,8 @@
 //! - `Cmd+K` `gpui-kit` `Command` palette dialog
 //! - Slide-over **ERC Diagnostics / Waivers** and **Review Pins** overlay drawers
 
+use std::path::Path;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::{
@@ -22,7 +24,8 @@ use netloom_core::model::{AssemblyBucket, PinState};
 use crate::app::{DismissOverlay, SchematicView};
 use crate::drawers::{ActiveDrawer, ErcFilter, ReviewPinFilter, describe_review_target};
 use crate::focus::{FocusTarget, resolve_erc_diagnostic_target, resolve_review_pin_target};
-use crate::hud::{PartDetailsProjection, open_external_url, open_local_datasheet};
+use crate::hud::PartDetailsProjection;
+use crate::launcher::{launch_external_url_async, launch_local_datasheet_async};
 use crate::palette::{PaletteAction, PaletteGroup, PaletteIndex};
 
 fn occlude_overlay(el: Stateful<Div>) -> Stateful<Div> {
@@ -210,11 +213,7 @@ impl SchematicView {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render_part_details_hud(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let board_dir = self.session.store.paths().circuit_yaml.parent();
-        let proj = PartDetailsProjection::from_selection(
-            &self.session.circuit,
-            &self.selection,
-            board_dir,
-        )?;
+        let proj = PartDetailsProjection::from_selection(&self.session.circuit, &self.selection)?;
 
         let bg = cx.theme().popover;
         let border = cx.theme().border;
@@ -319,7 +318,7 @@ impl SchematicView {
             );
         }
 
-        let sourcing_section = Self::render_sourcing_section(&proj, cx);
+        let sourcing_section = Self::render_sourcing_section(&proj, board_dir, cx);
 
         let container = occlude_overlay(div().id("part-details-hud"))
             .absolute()
@@ -445,7 +444,11 @@ impl SchematicView {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn render_sourcing_section(proj: &PartDetailsProjection, cx: &mut Context<Self>) -> Div {
+    fn render_sourcing_section(
+        proj: &PartDetailsProjection,
+        board_dir: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let s = &proj.sourcing;
@@ -493,50 +496,62 @@ impl SchematicView {
                     .label("Product Page")
                     .tooltip(url.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        match open_external_url(&url) {
-                            Ok(()) => {
-                                this.status_message = Some(format!("Opened {url}"));
-                            }
-                            Err(err) => {
-                                this.status_message = Some(format!("Open URL failed: {err}"));
-                            }
-                        }
+                        let token = this.set_status_message(Some(format!("Opening {url}")));
                         cx.notify();
+                        let rx = launch_external_url_async(url.clone());
+                        let display_url = url.clone();
+                        cx.spawn(async move |view, cx| {
+                            let msg = match rx.await {
+                                Ok(Ok(())) => format!("Opened {display_url}"),
+                                Ok(Err(err)) => format!("Open URL failed: {err}"),
+                                Err(_) => "Open URL failed: launcher worker exited unexpectedly"
+                                    .to_owned(),
+                            };
+                            let _ = view.update(cx, |this, cx| {
+                                if this.update_status_if_current(token, msg) {
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
                     })),
             );
         }
-        if let Some(local_path) = s.resolved_datasheet_path.clone() {
-            let label = if s.datasheet_exists {
-                "Open Datasheet"
-            } else {
-                "Datasheet (missing)"
-            };
-            let tip = s
-                .datasheet_path
-                .clone()
-                .unwrap_or_else(|| local_path.display().to_string());
+        if let Some(raw_path) = s.datasheet_path.clone() {
+            let board_dir = board_dir.map(Path::to_path_buf);
             link_buttons.push(
                 Button::new("hud-open-local-datasheet")
                     .xsmall()
-                    .when(s.datasheet_exists, Button::primary)
-                    .when(!s.datasheet_exists, Button::outline)
+                    .primary()
                     .icon(Icon::new(IconName::FileText))
-                    .label(label)
-                    .tooltip(tip)
+                    .label("Open Datasheet")
+                    .tooltip(raw_path.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        match open_local_datasheet(&local_path) {
-                            Ok(()) => {
-                                this.status_message =
-                                    Some(format!("Opened datasheet {}", local_path.display()));
-                            }
-                            Err(err) => {
-                                this.status_message = Some(format!("Datasheet open failed: {err}"));
-                            }
-                        }
+                        let token =
+                            this.set_status_message(Some(format!("Opening datasheet {raw_path}")));
                         cx.notify();
+                        let rx = launch_local_datasheet_async(raw_path.clone(), board_dir.clone());
+                        let display_path = raw_path.clone();
+                        cx.spawn(async move |view, cx| {
+                            let msg = match rx.await {
+                                Ok(Ok(())) => format!("Opened datasheet {display_path}"),
+                                Ok(Err(err)) => format!("Datasheet open failed: {err}"),
+                                Err(_) => {
+                                    "Datasheet open failed: launcher worker exited unexpectedly"
+                                        .to_owned()
+                                }
+                            };
+                            let _ = view.update(cx, |this, cx| {
+                                if this.update_status_if_current(token, msg) {
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
                     })),
             );
-        } else if let Some(ds_url) = s.datasheet_url.clone() {
+        }
+        if let Some(ds_url) = s.datasheet_url.clone() {
             link_buttons.push(
                 Button::new("hud-open-datasheet-url")
                     .xsmall()
@@ -545,15 +560,24 @@ impl SchematicView {
                     .label("Datasheet URL")
                     .tooltip(ds_url.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        match open_external_url(&ds_url) {
-                            Ok(()) => {
-                                this.status_message = Some(format!("Opened {ds_url}"));
-                            }
-                            Err(err) => {
-                                this.status_message = Some(format!("Open URL failed: {err}"));
-                            }
-                        }
+                        let token = this.set_status_message(Some(format!("Opening {ds_url}")));
                         cx.notify();
+                        let rx = launch_external_url_async(ds_url.clone());
+                        let display_url = ds_url.clone();
+                        cx.spawn(async move |view, cx| {
+                            let msg = match rx.await {
+                                Ok(Ok(())) => format!("Opened {display_url}"),
+                                Ok(Err(err)) => format!("Open URL failed: {err}"),
+                                Err(_) => "Open URL failed: launcher worker exited unexpectedly"
+                                    .to_owned(),
+                            };
+                            let _ = view.update(cx, |this, cx| {
+                                if this.update_status_if_current(token, msg) {
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
                     })),
             );
         }

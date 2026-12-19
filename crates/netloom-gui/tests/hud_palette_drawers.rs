@@ -25,7 +25,8 @@ use netloom_gui::drawers::{
 use netloom_gui::focus::{
     FocusTarget, apply_focus_target, resolve_erc_diagnostic_target, resolve_review_pin_target,
 };
-use netloom_gui::hud::{PartDetailsProjection, open_external_url, open_local_datasheet};
+use netloom_gui::hud::PartDetailsProjection;
+use netloom_gui::launcher::{LaunchError, validate_external_url, validate_local_datasheet};
 use netloom_gui::palette::{PaletteAction, PaletteGroup, PaletteIndex, ThemeChoice};
 use netloom_gui::scene::SceneCache;
 use netloom_gui::selection::{PinRef, SelectionState};
@@ -51,7 +52,6 @@ fn load_u1_fixture() -> (LoadedCircuit, SceneCache) {
 fn hud_projection_covers_all_four_assembly_buckets_on_u1_fixture() {
     let (board, _scene) = load_u1_fixture();
     let circuit = &board.circuit;
-    let board_dir = board.store.paths().circuit_yaml.parent();
 
     // 1. extended_smd: U1 (multi-unit TL074HIDR)
     let u1 = circuit
@@ -77,7 +77,7 @@ fn hud_projection_covers_all_four_assembly_buckets_on_u1_fixture() {
         net_name: Some("NET_U1A_POS".to_owned()),
     });
 
-    let u1_proj = PartDetailsProjection::from_selection(circuit, &sel, board_dir)
+    let u1_proj = PartDetailsProjection::from_selection(circuit, &sel)
         .expect("HUD projection for selected U1A pin");
     assert_eq!(u1_proj.refdes, "U1");
     assert_eq!(u1_proj.display_refdes, "U1A");
@@ -103,7 +103,7 @@ fn hud_projection_covers_all_four_assembly_buckets_on_u1_fixture() {
     assert!(u1_proj.sourcing.notes.is_some());
 
     // 2. basic_smd: R1
-    let r1_proj = PartDetailsProjection::for_component(circuit, "R1", None, None, board_dir)
+    let r1_proj = PartDetailsProjection::for_component(circuit, "R1", None, None)
         .expect("HUD projection for R1");
     assert_eq!(r1_proj.assembly_bucket, AssemblyBucket::BasicSmd);
     assert_eq!(r1_proj.assembly_bucket_label, "Basic SMD");
@@ -113,7 +113,7 @@ fn hud_projection_covers_all_four_assembly_buckets_on_u1_fixture() {
     assert_eq!(r1_proj.pins.len(), 2);
 
     // 3. manual_tht: J1 (Thonk) and J_PWR (Tayda)
-    let j1_proj = PartDetailsProjection::for_component(circuit, "J1", None, None, board_dir)
+    let j1_proj = PartDetailsProjection::for_component(circuit, "J1", None, None)
         .expect("HUD projection for J1");
     assert_eq!(j1_proj.assembly_bucket, AssemblyBucket::ManualTht);
     assert_eq!(j1_proj.assembly_bucket_label, "Manual THT");
@@ -122,7 +122,7 @@ fn hud_projection_covers_all_four_assembly_buckets_on_u1_fixture() {
     assert!(j1_proj.sourcing.product_url.is_some());
     assert_eq!(j1_proj.pins.len(), 3);
 
-    let jpwr_proj = PartDetailsProjection::for_component(circuit, "J_PWR", None, None, board_dir)
+    let jpwr_proj = PartDetailsProjection::for_component(circuit, "J_PWR", None, None)
         .expect("HUD projection for J_PWR");
     assert_eq!(jpwr_proj.assembly_bucket, AssemblyBucket::ManualTht);
     assert_eq!(jpwr_proj.sourcing.vendor.as_deref(), Some("Tayda"));
@@ -134,9 +134,8 @@ fn hud_projection_covers_all_four_assembly_buckets_on_u1_fixture() {
         .iter()
         .find(|c| c.assembly_bucket == AssemblyBucket::Dnp)
         .expect("at least one DNP component in U1 fixture");
-    let dnp_proj =
-        PartDetailsProjection::for_component(circuit, &dnp_comp.id, None, None, board_dir)
-            .expect("HUD projection for DNP component");
+    let dnp_proj = PartDetailsProjection::for_component(circuit, &dnp_comp.id, None, None)
+        .expect("HUD projection for DNP component");
     assert_eq!(dnp_proj.assembly_bucket, AssemblyBucket::Dnp);
     assert_eq!(dnp_proj.assembly_bucket_label, "DNP");
     assert_eq!(dnp_proj.primary_block.as_deref(), Some("test_points"));
@@ -144,13 +143,18 @@ fn hud_projection_covers_all_four_assembly_buckets_on_u1_fixture() {
 }
 
 #[test]
-fn hud_resolves_local_datasheet_path_and_validates_external_targets() {
+fn hud_projects_datasheet_path_and_launcher_validates_targets() {
     let (mut board, _scene) = load_u1_fixture();
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ds_dir = tmp.path().join("datasheets");
+    let outer = tempfile::tempdir().expect("outer tempdir");
+    let project_dir = outer.path().join("project");
+    let ds_dir = project_dir.join("datasheets");
     fs::create_dir_all(&ds_dir).expect("create datasheets dir");
     let pdf_path = ds_dir.join("C2878713.pdf");
     fs::write(&pdf_path, b"%PDF-1.4\n").expect("write dummy pdf");
+    let script_path = ds_dir.join("run.command");
+    fs::write(&script_path, b"#!/bin/sh\n").expect("write dummy script");
+    let outside_pdf = outer.path().join("secret.pdf");
+    fs::write(&outside_pdf, b"%PDF-1.4\n").expect("write outside pdf");
 
     let u1 = board
         .circuit
@@ -160,22 +164,69 @@ fn hud_resolves_local_datasheet_path_and_validates_external_targets() {
         .expect("U1");
     u1.sourcing.datasheet_path = Some("datasheets/C2878713.pdf".to_owned());
 
-    let proj =
-        PartDetailsProjection::for_component(&board.circuit, "U1", None, None, Some(tmp.path()))
-            .expect("U1 projection");
+    let proj = PartDetailsProjection::for_component(&board.circuit, "U1", None, None)
+        .expect("U1 projection");
     assert_eq!(
-        proj.sourcing.resolved_datasheet_path.as_deref(),
-        Some(pdf_path.as_path())
+        proj.sourcing.datasheet_path.as_deref(),
+        Some("datasheets/C2878713.pdf")
     );
-    assert!(proj.sourcing.datasheet_exists);
 
-    // Missing local datasheet returns a clear error instead of panicking.
-    let missing = tmp.path().join("datasheets/does-not-exist.pdf");
-    assert!(open_local_datasheet(&missing).is_err());
+    // Valid relative PDF inside project directory succeeds.
+    let validated = validate_local_datasheet("datasheets/C2878713.pdf", Some(&project_dir))
+        .expect("valid relative PDF");
+    assert_eq!(validated.as_path(), fs::canonicalize(&pdf_path).unwrap());
 
-    // Non-HTTP(S) URLs are rejected safely.
-    assert!(open_external_url("javascript:alert(1)").is_err());
-    assert!(open_external_url("file:///etc/passwd").is_err());
+    // Missing file, missing project dir, absolute path, traversal, and non-PDF are rejected.
+    assert!(matches!(
+        validate_local_datasheet("datasheets/does-not-exist.pdf", Some(&project_dir)),
+        Err(LaunchError::DatasheetNotFound { .. })
+    ));
+    assert!(matches!(
+        validate_local_datasheet("datasheets/C2878713.pdf", None),
+        Err(LaunchError::MissingProjectDir)
+    ));
+    assert!(matches!(
+        validate_local_datasheet("/etc/passwd.pdf", Some(&project_dir)),
+        Err(LaunchError::AbsoluteDatasheetPath { .. })
+    ));
+    assert!(matches!(
+        validate_local_datasheet("../secret.pdf", Some(&project_dir)),
+        Err(LaunchError::PathOutsideProject { .. })
+    ));
+    assert!(matches!(
+        validate_local_datasheet("datasheets/run.command", Some(&project_dir)),
+        Err(LaunchError::UnsupportedExtension { .. })
+    ));
+
+    #[cfg(unix)]
+    {
+        let escaping = ds_dir.join("escape.pdf");
+        std::os::unix::fs::symlink(&outside_pdf, &escaping).expect("create escaping symlink");
+        assert!(matches!(
+            validate_local_datasheet("datasheets/escape.pdf", Some(&project_dir)),
+            Err(LaunchError::PathOutsideProject { .. })
+        ));
+    }
+
+    // Invalid external URLs are rejected safely.
+    for bad in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "https://",
+        "https://:8080/foo",
+        "https://example.com/\nfoo",
+    ] {
+        assert!(matches!(
+            validate_external_url(bad),
+            Err(LaunchError::InvalidUrl { .. })
+        ));
+    }
+    assert_eq!(
+        validate_external_url("https://lcsc.com/product-detail/C2878713.html")
+            .expect("valid https url")
+            .as_str(),
+        "https://lcsc.com/product-detail/C2878713.html"
+    );
 }
 
 #[test]

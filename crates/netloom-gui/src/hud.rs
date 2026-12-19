@@ -1,4 +1,4 @@
-//! Floating Part Details HUD data projection and external link/datasheet launcher.
+//! Floating Part Details HUD data projection.
 //!
 //! Projects the currently selected Component, Unit, or Pin from the layout-free `Circuit`
 //! into a deterministic, UI-ready view model covering refdes, value, footprint, Block(s),
@@ -6,10 +6,7 @@
 //! `vendor_sku`, `product_url`, local `datasheet_path`, `datasheet_url`, and `notes`).
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use anyhow::{Context as _, Result, bail};
 use netloom_core::model::{AssemblyBucket, Circuit, PinElectricalType, PinState};
 
 use crate::focus::format_unit_display_refdes;
@@ -80,10 +77,6 @@ pub struct SourcingProjection {
     pub datasheet_url: Option<String>,
     /// Optional workspace-relative local datasheet path (e.g., `"datasheets/C2878713.pdf"`).
     pub datasheet_path: Option<String>,
-    /// Absolute or board-relative resolved local datasheet path ready for OS open.
-    pub resolved_datasheet_path: Option<PathBuf>,
-    /// `true` when `resolved_datasheet_path` points to an existing local file on disk.
-    pub datasheet_exists: bool,
     /// Optional engineering or pinout notes.
     pub notes: Option<String>,
 }
@@ -142,11 +135,7 @@ pub struct PartDetailsProjection {
 impl PartDetailsProjection {
     /// Projects the current [`SelectionState`] onto a [`PartDetailsProjection`], if a Component,
     /// Unit, or Pin is selected.
-    pub fn from_selection(
-        circuit: &Circuit,
-        selection: &SelectionState,
-        board_dir: Option<&Path>,
-    ) -> Option<Self> {
+    pub fn from_selection(circuit: &Circuit, selection: &SelectionState) -> Option<Self> {
         let component_id = selection.selected_component.as_deref()?;
         let selected_unit_id = if let Some(pin) = &selection.selected_pin {
             Some(pin.unit_id.as_str())
@@ -160,13 +149,7 @@ impl PartDetailsProjection {
             .as_ref()
             .map(|p| p.pin_number.as_str());
 
-        Self::for_component(
-            circuit,
-            component_id,
-            selected_unit_id,
-            selected_pin_number,
-            board_dir,
-        )
+        Self::for_component(circuit, component_id, selected_unit_id, selected_pin_number)
     }
 
     /// Projects a specific Component (addressed by `Component::id` or `refdes`) into a
@@ -176,7 +159,6 @@ impl PartDetailsProjection {
         component_id_or_refdes: &str,
         selected_unit_id: Option<&str>,
         selected_pin_number: Option<&str>,
-        board_dir: Option<&Path>,
     ) -> Option<Self> {
         let comp = circuit
             .components
@@ -236,18 +218,6 @@ impl PartDetailsProjection {
             }
         }
 
-        let resolved_datasheet_path = comp.sourcing.datasheet_path.as_deref().map(|raw| {
-            let p = PathBuf::from(raw);
-            if p.is_absolute() {
-                p
-            } else if let Some(dir) = board_dir {
-                dir.join(p)
-            } else {
-                p
-            }
-        });
-        let datasheet_exists = resolved_datasheet_path.as_deref().is_some_and(Path::exists);
-
         let sourcing = SourcingProjection {
             lcsc: comp.sourcing.lcsc.clone(),
             mpn: comp.sourcing.mpn.clone(),
@@ -257,8 +227,6 @@ impl PartDetailsProjection {
             product_url: comp.sourcing.product_url.clone(),
             datasheet_url: comp.sourcing.datasheet_url.clone(),
             datasheet_path: comp.sourcing.datasheet_path.clone(),
-            resolved_datasheet_path,
-            datasheet_exists,
             notes: comp.sourcing.notes.clone(),
         };
 
@@ -280,35 +248,4 @@ impl PartDetailsProjection {
             sourcing,
         })
     }
-}
-
-/// Opens a local datasheet PDF path using the macOS default viewer (`open`).
-pub fn open_local_datasheet(path: &Path) -> Result<()> {
-    if !path.exists() {
-        bail!("local datasheet not found at {}", path.display());
-    }
-    let status = Command::new("open")
-        .arg(path)
-        .status()
-        .with_context(|| format!("failed to launch viewer for {}", path.display()))?;
-    if !status.success() {
-        bail!("viewer exited with status {status} for {}", path.display());
-    }
-    Ok(())
-}
-
-/// Opens a `product_url` (or `datasheet_url`) in the system web browser (`open` on macOS).
-pub fn open_external_url(url: &str) -> Result<()> {
-    let trimmed = url.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        bail!("refusing to open non-HTTP(S) URL: {trimmed}");
-    }
-    let status = Command::new("open")
-        .arg(trimmed)
-        .status()
-        .with_context(|| format!("failed to open URL {trimmed}"))?;
-    if !status.success() {
-        bail!("browser launcher exited with status {status} for {trimmed}");
-    }
-    Ok(())
 }

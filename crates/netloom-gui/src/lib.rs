@@ -10,6 +10,7 @@ pub mod focus;
 pub mod geometry;
 pub mod hud;
 pub mod ipc;
+pub mod launcher;
 pub mod layout_state;
 pub mod minimap;
 mod overlays;

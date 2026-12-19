@@ -147,6 +147,36 @@ enum DragMode {
     },
 }
 
+/// Generation-guarded HUD status message state.
+///
+/// Each write increments `generation` so stale asynchronous completions (such as off-thread
+/// datasheet or URL launches) cannot overwrite newer status updates.
+#[derive(Debug, Default)]
+pub(crate) struct StatusMessageState {
+    message: Option<String>,
+    generation: u64,
+}
+
+impl StatusMessageState {
+    pub(crate) fn set(&mut self, msg: Option<String>) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.message = msg;
+        self.generation
+    }
+
+    pub(crate) fn update_if_current(&mut self, token: u64, msg: String) -> bool {
+        if self.generation != token {
+            return false;
+        }
+        self.message = Some(msg);
+        true
+    }
+
+    pub(crate) fn as_deref(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+}
+
 /// Full-bleed interactive schematic view (ADR-0005: zero `DockArea` split panes).
 pub struct SchematicView {
     pub(crate) session: DocumentSession,
@@ -164,7 +194,7 @@ pub struct SchematicView {
     pub(crate) review_body_input: Entity<InputState>,
     pub(crate) reply_body_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
-    pub(crate) status_message: Option<String>,
+    status: StatusMessageState,
     pub(crate) focus_handle: FocusHandle,
 }
 
@@ -236,9 +266,17 @@ impl SchematicView {
             review_body_input,
             reply_body_input,
             _subscriptions: vec![sub_waiver, sub_review, sub_reply],
-            status_message: None,
+            status: StatusMessageState::default(),
             focus_handle: cx.focus_handle(),
         }
+    }
+
+    pub(crate) fn set_status_message(&mut self, msg: Option<String>) -> u64 {
+        self.status.set(msg)
+    }
+
+    pub(crate) fn update_status_if_current(&mut self, token: u64, msg: String) -> bool {
+        self.status.update_if_current(token, msg)
     }
 
     fn current_viewport_wh(&self) -> (f64, f64) {
@@ -269,55 +307,58 @@ impl SchematicView {
             match &resp.data {
                 Some(ResponseData::Batch(batch)) => {
                     self.drawers.refresh_erc(&self.session.circuit);
-                    self.status_message = Some(format!(
+                    self.set_status_message(Some(format!(
                         "Live IPC batch ({} op{}, rev {}) — Cmd+Z to undo",
                         batch.applied_ops,
                         if batch.applied_ops == 1 { "" } else { "s" },
                         batch.revision
-                    ));
+                    )));
                 }
                 Some(ResponseData::ReviewPin(pin)) => {
                     self.drawers.refresh_erc(&self.session.circuit);
-                    self.status_message = Some(format!("Live IPC updated Review Pin {}", pin.id));
+                    self.set_status_message(Some(format!(
+                        "Live IPC updated Review Pin {}",
+                        pin.id
+                    )));
                 }
                 Some(ResponseData::SymbolRefresh(report)) => {
-                    self.status_message = Some(format!(
+                    self.set_status_message(Some(format!(
                         "Live IPC refreshed {} symbol(s)",
                         report.total_locked
-                    ));
+                    )));
                 }
                 Some(ResponseData::Save(save)) => {
-                    self.status_message = Some(if save.saved {
+                    self.set_status_message(Some(if save.saved {
                         format!("Saved {} via IPC", save.saved_files.join(" & "))
                     } else {
                         "Already saved".to_owned()
-                    });
+                    }));
                 }
                 Some(ResponseData::Export(export)) => {
-                    self.status_message = Some(format!(
+                    self.set_status_message(Some(format!(
                         "Exported {} artifact(s) to {} via IPC",
                         export.artifacts.len(),
                         export.out_dir
-                    ));
+                    )));
                 }
                 Some(ResponseData::ViewportFocus(focus)) => {
                     if let Some(target) = &focus.target {
                         self.initial_fit_done = true;
-                        self.status_message = Some(format!(
+                        self.set_status_message(Some(format!(
                             "Focused {} {} via IPC",
                             target.kind.as_str(),
                             target.label
-                        ));
+                        )));
                     }
                 }
                 Some(ResponseData::ViewportHighlight(hl)) => {
-                    self.status_message = Some(if hl.cleared {
+                    self.set_status_message(Some(if hl.cleared {
                         "Cleared viewport highlights via IPC".to_owned()
                     } else {
                         let labels: Vec<&str> =
                             hl.targets.iter().map(|t| t.label.as_str()).collect();
                         format!("Highlighted {} via IPC", labels.join(", "))
-                    });
+                    }));
                 }
                 _ => {}
             }
@@ -340,16 +381,18 @@ impl SchematicView {
                 self.drawers.new_review_pin_draft = None;
                 self.drawers.reply_draft = None;
                 self.drawers.refresh_erc(&self.session.circuit);
-                self.status_message =
-                    Some(format!("Reloaded {} from disk", changed_files.join(", ")));
+                self.set_status_message(Some(format!(
+                    "Reloaded {} from disk",
+                    changed_files.join(", ")
+                )));
                 cx.notify();
             }
             ExternalSyncAction::ConflictDetected(conflict) => {
-                self.status_message = Some(format!("External conflict: {}", conflict.summary()));
+                self.set_status_message(Some(format!("External conflict: {}", conflict.summary())));
                 cx.notify();
             }
             ExternalSyncAction::ReadError(err) => {
-                self.status_message = Some(format!("External reload skipped: {err}"));
+                self.set_status_message(Some(format!("External reload skipped: {err}")));
                 cx.notify();
             }
         }
@@ -364,10 +407,10 @@ impl SchematicView {
                 self.drawers.new_review_pin_draft = None;
                 self.drawers.reply_draft = None;
                 self.drawers.refresh_erc(&self.session.circuit);
-                self.status_message = Some("Reloaded from disk".to_owned());
+                self.set_status_message(Some("Reloaded from disk".to_owned()));
             }
             Err(err) => {
-                self.status_message = Some(format!("Reload failed: {err}"));
+                self.set_status_message(Some(format!("Reload failed: {err}")));
             }
         }
         cx.notify();
@@ -376,8 +419,9 @@ impl SchematicView {
     /// Dismisses the conflict banner while preserving all unsaved local edits intact.
     pub(crate) fn handle_conflict_keep_local(&mut self, cx: &mut Context<Self>) {
         if self.session.resolve_conflict_keep_local() {
-            self.status_message =
-                Some("Kept local changes — press Cmd+S to overwrite disk".to_owned());
+            self.set_status_message(Some(
+                "Kept local changes — press Cmd+S to overwrite disk".to_owned(),
+            ));
             cx.notify();
         }
     }
@@ -461,9 +505,9 @@ impl SchematicView {
             h,
             target,
         ) {
-            self.status_message = None;
+            self.set_status_message(None);
         } else {
-            self.status_message = Some("Target has no placed geometry on canvas".to_owned());
+            self.set_status_message(Some("Target has no placed geometry on canvas".to_owned()));
         }
         cx.notify();
     }
@@ -539,13 +583,13 @@ impl SchematicView {
             Ok(msg) => {
                 self.session
                     .record_circuit_edit(before_circuit, "ERC waiver");
-                self.status_message = Some(msg);
+                self.set_status_message(Some(msg));
                 self.waiver_rationale_input
                     .update(cx, |inp, cx| inp.set_value("", window, cx));
                 self.focus_handle.focus(window, cx);
             }
             Err(err) => {
-                self.status_message = Some(err);
+                self.set_status_message(Some(err));
             }
         }
         cx.notify();
@@ -587,13 +631,13 @@ impl SchematicView {
             Ok(pin) => {
                 self.session
                     .record_circuit_edit(before_circuit, "new review pin");
-                self.status_message = Some(format!("Created Review Pin {}", pin.id));
+                self.set_status_message(Some(format!("Created Review Pin {}", pin.id)));
                 self.review_body_input
                     .update(cx, |inp, cx| inp.set_value("", window, cx));
                 self.focus_handle.focus(window, cx);
             }
             Err(err) => {
-                self.status_message = Some(err);
+                self.set_status_message(Some(err));
             }
         }
         cx.notify();
@@ -634,13 +678,13 @@ impl SchematicView {
             Ok(pin) => {
                 self.session
                     .record_circuit_edit(before_circuit, "review pin reply");
-                self.status_message = Some(format!("Replied to {}", pin.id));
+                self.set_status_message(Some(format!("Replied to {}", pin.id)));
                 self.reply_body_input
                     .update(cx, |inp, cx| inp.set_value("", window, cx));
                 self.focus_handle.focus(window, cx);
             }
             Err(err) => {
-                self.status_message = Some(err);
+                self.set_status_message(Some(err));
             }
         }
         cx.notify();
@@ -664,10 +708,10 @@ impl SchematicView {
                 self.session
                     .record_circuit_edit(before_circuit, "review pin resolve");
                 let verb = if pin.resolved { "Resolved" } else { "Reopened" };
-                self.status_message = Some(format!("{verb} {}", pin.id));
+                self.set_status_message(Some(format!("{verb} {}", pin.id)));
             }
             Err(err) => {
-                self.status_message = Some(err);
+                self.set_status_message(Some(err));
             }
         }
         cx.notify();
@@ -681,21 +725,21 @@ impl SchematicView {
         }
         self.selection.clear();
         self.drag_mode = None;
-        self.status_message = None;
+        self.set_status_message(None);
         cx.notify();
     }
 
     fn handle_save(&mut self, cx: &mut Context<Self>) {
         match self.session.save_to_disk() {
             Ok(result) => {
-                self.status_message = Some(if result.saved {
+                self.set_status_message(Some(if result.saved {
                     format!("Saved {}", result.saved_files.join(" & "))
                 } else {
                     "Already saved".to_owned()
-                });
+                }));
             }
             Err(err) => {
-                self.status_message = Some(format!("Save failed: {err}"));
+                self.set_status_message(Some(format!("Save failed: {err}")));
             }
         }
         cx.notify();
@@ -713,10 +757,10 @@ impl SchematicView {
                             .map_or_else(|| a.path.clone(), |n| n.to_string_lossy().into_owned())
                     })
                     .collect();
-                self.status_message = Some(format!("Exported {}", files.join(" & ")));
+                self.set_status_message(Some(format!("Exported {}", files.join(" & "))));
             }
             Err(err) => {
-                self.status_message = Some(format!("Export failed: {err}"));
+                self.set_status_message(Some(format!("Export failed: {err}")));
             }
         }
         cx.notify();
@@ -728,11 +772,11 @@ impl SchematicView {
         }
         let ids: Vec<String> = self.selection.selected_units.iter().cloned().collect();
         if self.session.rotate_units(&ids) {
-            self.status_message = Some(format!(
+            self.set_status_message(Some(format!(
                 "Rotated {} unit{}",
                 ids.len(),
                 if ids.len() == 1 { "" } else { "s" }
-            ));
+            )));
             cx.notify();
         }
     }
@@ -740,7 +784,7 @@ impl SchematicView {
     fn handle_undo(&mut self, cx: &mut Context<Self>) {
         if let Some(label) = self.session.undo() {
             self.drawers.refresh_erc(&self.session.circuit);
-            self.status_message = Some(format!("Undid {label}"));
+            self.set_status_message(Some(format!("Undid {label}")));
             cx.notify();
         }
     }
@@ -748,7 +792,7 @@ impl SchematicView {
     fn handle_redo(&mut self, cx: &mut Context<Self>) {
         if let Some(label) = self.session.redo() {
             self.drawers.refresh_erc(&self.session.circuit);
-            self.status_message = Some(format!("Redid {label}"));
+            self.set_status_message(Some(format!("Redid {label}")));
             cx.notify();
         }
     }
@@ -760,7 +804,7 @@ impl SchematicView {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
-        self.status_message = None;
+        self.set_status_message(None);
 
         if event.button == MouseButton::Middle {
             self.drag_mode = Some(DragMode::Pan {
@@ -1108,7 +1152,7 @@ impl SchematicView {
                     .child(board_label),
             )
             .child(div().text_xs().text_color(muted).child(stats_label))
-            .when_some(self.status_message.clone(), |el, msg| {
+            .when_some(self.status.as_deref().map(str::to_owned), |el, msg| {
                 el.child(
                     div()
                         .text_xs()
@@ -1579,7 +1623,7 @@ pub fn run_app_with_socket(board: LoadedCircuit, ipc_socket: Option<PathBuf>) {
                 Err(err) => {
                     eprintln!("netloom-gui: IPC server unavailable: {err}");
                     view.update(cx, |v, _| {
-                        v.status_message = Some(format!("IPC disabled: {err}"));
+                        v.set_status_message(Some(format!("IPC disabled: {err}")));
                     });
                 }
             }
@@ -1598,4 +1642,31 @@ pub fn run_app_with_socket(board: LoadedCircuit, ipc_socket: Option<PathBuf>) {
         })
         .detach();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StatusMessageState;
+
+    #[test]
+    fn status_message_state_guards_stale_tokens() {
+        let mut state = StatusMessageState::default();
+        assert_eq!(state.as_deref(), None);
+
+        let t1 = state.set(Some("Opening datasheet...".to_owned()));
+        assert_eq!(state.as_deref(), Some("Opening datasheet..."));
+        assert!(state.update_if_current(t1, "Opened datasheet".to_owned()));
+        assert_eq!(state.as_deref(), Some("Opened datasheet"));
+
+        let t2 = state.set(Some("Saved circuit.yaml".to_owned()));
+        assert_ne!(t1, t2);
+        assert!(!state.update_if_current(t1, "Stale error".to_owned()));
+        assert_eq!(state.as_deref(), Some("Saved circuit.yaml"));
+
+        let t3 = state.set(None);
+        assert_ne!(t2, t3);
+        assert_eq!(state.as_deref(), None);
+        assert!(!state.update_if_current(t2, "Stale after clear".to_owned()));
+        assert_eq!(state.as_deref(), None);
+    }
 }
