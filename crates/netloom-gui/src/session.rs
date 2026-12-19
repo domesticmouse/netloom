@@ -2,6 +2,7 @@
 //! `Cmd+Z` / `Cmd+Shift+Z` [`UndoHistory`] bridging live `AF_UNIX` IPC mutations,
 //! `:memory:` SQLite read projection, orthogonal wire re-routing, and atomic persistence.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -43,22 +44,28 @@ pub enum ExternalSyncAction {
     ReadError(String),
 }
 
+/// Default maximum number of undo steps retained by [`UndoHistory`].
+pub const DEFAULT_MAX_UNDO_DEPTH: usize = 1000;
+
 /// Snapshot captured before a single undoable document or layout mutation.
 #[derive(Debug, Clone)]
 struct UndoSnapshot {
-    circuit: Circuit,
+    circuit: Rc<Circuit>,
     layout: SheetLayout,
     label: String,
+    state_id: u64,
 }
 
 /// Unified document-level undo/redo history (`Cmd+Z` / `Cmd+Shift+Z`) covering both
 /// live IPC / GUI Circuit mutations and interactive Sheet Layout edits.
 #[derive(Debug, Clone)]
 pub struct UndoHistory {
-    undo_stack: Vec<UndoSnapshot>,
+    undo_stack: VecDeque<UndoSnapshot>,
     redo_stack: Vec<UndoSnapshot>,
-    /// Undo stack depth corresponding to the last persisted on-disk state (`None` if branched past it).
-    saved_depth: Option<usize>,
+    max_depth: usize,
+    current_state_id: u64,
+    saved_state_id: u64,
+    next_state_id: u64,
 }
 
 impl Default for UndoHistory {
@@ -68,13 +75,27 @@ impl Default for UndoHistory {
 }
 
 impl UndoHistory {
-    /// Creates an empty undo/redo history anchored at the current clean state.
+    /// Creates an empty undo/redo history anchored at the current clean state with
+    /// [`DEFAULT_MAX_UNDO_DEPTH`].
     pub const fn new() -> Self {
+        Self::with_max_depth(DEFAULT_MAX_UNDO_DEPTH)
+    }
+
+    /// Creates an empty undo/redo history with an explicit maximum undo depth.
+    pub const fn with_max_depth(max_depth: usize) -> Self {
         Self {
-            undo_stack: Vec::new(),
+            undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
-            saved_depth: Some(0),
+            max_depth,
+            current_state_id: 0,
+            saved_state_id: 0,
+            next_state_id: 1,
         }
+    }
+
+    /// Returns the configured maximum number of undo steps retained by this history.
+    pub const fn max_depth(&self) -> usize {
+        self.max_depth
     }
 
     /// Number of undoable steps currently on the stack.
@@ -88,48 +109,62 @@ impl UndoHistory {
     }
 
     /// Returns `true` when the current history position matches the last saved state.
-    pub fn is_at_saved_state(&self) -> bool {
-        self.saved_depth == Some(self.undo_stack.len())
+    pub const fn is_at_saved_state(&self) -> bool {
+        self.current_state_id == self.saved_state_id
     }
 
-    /// Records the current stack depth as the clean on-disk save point.
-    pub fn mark_saved(&mut self) {
-        self.saved_depth = Some(self.undo_stack.len());
+    /// Records the current state as the clean on-disk save point.
+    pub const fn mark_saved(&mut self) {
+        self.saved_state_id = self.current_state_id;
+    }
+
+    /// Clears all undo and redo entries and anchors the current state as clean while preserving
+    /// `max_depth`.
+    pub fn clear(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.saved_state_id = self.current_state_id;
     }
 
     /// Pushes a pre-mutation snapshot as one atomic undoable step and clears the redo stack.
     pub fn push(
         &mut self,
-        before_circuit: Circuit,
+        before_circuit: Rc<Circuit>,
         before_layout: SheetLayout,
         label: impl Into<String>,
     ) {
-        if self
-            .saved_depth
-            .is_some_and(|saved| saved > self.undo_stack.len())
-        {
-            self.saved_depth = None;
+        let prev_state_id = self.current_state_id;
+        self.current_state_id = self.next_state_id;
+        self.next_state_id = self.next_state_id.wrapping_add(1);
+        self.redo_stack.clear();
+        if self.max_depth == 0 {
+            return;
         }
-        self.undo_stack.push(UndoSnapshot {
+        if self.undo_stack.len() == self.max_depth {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(UndoSnapshot {
             circuit: before_circuit,
             layout: before_layout,
             label: label.into(),
+            state_id: prev_state_id,
         });
-        self.redo_stack.clear();
     }
 
     /// Pops the most recent undo step, pushing `(current_circuit, current_layout)` onto the redo stack.
     pub fn undo(
         &mut self,
-        current_circuit: Circuit,
+        current_circuit: Rc<Circuit>,
         current_layout: SheetLayout,
-    ) -> Option<(Circuit, SheetLayout, String)> {
-        let prev = self.undo_stack.pop()?;
+    ) -> Option<(Rc<Circuit>, SheetLayout, String)> {
+        let prev = self.undo_stack.pop_back()?;
         let label = prev.label.clone();
+        let displaced_state_id = std::mem::replace(&mut self.current_state_id, prev.state_id);
         self.redo_stack.push(UndoSnapshot {
             circuit: current_circuit,
             layout: current_layout,
             label: label.clone(),
+            state_id: displaced_state_id,
         });
         Some((prev.circuit, prev.layout, label))
     }
@@ -137,50 +172,58 @@ impl UndoHistory {
     /// Pops the most recently undone step, pushing `(current_circuit, current_layout)` onto the undo stack.
     pub fn redo(
         &mut self,
-        current_circuit: Circuit,
+        current_circuit: Rc<Circuit>,
         current_layout: SheetLayout,
-    ) -> Option<(Circuit, SheetLayout, String)> {
+    ) -> Option<(Rc<Circuit>, SheetLayout, String)> {
         let next = self.redo_stack.pop()?;
         let label = next.label.clone();
-        self.undo_stack.push(UndoSnapshot {
+        let displaced_state_id = std::mem::replace(&mut self.current_state_id, next.state_id);
+        self.undo_stack.push_back(UndoSnapshot {
             circuit: current_circuit,
             layout: current_layout,
             label: label.clone(),
+            state_id: displaced_state_id,
         });
         Some((next.circuit, next.layout, label))
     }
 }
 
 mod tracked_circuit {
+    use std::rc::Rc;
+
     use netloom_core::model::Circuit;
 
     /// Encapsulates `Circuit` inside a private submodule so neither external callers nor
     /// `DocumentSession` methods can mutate `inner` without advancing `generation`.
     #[derive(Debug, Clone)]
     pub(super) struct TrackedCircuit {
-        inner: Circuit,
+        inner: Rc<Circuit>,
         generation: u64,
     }
 
     impl TrackedCircuit {
-        pub(super) const fn new(inner: Circuit) -> Self {
+        pub(super) fn new(inner: Circuit) -> Self {
             Self {
-                inner,
+                inner: Rc::new(inner),
                 generation: 0,
             }
         }
 
-        pub(super) const fn as_ref(&self) -> &Circuit {
+        pub(super) fn as_ref(&self) -> &Circuit {
             &self.inner
+        }
+
+        pub(super) fn rc(&self) -> Rc<Circuit> {
+            Rc::clone(&self.inner)
         }
 
         pub(super) const fn generation(&self) -> u64 {
             self.generation
         }
 
-        pub(super) fn replace(&mut self, next: Circuit) -> Circuit {
+        pub(super) fn replace(&mut self, next: impl Into<Rc<Circuit>>) -> Rc<Circuit> {
             self.generation = self.generation.wrapping_add(1);
-            std::mem::replace(&mut self.inner, next)
+            std::mem::replace(&mut self.inner, next.into())
         }
     }
 }
@@ -290,7 +333,7 @@ impl DocumentSession {
     }
 
     /// Returns a read-only reference to the authoritative in-memory `Circuit`.
-    pub const fn circuit(&self) -> &Circuit {
+    pub fn circuit(&self) -> &Circuit {
         self.circuit.as_ref()
     }
 
@@ -413,7 +456,7 @@ impl DocumentSession {
         self.circuit.replace(snapshot.circuit);
         self.symbols = snapshot.symbols;
         self.layout_state = LayoutState::from_circuit(self.circuit.as_ref(), snapshot.layout);
-        self.undo_history = UndoHistory::new();
+        self.undo_history.clear();
         self.circuit_dirty = false;
         self.last_synced_hashes = snapshot.hashes;
         self.external_conflict = None;
@@ -450,7 +493,7 @@ impl DocumentSession {
     pub fn commit_layout_drag(&mut self, before_layout: SheetLayout) {
         if before_layout != *self.layout_state.layout() {
             self.undo_history
-                .push(self.circuit.as_ref().clone(), before_layout, "layout move");
+                .push(self.circuit.rc(), before_layout, "layout move");
         }
     }
 
@@ -462,11 +505,8 @@ impl DocumentSession {
         }
         let before_layout = self.layout_state.snapshot();
         if self.layout_state.rotate_units(unit_ids) {
-            self.undo_history.push(
-                self.circuit.as_ref().clone(),
-                before_layout,
-                "layout rotate",
-            );
+            self.undo_history
+                .push(self.circuit.rc(), before_layout, "layout rotate");
             self.rebuild_scene();
             true
         } else {
@@ -730,7 +770,7 @@ impl DocumentSession {
     /// incrementally re-routing wires and invalidating the lazy `:memory:` SQLite projection
     /// when `Circuit` changed.
     pub fn undo(&mut self) -> Option<String> {
-        let current_circuit = self.circuit.as_ref().clone();
+        let current_circuit = self.circuit.rc();
         let current_layout = self.layout_state.snapshot();
         let (prev_circuit, prev_layout, label) =
             self.undo_history.undo(current_circuit, current_layout)?;
@@ -742,7 +782,7 @@ impl DocumentSession {
     /// incrementally re-routing wires and invalidating the lazy `:memory:` SQLite projection
     /// when `Circuit` changed.
     pub fn redo(&mut self) -> Option<String> {
-        let current_circuit = self.circuit.as_ref().clone();
+        let current_circuit = self.circuit.rc();
         let current_layout = self.layout_state.snapshot();
         let (next_circuit, next_layout, label) =
             self.undo_history.redo(current_circuit, current_layout)?;
@@ -750,8 +790,9 @@ impl DocumentSession {
         Some(label)
     }
 
-    fn restore_snapshot(&mut self, target_circuit: Circuit, target_layout: SheetLayout) {
-        let circuit_changed = *self.circuit.as_ref() != target_circuit;
+    fn restore_snapshot(&mut self, target_circuit: Rc<Circuit>, target_layout: SheetLayout) {
+        let circuit_changed = !std::ptr::eq(self.circuit.as_ref(), target_circuit.as_ref())
+            && *self.circuit.as_ref() != *target_circuit;
         let layout_changed = *self.layout_state.layout() != target_layout;
 
         if circuit_changed {
@@ -913,31 +954,33 @@ mod tests {
     }
 
     #[test]
-    fn undo_history_tracks_lengths_mark_saved_and_push_above_saved_depth() {
+    fn undo_history_tracks_lengths_mark_saved_and_push_above_saved_state() {
         let mut h = UndoHistory::new();
+        assert_eq!(h.max_depth(), DEFAULT_MAX_UNDO_DEPTH);
         assert_eq!(h.undo_len(), 0);
         assert_eq!(h.redo_len(), 0);
         assert!(h.is_at_saved_state());
 
-        let c = Circuit::new("h");
+        let c = Rc::new(Circuit::new("h"));
         let l = SheetLayout::default();
 
-        // Push 1, mark_saved at depth 1
-        h.push(c.clone(), l.clone(), "s1");
+        // Push 1, mark_saved at state 1
+        h.push(Rc::clone(&c), l.clone(), "s1");
         assert_eq!(h.undo_len(), 1);
         assert!(!h.is_at_saved_state());
         h.mark_saved();
         assert!(h.is_at_saved_state());
 
-        // Push 2 and 3 (depth grows past saved_depth=1; saved_depth must stay Some(1))
-        h.push(c.clone(), l.clone(), "s2");
-        h.push(c.clone(), l.clone(), "s3");
+        // Push 2 and 3 (stack grows past saved state 1; state 1 remains reachable)
+        h.push(Rc::clone(&c), l.clone(), "s2");
+        h.push(Rc::clone(&c), l.clone(), "s3");
         assert_eq!(h.undo_len(), 3);
         assert_eq!(h.redo_len(), 0);
 
-        // Undo twice back to depth 1 -> back at saved state; redo_len == 2
-        assert!(h.undo(c.clone(), l.clone()).is_some());
-        assert!(h.undo(c.clone(), l.clone()).is_some());
+        // Undo twice back to state 1 -> back at saved state; redo_len == 2
+        assert!(h.undo(Rc::clone(&c), l.clone()).is_some());
+        assert!(!h.is_at_saved_state());
+        assert!(h.undo(Rc::clone(&c), l.clone()).is_some());
         assert_eq!(h.undo_len(), 1);
         assert_eq!(h.redo_len(), 2);
         assert!(h.is_at_saved_state());
@@ -958,7 +1001,7 @@ mod tests {
         assert!(
             session
                 .layout_state
-                .set_unit_positions_snapped(&[("unt_1".into(), 25.4, 25.4)])
+                .set_unit_positions_snapped([("unt_1", 25.4, 25.4)])
         );
         session.commit_layout_drag(before_drag);
         assert_eq!(session.undo_history.undo_len(), 1);
@@ -1040,7 +1083,7 @@ mod tests {
         assert!(
             session
                 .layout_state
-                .set_unit_positions_snapped(&[("unt_1".into(), 50.8, 50.8)])
+                .set_unit_positions_snapped([("unt_1", 50.8, 50.8)])
         );
         session.commit_layout_drag(before_drag);
         assert!(session.is_dirty());
@@ -1178,5 +1221,171 @@ mod tests {
             sql: "SELECT name FROM blocks WHERE name = 'B_NEW'".into(),
         });
         assert!(q_recovered.ok);
+    }
+
+    #[test]
+    fn undo_history_evicts_oldest_on_overflow_and_preserves_exact_capacity() {
+        let mut h = UndoHistory::with_max_depth(2);
+        assert_eq!(h.max_depth(), 2);
+        let l = SheetLayout::default();
+
+        // Push exactly max_depth (2) items: initial saved state (c0) remains reachable.
+        h.push(Rc::new(Circuit::new("c0")), l.clone(), "step1");
+        h.push(Rc::new(Circuit::new("c1")), l.clone(), "step2");
+        assert_eq!(h.undo_len(), 2);
+
+        let (p2, _, lbl2) = h.undo(Rc::new(Circuit::new("c2")), l.clone()).unwrap();
+        assert_eq!(p2.name, "c1");
+        assert_eq!(lbl2, "step2");
+        assert!(!h.is_at_saved_state());
+
+        let (p1, _, lbl1) = h.undo(p2, l.clone()).unwrap();
+        assert_eq!(p1.name, "c0");
+        assert_eq!(lbl1, "step1");
+        assert!(h.is_at_saved_state());
+
+        // Redo back to c2, then push a 3rd item (overflowing max_depth = 2 and evicting c0).
+        let (r1, _, _) = h.redo(p1, l.clone()).unwrap();
+        let (r2, _, _) = h.redo(r1, l.clone()).unwrap();
+        h.push(r2, l.clone(), "step3");
+        assert_eq!(h.undo_len(), 2);
+
+        // Undoing twice pops step3 (c2) then step2 (c1); c0 was evicted so clean state is unreachable.
+        let (u1, _, ul1) = h.undo(Rc::new(Circuit::new("c3")), l.clone()).unwrap();
+        assert_eq!(u1.name, "c2");
+        assert_eq!(ul1, "step3");
+        assert!(!h.is_at_saved_state());
+
+        let (u2, _, ul2) = h.undo(u1, l.clone()).unwrap();
+        assert_eq!(u2.name, "c1");
+        assert_eq!(ul2, "step2");
+        assert!(!h.is_at_saved_state());
+        assert!(h.undo(u2, l).is_none());
+    }
+
+    #[test]
+    fn undo_history_retains_later_saved_state_across_partial_eviction() {
+        let mut h = UndoHistory::with_max_depth(2);
+        let c = Rc::new(Circuit::new("c"));
+        let l = SheetLayout::default();
+
+        // Push once -> state 1; mark saved at state 1.
+        h.push(Rc::clone(&c), l.clone(), "s1");
+        h.mark_saved();
+        assert!(h.is_at_saved_state());
+
+        // Push twice more -> evicts state 0, leaves undo_stack = [state 1, state 2], current = state 3.
+        h.push(Rc::clone(&c), l.clone(), "s2");
+        h.push(Rc::clone(&c), l.clone(), "s3");
+        assert_eq!(h.undo_len(), 2);
+
+        // 1 undo -> state 2 (not saved); 2nd undo -> state 1 (saved).
+        assert!(h.undo(Rc::clone(&c), l.clone()).is_some());
+        assert!(!h.is_at_saved_state());
+        assert!(h.undo(Rc::clone(&c), l.clone()).is_some());
+        assert!(h.is_at_saved_state());
+
+        // Push 3 times from state 1 -> evicts state 1; draining undo_stack never returns to saved state.
+        h.push(Rc::clone(&c), l.clone(), "b1");
+        h.push(Rc::clone(&c), l.clone(), "b2");
+        h.push(Rc::clone(&c), l.clone(), "b3");
+        assert_eq!(h.undo_len(), 2);
+        assert!(h.undo(Rc::clone(&c), l.clone()).is_some());
+        assert!(!h.is_at_saved_state());
+        assert!(h.undo(Rc::clone(&c), l.clone()).is_some());
+        assert!(!h.is_at_saved_state());
+        assert!(h.undo(c, l).is_none());
+    }
+
+    #[test]
+    fn undo_history_zero_max_depth_disables_storage_and_marks_dirty() {
+        let mut h = UndoHistory::with_max_depth(0);
+        assert_eq!(h.max_depth(), 0);
+        assert!(h.is_at_saved_state());
+
+        let c = Rc::new(Circuit::new("zero"));
+        let l = SheetLayout::default();
+        h.push(Rc::clone(&c), l.clone(), "edit");
+        assert_eq!(h.undo_len(), 0);
+        assert_eq!(h.redo_len(), 0);
+        assert!(!h.is_at_saved_state());
+        assert!(h.undo(c, l).is_none());
+    }
+
+    #[test]
+    fn undo_history_clear_preserves_max_depth_and_marks_clean() {
+        let (_dir, mut session) = sample_session();
+        session.undo_history = UndoHistory::with_max_depth(5);
+        assert_eq!(session.undo_history.max_depth(), 5);
+
+        let before = session.layout_state.snapshot();
+        assert!(
+            session
+                .layout_state
+                .set_unit_positions_snapped([("unt_1", 25.4, 25.4)])
+        );
+        session.commit_layout_drag(before);
+        assert_eq!(session.undo_history.undo_len(), 1);
+        assert!(!session.undo_history.is_at_saved_state());
+
+        session.undo_history.clear();
+        assert_eq!(session.undo_history.undo_len(), 0);
+        assert_eq!(session.undo_history.redo_len(), 0);
+        assert!(session.undo_history.is_at_saved_state());
+        assert_eq!(session.undo_history.max_depth(), 5);
+
+        // External disk reload preserves configured max_depth via undo_history.clear().
+        session.layout_state.set_dirty(false);
+        let mut reloaded_circuit = session.circuit().clone();
+        reloaded_circuit.name = "reloaded".into();
+        session.store.save_circuit(&reloaded_circuit).unwrap();
+        let action = session.check_external_disk_changes();
+        assert!(matches!(action, ExternalSyncAction::Reloaded { .. }));
+        assert_eq!(session.undo_history.max_depth(), 5);
+        assert!(session.undo_history.is_at_saved_state());
+    }
+
+    #[test]
+    fn layout_drag_and_rotate_share_circuit_rc_without_cloning() {
+        let (_dir, mut session) = sample_session();
+        let initial_ptr: *const Circuit = session.circuit();
+        let gen0 = session.circuit_generation();
+
+        // Layout drag pushes an undo snapshot sharing the same Rc<Circuit>.
+        let before_drag = session.layout_state.snapshot();
+        assert!(
+            session
+                .layout_state
+                .set_unit_positions_snapped([("unt_1", 25.4, 25.4)])
+        );
+        session.commit_layout_drag(before_drag);
+
+        // Layout rotate also shares the same Rc<Circuit>.
+        assert!(session.rotate_units(&["unt_1".into()]));
+        assert_eq!(session.circuit_generation(), gen0);
+        assert!(std::ptr::eq(session.circuit(), initial_ptr));
+
+        // Undo & redo of layout-only steps keep the same Circuit pointer and generation.
+        assert_eq!(session.undo().as_deref(), Some("layout rotate"));
+        assert_eq!(session.circuit_generation(), gen0);
+        assert!(std::ptr::eq(session.circuit(), initial_ptr));
+
+        assert_eq!(session.undo().as_deref(), Some("layout move"));
+        assert_eq!(session.circuit_generation(), gen0);
+        assert!(std::ptr::eq(session.circuit(), initial_ptr));
+        assert!(!session.is_dirty());
+
+        assert_eq!(session.redo().as_deref(), Some("layout move"));
+        assert_eq!(session.circuit_generation(), gen0);
+        assert!(std::ptr::eq(session.circuit(), initial_ptr));
+
+        // Distinct Rc allocation with structurally equal Circuit still skips generation bump.
+        let cloned_rc = Rc::new(session.circuit().clone());
+        let before_layout = session.layout_state.snapshot();
+        session
+            .undo_history
+            .push(cloned_rc, before_layout, "noop circuit clone");
+        assert_eq!(session.undo().as_deref(), Some("noop circuit clone"));
+        assert_eq!(session.circuit_generation(), gen0);
     }
 }

@@ -427,11 +427,20 @@ fn layout_edit_and_atomic_save_leave_circuit_yaml_byte_identical() {
         .expect("U1B placement");
 
     // Grouped move preserves relative offset and snaps to 1.27 mm grid.
-    assert!(loaded.layout_state.move_units_by(
-        &[first_unit_id.clone(), second_unit_id.clone()],
-        12.7,
-        -5.08
-    ));
+    let before_drag = loaded.layout_state.snapshot();
+    assert!(loaded.layout_state.set_unit_positions_snapped([
+        (
+            first_unit_id.as_str(),
+            first_before.x + 12.7,
+            first_before.y - 5.08,
+        ),
+        (
+            second_unit_id.as_str(),
+            second_before.x + 12.7,
+            second_before.y - 5.08,
+        ),
+    ]));
+    loaded.commit_layout_drag(before_drag);
     assert!(loaded.layout_state.is_dirty());
     let first_after = loaded
         .layout_state
@@ -454,12 +463,8 @@ fn layout_edit_and_atomic_save_leave_circuit_yaml_byte_identical() {
         1e-9,
     );
 
-    // Rotate selected units by 90°.
-    assert!(
-        loaded
-            .layout_state
-            .rotate_units(&[first_unit_id.clone(), second_unit_id.clone()])
-    );
+    // Rotate selected units by 90° through DocumentSession (unified undo).
+    assert!(loaded.rotate_units(&[first_unit_id.clone(), second_unit_id.clone()]));
     assert_eq!(
         loaded
             .layout_state
@@ -477,8 +482,8 @@ fn layout_edit_and_atomic_save_leave_circuit_yaml_byte_identical() {
         90
     );
 
-    // Undo and redo round-trip cleanly.
-    assert!(loaded.layout_state.undo());
+    // Undo and redo round-trip through DocumentSession::undo_history.
+    assert!(loaded.undo().is_some());
     assert_eq!(
         loaded
             .layout_state
@@ -487,7 +492,7 @@ fn layout_edit_and_atomic_save_leave_circuit_yaml_byte_identical() {
             .rotation_deg,
         0
     );
-    assert!(loaded.layout_state.redo());
+    assert!(loaded.redo().is_some());
     assert_eq!(
         loaded
             .layout_state

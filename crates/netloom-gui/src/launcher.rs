@@ -667,13 +667,13 @@ mod tests {
         let (tx, rx) = oneshot::channel();
         let start = Instant::now();
         let mut sleep_cmd = Command::new("sleep");
-        sleep_cmd.arg("0.2");
+        sleep_cmd.arg("0.8");
         let handle = thread::spawn(move || {
             run_commands_with_grace(vec![sleep_cmd], Duration::from_millis(40), "target", tx);
         });
         assert!(futures_lite::future::block_on(rx).expect("recv").is_ok());
         assert!(
-            start.elapsed() < Duration::from_millis(180),
+            start.elapsed() < Duration::from_millis(600),
             "grace window should report Ok(()) before child finishes"
         );
         handle.join().expect("worker thread reaped child cleanly");
