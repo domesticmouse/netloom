@@ -149,12 +149,7 @@ impl PartDetailsProjection {
             .as_ref()
             .map(|p| p.pin_number.as_str());
 
-        Self::for_component(
-            circuit,
-            component_id,
-            selected_unit_id,
-            selected_pin_number,
-        )
+        Self::for_component(circuit, component_id, selected_unit_id, selected_pin_number)
     }
 
     /// Projects a specific Component (addressed by `Component::id` or `refdes`) into a

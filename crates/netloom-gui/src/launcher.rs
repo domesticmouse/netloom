@@ -209,10 +209,7 @@ pub fn validate_external_url(raw_url: &str) -> Result<ValidatedExternalUrl, Laun
         return Err(LaunchError::EmptyTarget);
     }
 
-    if trimmed
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control())
-    {
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(LaunchError::InvalidUrl {
             url: trimmed.to_owned(),
             reason: "contains whitespace or control characters",
@@ -251,10 +248,12 @@ pub fn launch_local_datasheet_async(
     board_dir: Option<PathBuf>,
 ) -> oneshot::Receiver<Result<(), LaunchError>> {
     let (tx, rx) = oneshot::channel();
-    spawn_launch_worker(tx, move |tx| match validate_local_datasheet(&raw_path, board_dir.as_deref()) {
-        Ok(validated) => open_target(validated.as_path(), &raw_path, tx),
-        Err(err) => {
-            let _ = tx.send(Err(err));
+    spawn_launch_worker(tx, move |tx| {
+        match validate_local_datasheet(&raw_path, board_dir.as_deref()) {
+            Ok(validated) => open_target(validated.as_path(), &raw_path, tx),
+            Err(err) => {
+                let _ = tx.send(Err(err));
+            }
         }
     });
     rx
@@ -559,8 +558,8 @@ mod tests {
 
     #[test]
     fn validates_external_urls() {
-        let https = validate_external_url("  https://example.com/part?a=1&b=2  ")
-            .expect("valid https url");
+        let https =
+            validate_external_url("  https://example.com/part?a=1&b=2  ").expect("valid https url");
         assert_eq!(https.as_str(), "https://example.com/part?a=1&b=2");
 
         let upper = validate_external_url("HTTPS://EXAMPLE.COM/datasheet.pdf")
@@ -586,7 +585,10 @@ mod tests {
             "-https://example.com",
         ] {
             assert!(
-                matches!(validate_external_url(bad), Err(LaunchError::InvalidUrl { .. })),
+                matches!(
+                    validate_external_url(bad),
+                    Err(LaunchError::InvalidUrl { .. })
+                ),
                 "expected InvalidUrl for {bad:?}"
             );
         }

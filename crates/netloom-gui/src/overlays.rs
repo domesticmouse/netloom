@@ -504,10 +504,8 @@ impl SchematicView {
                             let msg = match rx.await {
                                 Ok(Ok(())) => format!("Opened {display_url}"),
                                 Ok(Err(err)) => format!("Open URL failed: {err}"),
-                                Err(_) => {
-                                    "Open URL failed: launcher worker exited unexpectedly"
-                                        .to_owned()
-                                }
+                                Err(_) => "Open URL failed: launcher worker exited unexpectedly"
+                                    .to_owned(),
                             };
                             let _ = view.update(cx, |this, cx| {
                                 if this.update_status_if_current(token, msg) {
@@ -570,10 +568,8 @@ impl SchematicView {
                             let msg = match rx.await {
                                 Ok(Ok(())) => format!("Opened {display_url}"),
                                 Ok(Err(err)) => format!("Open URL failed: {err}"),
-                                Err(_) => {
-                                    "Open URL failed: launcher worker exited unexpectedly"
-                                        .to_owned()
-                                }
+                                Err(_) => "Open URL failed: launcher worker exited unexpectedly"
+                                    .to_owned(),
                             };
                             let _ = view.update(cx, |this, cx| {
                                 if this.update_status_if_current(token, msg) {

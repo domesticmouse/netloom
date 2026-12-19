@@ -316,7 +316,10 @@ impl SchematicView {
                 }
                 Some(ResponseData::ReviewPin(pin)) => {
                     self.drawers.refresh_erc(&self.session.circuit);
-                    self.set_status_message(Some(format!("Live IPC updated Review Pin {}", pin.id)));
+                    self.set_status_message(Some(format!(
+                        "Live IPC updated Review Pin {}",
+                        pin.id
+                    )));
                 }
                 Some(ResponseData::SymbolRefresh(report)) => {
                     self.set_status_message(Some(format!(
@@ -385,10 +388,7 @@ impl SchematicView {
                 cx.notify();
             }
             ExternalSyncAction::ConflictDetected(conflict) => {
-                self.set_status_message(Some(format!(
-                    "External conflict: {}",
-                    conflict.summary()
-                )));
+                self.set_status_message(Some(format!("External conflict: {}", conflict.summary())));
                 cx.notify();
             }
             ExternalSyncAction::ReadError(err) => {
