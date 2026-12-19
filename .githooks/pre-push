@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  SCOPE_ARGS=(--workspace)
+else
+  SCOPE_ARGS=(-p netloom-core -p netloom-cli)
+fi
+
+if cargo nextest --version >/dev/null 2>&1; then
+  echo "==> Running Rust tests (cargo nextest run ${SCOPE_ARGS[*]} --all-features --locked)"
+  cargo nextest run "${SCOPE_ARGS[@]}" --all-features --locked
+  echo "==> Running Rust doctests (cargo test ${SCOPE_ARGS[*]} --doc --locked)"
+  cargo test "${SCOPE_ARGS[@]}" --doc --locked
+else
+  echo "==> Running Rust tests (cargo test ${SCOPE_ARGS[*]} --all-features --locked)"
+  cargo test "${SCOPE_ARGS[@]}" --all-features --locked
+fi
