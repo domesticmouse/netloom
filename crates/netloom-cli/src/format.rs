@@ -6,9 +6,9 @@ use anyhow::Result;
 use netloom_core::erc::{ErcReport, ErcSeverity};
 use netloom_core::model::{ReviewPin, ReviewTarget};
 use netloom_core::protocol::{
-    DescribeResult, ExportResult, PartsDatasheetResult, PartsSearchResult, QueryResult, QueryValue,
-    Response, ResponseData, ViewportFocusResult, ViewportHighlightResult, ViewportStateResult,
-    ViewportStatus,
+    DescribeResult, ExportResult, InitResult, PartsDatasheetResult, PartsSearchResult, QueryResult,
+    QueryValue, Response, ResponseData, ViewportFocusResult, ViewportHighlightResult,
+    ViewportStateResult, ViewportStatus,
 };
 use serde_json::json;
 
@@ -55,6 +55,12 @@ fn format_jsonl(response: &Response) -> Result<String> {
 #[allow(clippy::too_many_lines)]
 fn append_jsonl_data(lines: &mut Vec<String>, data: &ResponseData) -> Result<()> {
     match data {
+        ResponseData::Init(init) => {
+            lines.push(serde_json::to_string(&json!({
+                "kind": "init",
+                "data": init,
+            }))?);
+        }
         ResponseData::Batch(batch) => {
             lines.push(serde_json::to_string(&json!({
                 "kind": "batch",
@@ -225,6 +231,10 @@ fn format_text(response: &Response, preset: ResolvedPreset) -> String {
     }
 
     match &response.data {
+        Some(ResponseData::Init(init)) => match preset {
+            ResolvedPreset::Human => format_init_human(init),
+            ResolvedPreset::Agent => format_init_agent(init),
+        },
         Some(ResponseData::Batch(batch)) => match preset {
             ResolvedPreset::Human => format!(
                 "Applied {} op(s) cleanly (revision {}, mode {:?}).",
@@ -1114,6 +1124,28 @@ fn format_export_agent(export: &ExportResult) -> String {
     out
 }
 
+fn format_init_human(init: &InitResult) -> String {
+    let mut out = format!("Initialized {} (name: {}).", init.circuit_yaml, init.name);
+    if init.created_symbols {
+        let _ = write!(out, "\n  created: {}", init.symbols_kicad_sym);
+    }
+    if !init.adopted_siblings.is_empty() {
+        let _ = write!(out, "\n  adopted: {}", init.adopted_siblings.join(", "));
+    }
+    out
+}
+
+fn format_init_agent(init: &InitResult) -> String {
+    format!(
+        "ok name={} circuit={} symbols={} created_symbols={} adopted=[{}]",
+        init.name,
+        init.circuit_yaml,
+        init.symbols_kicad_sym,
+        init.created_symbols,
+        init.adopted_siblings.join(",")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1524,6 +1556,62 @@ mod tests {
         assert_eq!(
             format_parts_datasheet_human(&cached),
             "Reused cached datasheet for C6972: datasheets/C6972.pdf"
+        );
+    }
+
+    #[test]
+    fn format_response_renders_init_across_human_agent_json_and_jsonl() {
+        let fresh = Response::success(
+            meta(ExecutionMode::Headless),
+            ResponseData::Init(InitResult {
+                name: "vco".into(),
+                circuit_yaml: "boards/vco.circuit.yaml".into(),
+                symbols_kicad_sym: "boards/vco.symbols.kicad_sym".into(),
+                created_symbols: true,
+                adopted_siblings: Vec::new(),
+            }),
+        );
+
+        let human = format_response(&fresh, ResolvedPreset::Human, OutputFormat::Text).unwrap();
+        assert_eq!(
+            human,
+            "Initialized boards/vco.circuit.yaml (name: vco).\n  created: boards/vco.symbols.kicad_sym"
+        );
+
+        let agent = format_response(&fresh, ResolvedPreset::Agent, OutputFormat::Text).unwrap();
+        assert_eq!(
+            agent,
+            "ok name=vco circuit=boards/vco.circuit.yaml symbols=boards/vco.symbols.kicad_sym created_symbols=true adopted=[]"
+        );
+
+        let json_str = format_response(&fresh, ResolvedPreset::Agent, OutputFormat::Json).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["data"]["kind"], "init");
+        assert_eq!(parsed["data"]["name"], "vco");
+
+        let jsonl = format_response(&fresh, ResolvedPreset::Agent, OutputFormat::Jsonl).unwrap();
+        let lines: Vec<&str> = jsonl.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let init_rec: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(init_rec["kind"], "init");
+        assert_eq!(init_rec["data"]["circuit_yaml"], "boards/vco.circuit.yaml");
+
+        let adopted = Response::success(
+            meta(ExecutionMode::Headless),
+            ResponseData::Init(InitResult {
+                name: "main".into(),
+                circuit_yaml: "main.circuit.yaml".into(),
+                symbols_kicad_sym: "main.symbols.kicad_sym".into(),
+                created_symbols: false,
+                adopted_siblings: vec!["main.symbols.kicad_sym".into()],
+            }),
+        );
+        let adopted_human =
+            format_response(&adopted, ResolvedPreset::Human, OutputFormat::Text).unwrap();
+        assert_eq!(
+            adopted_human,
+            "Initialized main.circuit.yaml (name: main).\n  adopted: main.symbols.kicad_sym"
         );
     }
 }

@@ -8,7 +8,7 @@ Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[
 
 - **Process Entrypoint & CLI (`main.rs`, `cli.rs`)**:
   - `[main.rs:main]`: Process entrypoint returning `std::process::ExitCode` (`ExitCode::SUCCESS` or `ExitCode::FAILURE`).
-  - `[cli.rs:Cli]`: Top-level `clap::Parser` (`name = "netloom"`) with global flags `--circuit <PATH>` (`Cli::circuit`, default `main.circuit.yaml`), `--output-preset <auto|human|agent>` (`Cli::output_preset`, default `OutputPreset::Auto`), `--output-format <text|json|jsonl>` (`Cli::output_format`, default `OutputFormat::Text`), `--headless` (`Cli::headless`), and `--ipc-socket <PATH>` (`Cli::ipc_socket`, overrides `NETLOOM_IPC_SOCKET`).
+  - `[cli.rs:Cli]`: Top-level `clap::Parser` (`name = "netloom"`) with global flags `--circuit <PATH>` (`Cli::circuit`, default `netloom_core::persistence::DEFAULT_CIRCUIT_FILE` = `main.circuit.yaml`), `--output-preset <auto|human|agent>` (`Cli::output_preset`, default `OutputPreset::Auto`), `--output-format <text|json|jsonl>` (`Cli::output_format`, default `OutputFormat::Text`), `--headless` (`Cli::headless`), and `--ipc-socket <PATH>` (`Cli::ipc_socket`, overrides `NETLOOM_IPC_SOCKET`).
   - `[cli.rs:OutputPreset]`, `[cli.rs:OutputPreset::resolve]`, `[cli.rs:ResolvedPreset]`: Resolves `Auto | Human | Agent` to `Human | Agent`.
   - `[cli.rs:OutputFormat]`: Output serialization format (`Text`, `Json`, `Jsonl`).
   - `[cli.rs:Command]` subcommands and argument structs:
@@ -16,6 +16,7 @@ Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[
     - `[cli.rs:Command::Check]` (`[cli.rs:CheckArgs]`, `[cli.rs:DiagnosticFormat]`): `check` (`--diagnostic-format <compact|json>`).
     - `[cli.rs:Command::Describe]` (`[cli.rs:DescribeArgs]`): `describe` (`--search`).
     - `[cli.rs:Command::Export]` (`[cli.rs:ExportArgs]`): `export` (`--net`, `--sch`, `--bom`, `--out-dir`).
+    - `[cli.rs:Command::Init]` (`[cli.rs:InitArgs]`): `init [--adopt]` (initializes `<circuit>.circuit.yaml` and `<circuit>.symbols.kicad_sym` locally via `CircuitStore::try_new` + `create_circuit`, rendering `ResponseData::Init` through `[format.rs:format_response]`).
     - `[cli.rs:Command::Mcp]`: `mcp` (starts stdio MCP server via `[mcp.rs:run_mcp_server]`).
     - `[cli.rs:Command::Parts]` (`[cli.rs:PartsArgs]`, `[cli.rs:PartsSubcommand]`, `[cli.rs:PartsSearchArgs]`, `[cli.rs:PartsDatasheetArgs]`): `parts search <query> [--basic-only] [--limit <N>]` (default `8`, `DEFAULT_SEARCH_LIMIT`) and `parts datasheet <lcsc_id> [--out-dir <DIR>]` (default `datasheets`; also `[mcp.rs:DEFAULT_DATASHEETS_DIR]`).
     - `[cli.rs:Command::Query]` (`[cli.rs:QueryArgs]`): `query <sql>`.

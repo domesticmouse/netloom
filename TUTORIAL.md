@@ -68,27 +68,26 @@ Open this `my-module` directory as your workspace in **Antigravity**.
 
 The Netloom plugin launches `netloom mcp` targeting `main.circuit.yaml` in the workspace root by default, though every MCP tool also accepts an explicit `circuit` path (for example, `my_module.circuit.yaml`). Using `main.circuit.yaml` is the zero-configuration default; if you prefer a custom name, just tell Antigravity the filename in your first prompt.
 
-Because `netloom-gui` expects `<circuit>.circuit.yaml` to exist when it opens, you have two clean ways to start:
+Because `netloom-gui` requires `<circuit>.circuit.yaml` to exist before opening (failing fast with zero disk writes if it is missing), you have two ways to start:
 
-- **Option A — Watch live from minute zero (recommended):** Create a 3-line starter `main.circuit.yaml` in your project root:
-  ```yaml
-  schema_version: 1
-  name: my_module
-  revision: 0
+- **Option A — Watch live from minute zero (recommended):** Initialize `main.circuit.yaml` and `main.symbols.kicad_sym` from your project root:
+  ```bash
+  netloom init
   ```
-- **Option B — Start headless, open the GUI later:** Skip creating the file. Antigravity's first `symbol_refresh` or `batch` call automatically initializes `main.circuit.yaml` and `main.symbols.kicad_sym` on disk, and you can launch `netloom-gui` right after.
+  *(Or pass a custom stem such as `netloom --circuit my_module.circuit.yaml init`. `netloom init` never overwrites an existing `.circuit.yaml`; if pre-existing sibling files like `.symbols.kicad_sym` or `.layout.yaml` are present, pass `--adopt` to preserve them.)*
+- **Option B — Start headless, open the GUI later:** Skip `netloom init`. Antigravity's first `batch` call automatically initializes `main.circuit.yaml` and `main.symbols.kicad_sym` on disk, and you can launch `netloom-gui` right after. (Note: `symbol_refresh` alone writes only `main.symbols.kicad_sym`; if you run `symbol_refresh` before `batch` and want to open `netloom-gui` first, run `netloom init --adopt`.)
 
 ---
 
 ## Step 2: Launch `netloom-gui` for Live Visual Collaboration
 
-If you created the starter file in Option A (or right after Antigravity's first edit in Option B), launch `netloom-gui` from your project root in a terminal:
+If you ran `netloom init` in Option A (or right after Antigravity's first `batch` edit in Option B), launch `netloom-gui` from your project root in a terminal:
 
 ```bash
-netloom-gui main.circuit.yaml
+netloom-gui
 ```
 
-*(Replace `main.circuit.yaml` with your chosen filename if you used a custom stem.)*
+*(Bare `netloom-gui` opens `main.circuit.yaml` by default; pass a filename such as `netloom-gui my_module.circuit.yaml` if you used a custom stem. A newly initialized board opens as an empty canvas ready for live edits.)*
 
 When `netloom-gui` is running for that board:
 
@@ -249,7 +248,7 @@ Once **ERC** is clean, ask Antigravity to export into a dedicated `kicad/` subdi
 
 > Export KiCad 10 handoff artifacts (`export`) for `main.circuit.yaml` into `kicad/`.
 
-Netloom writes three deterministic handoff files into `kicad/` (or the board's parent directory when triggered via `Cmd+E`, for board stem `circuit`):
+Netloom writes three deterministic handoff files into `kicad/` (or the board's parent directory when triggered via `Cmd+E`, for board stem `main`):
 
 | Artifact | Description |
 | --- | --- |
@@ -290,16 +289,16 @@ my-module/
 ├── datasheets/
 │   └── C6972.pdf               # Cached LCSC datasheets
 └── kicad/
-    ├── board.net               # KiCad 10 netlist (version E)
-    ├── board.kicad_sch         # Flattened KiCad 10 schematic
-    └── board_jlcpcb_bom.csv    # 4-column JLCPCB SMD assembly BOM
+    ├── main.net                # KiCad 10 netlist (version E)
+    ├── main.kicad_sch          # Flattened KiCad 10 schematic
+    └── main_jlcpcb_bom.csv     # 4-column JLCPCB SMD assembly BOM
 ```
 
 ---
 
 ## Troubleshooting
 
-- **`netloom-gui` fails to open with "No such file or directory":** `netloom-gui` requires `<circuit>.circuit.yaml` to exist first. Either create the 3-line starter YAML from [Step 1](#step-1-create-a-clean-project-folder), or let Antigravity run its first `symbol_refresh` / `batch` headless and then launch `netloom-gui`.
+- **`netloom-gui` fails to open with "circuit file not found":** `netloom-gui` requires `<circuit>.circuit.yaml` to exist first and exits without writing any files. Run `netloom init` (or `netloom --circuit <path> init` for a custom board path), or let Antigravity run its first `batch` headless and then launch `netloom-gui`.
 - **Antigravity edits aren't appearing live in `netloom-gui`:** Make sure both `netloom-gui` and Antigravity are targeting the exact same board path (`main.circuit.yaml` by default). If `netloom-gui` has a different board file open, `netloom mcp` safely falls back to headless disk mode (`mode: "headless"`).
 - **A `batch` call returns `CONFLICT`:** Normal optimistic-concurrency protection when the board revision changed. Antigravity will re-read `describe` to get the latest `revision` and retry cleanly.
 - **A symbol from the diagram isn't in KiCad's standard libraries:** Ask Antigravity to pass a project-local `.kicad_sym` file (`local_sym_files`) or an inline custom pin specification (`custom_symbols`) to `symbol_refresh`.

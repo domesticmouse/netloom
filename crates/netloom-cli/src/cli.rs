@@ -4,13 +4,14 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use netloom_core::persistence::DEFAULT_CIRCUIT_FILE;
 
 /// Netloom CLI — layout-free circuit capture and KiCad 10 handoff toolkit.
 #[derive(Debug, Parser)]
 #[command(name = "netloom", version, about)]
 pub struct Cli {
     /// Path to `<circuit>.circuit.yaml` or `<circuit>` stem.
-    #[arg(long, global = true, default_value = "main.circuit.yaml")]
+    #[arg(long, global = true, default_value = DEFAULT_CIRCUIT_FILE)]
     pub circuit: PathBuf,
 
     /// Output preset controlling verbosity and formatting (`auto` detects TTY).
@@ -93,6 +94,8 @@ pub enum Command {
     Describe(DescribeArgs),
     /// Export deterministic KiCad 10 handoff artifacts (`.net`, `.kicad_sch`, JLCPCB BOM CSV).
     Export(ExportArgs),
+    /// Initialize a new `<circuit>.circuit.yaml` and `<circuit>.symbols.kicad_sym` without overwriting existing files.
+    Init(InitArgs),
     /// Start the stdio MCP server (`rmcp`) exposing all 13 dual-mode Netloom tools.
     Mcp,
     /// Search the JLCPCB/LCSC SMD parts catalog and cache datasheets locally.
@@ -107,6 +110,14 @@ pub enum Command {
     Symbol(SymbolArgs),
     /// Inspect or steer the live `netloom-gui` schematic viewport (state, focus, highlight, clear).
     Viewport(ViewportArgs),
+}
+
+/// Arguments for `netloom init`.
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// Preserve pre-existing sibling files (`.symbols.kicad_sym`, `.layout.yaml`) when `<circuit>.circuit.yaml` is missing.
+    #[arg(long)]
+    pub adopt: bool,
 }
 
 /// Arguments for `netloom batch`.
