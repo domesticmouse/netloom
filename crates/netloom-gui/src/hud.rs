@@ -136,11 +136,11 @@ impl PartDetailsProjection {
     /// Projects the current [`SelectionState`] onto a [`PartDetailsProjection`], if a Component,
     /// Unit, or Pin is selected.
     pub fn from_selection(circuit: &Circuit, selection: &SelectionState) -> Option<Self> {
-        let component_id = selection.selected_component.as_deref()?;
+        let component_id = selection.selected_component()?;
         let selected_unit_id = if let Some(pin) = &selection.selected_pin {
             Some(pin.unit_id.as_str())
-        } else if selection.selected_units.len() == 1 {
-            selection.selected_units.iter().next().map(String::as_str)
+        } else if selection.selected_unit_count() == 1 {
+            selection.selected_unit_ids().next()
         } else {
             None
         };
@@ -247,5 +247,140 @@ impl PartDetailsProjection {
             pins,
             sourcing,
         })
+    }
+}
+
+/// Summary row for one Component in a multi-component canvas selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentSummaryRow {
+    /// Owning `Component::id`.
+    pub component_id: String,
+    /// Reference designator (e.g., `"R1"`).
+    pub refdes: String,
+    /// Component value (e.g., `"10k"`).
+    pub value: String,
+    /// Number of Units of this Component currently selected.
+    pub selected_unit_count: usize,
+}
+
+/// Read-only HUD summary shown when Units from 2 or more distinct Components are selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultiComponentSummary {
+    /// Selected Components sorted by `refdes`.
+    pub components: Vec<ComponentSummaryRow>,
+    /// Total number of selected Units across all listed Components.
+    pub total_selected_units: usize,
+}
+
+impl MultiComponentSummary {
+    /// Projects a multi-component [`SelectionState`] into a [`MultiComponentSummary`], returning
+    /// `None` when fewer than 2 distinct Components are selected.
+    pub fn from_selection(circuit: &Circuit, selection: &SelectionState) -> Option<Self> {
+        let component_ids = selection.selected_component_ids();
+        if component_ids.len() < 2 {
+            return None;
+        }
+
+        let mut components: Vec<ComponentSummaryRow> = circuit
+            .components
+            .iter()
+            .filter(|c| component_ids.contains(c.id.as_str()))
+            .filter_map(|c| {
+                let selected_unit_count = c
+                    .units
+                    .iter()
+                    .filter(|u| selection.is_unit_selected(&u.id))
+                    .count();
+                (selected_unit_count > 0).then(|| ComponentSummaryRow {
+                    component_id: c.id.clone(),
+                    refdes: c.refdes.clone(),
+                    value: c.value.clone(),
+                    selected_unit_count,
+                })
+            })
+            .collect();
+
+        if components.len() < 2 {
+            return None;
+        }
+
+        components.sort_by(|a, b| {
+            a.refdes
+                .cmp(&b.refdes)
+                .then_with(|| a.component_id.cmp(&b.component_id))
+        });
+        let total_selected_units = components.iter().map(|c| c.selected_unit_count).sum();
+
+        Some(Self {
+            components,
+            total_selected_units,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use netloom_core::model::{AssemblyBucket, Component, Sourcing, Unit};
+
+    use super::*;
+
+    fn two_component_circuit() -> Circuit {
+        let mut circuit = Circuit::new("hud_multi");
+        let mut u1a = Unit::new(1, None, None, vec![]);
+        u1a.id = "unt_u1a".into();
+        let mut u1b = Unit::new(2, None, None, vec![]);
+        u1b.id = "unt_u1b".into();
+        circuit.components.push(Component {
+            id: "cmp_u1".into(),
+            refdes: "U1".into(),
+            symbol_id: "Lib:Op".into(),
+            value: "TL072".into(),
+            footprint: None,
+            sourcing: Sourcing::default(),
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            units: vec![u1a, u1b],
+        });
+
+        let mut r1 = Unit::new(1, None, None, vec![]);
+        r1.id = "unt_r1".into();
+        circuit.components.push(Component {
+            id: "cmp_r1".into(),
+            refdes: "R1".into(),
+            symbol_id: "Lib:R".into(),
+            value: "10k".into(),
+            footprint: None,
+            sourcing: Sourcing::default(),
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            units: vec![r1],
+        });
+        circuit
+    }
+
+    #[test]
+    fn multi_component_summary_returns_none_for_single_component_and_some_for_two_plus() {
+        let circuit = two_component_circuit();
+        let mut sel = SelectionState::default();
+
+        // Single unit -> PartDetailsProjection only
+        sel.select_unit("unt_u1a", "cmp_u1", false);
+        assert!(PartDetailsProjection::from_selection(&circuit, &sel).is_some());
+        assert!(MultiComponentSummary::from_selection(&circuit, &sel).is_none());
+
+        // Multi-unit of same component -> PartDetailsProjection only
+        sel.select_unit("unt_u1b", "cmp_u1", true);
+        assert!(PartDetailsProjection::from_selection(&circuit, &sel).is_some());
+        assert!(MultiComponentSummary::from_selection(&circuit, &sel).is_none());
+
+        // Two distinct components -> MultiComponentSummary sorted by refdes
+        sel.select_unit("unt_r1", "cmp_r1", true);
+        assert!(PartDetailsProjection::from_selection(&circuit, &sel).is_none());
+        let summary =
+            MultiComponentSummary::from_selection(&circuit, &sel).expect("multi-component summary");
+        assert_eq!(summary.total_selected_units, 3);
+        assert_eq!(summary.components.len(), 2);
+        assert_eq!(summary.components[0].refdes, "R1");
+        assert_eq!(summary.components[0].selected_unit_count, 1);
+        assert_eq!(summary.components[1].refdes, "U1");
+        assert_eq!(summary.components[1].selected_unit_count, 2);
     }
 }

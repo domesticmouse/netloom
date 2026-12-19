@@ -109,8 +109,8 @@ impl LiveGuiServer {
         let (ready_tx, ready_rx) = oneshot::channel();
         thread::spawn(move || {
             let mut session = DocumentSession::open(&board_owned).expect("open DocumentSession");
-            assert_eq!(session.circuit.components.len(), 80);
-            assert_eq!(session.circuit.nets.len(), 48);
+            assert_eq!(session.circuit().components.len(), 80);
+            assert_eq!(session.circuit().nets.len(), 48);
             assert_eq!(session.scene.units.len(), 88);
 
             let mut camera = Camera::default();
@@ -120,7 +120,7 @@ impl LiveGuiServer {
                 DEFAULT_VIEWPORT_HEIGHT_PX,
             );
             let mut selection = SelectionState::default();
-            let drawers = DrawerState::new(&session.circuit);
+            let drawers = DrawerState::new(session.circuit());
             let _ = ready_tx.send(());
 
             while let Ok(cmd) = cmd_rx.recv_blocking() {

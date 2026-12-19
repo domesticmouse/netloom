@@ -24,7 +24,7 @@ use netloom_core::model::{AssemblyBucket, PinState};
 use crate::app::{DismissOverlay, SchematicView};
 use crate::drawers::{ActiveDrawer, ErcFilter, ReviewPinFilter, describe_review_target};
 use crate::focus::{FocusTarget, resolve_erc_diagnostic_target, resolve_review_pin_target};
-use crate::hud::PartDetailsProjection;
+use crate::hud::{MultiComponentSummary, PartDetailsProjection};
 use crate::launcher::{launch_external_url_async, launch_local_datasheet_async};
 use crate::palette::{PaletteAction, PaletteGroup, PaletteIndex};
 
@@ -147,7 +147,7 @@ impl SchematicView {
 
     /// Opens the `Cmd+K` `gpui-kit` `Command` palette inside `window.open_dialog`.
     pub(crate) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let index = PaletteIndex::build(&self.session.circuit);
+        let index = PaletteIndex::build(self.session.circuit());
         let grouped = index.grouped();
 
         let mut command_groups: Vec<CommandGroup> = Vec::with_capacity(grouped.len());
@@ -209,11 +209,18 @@ impl SchematicView {
         });
     }
 
-    /// Renders the occluded floating Part Details HUD when a Component, Unit, or Pin is selected.
+    /// Renders the occluded floating Part Details HUD when a single Component, Unit, or Pin is
+    /// selected, or a compact read-only multi-component summary when 2+ Components are selected.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render_part_details_hud(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let board_dir = self.session.store.paths().circuit_yaml.parent();
-        let proj = PartDetailsProjection::from_selection(&self.session.circuit, &self.selection)?;
+        let Some(proj) =
+            PartDetailsProjection::from_selection(self.session.circuit(), &self.selection)
+        else {
+            let summary =
+                MultiComponentSummary::from_selection(self.session.circuit(), &self.selection)?;
+            return Some(Self::render_multi_component_hud(&summary, cx));
+        };
 
         let bg = cx.theme().popover;
         let border = cx.theme().border;
@@ -444,6 +451,104 @@ impl SchematicView {
     }
 
     #[allow(clippy::too_many_lines)]
+    fn render_multi_component_hud(
+        summary: &MultiComponentSummary,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        const MAX_ROWS: usize = 12;
+
+        let bg = cx.theme().popover;
+        let border = cx.theme().border;
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+
+        let mut rows: Vec<Div> = summary
+            .components
+            .iter()
+            .take(MAX_ROWS)
+            .map(|row| {
+                let unit_suffix = if row.selected_unit_count > 1 {
+                    format!(" ({} units)", row.selected_unit_count)
+                } else {
+                    String::new()
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(fg)
+                            .child(format!("{}{unit_suffix}", row.refdes)),
+                    )
+                    .child(div().text_xs().text_color(muted).child(row.value.clone()))
+            })
+            .collect();
+
+        if summary.components.len() > MAX_ROWS {
+            let remaining = summary.components.len() - MAX_ROWS;
+            rows.push(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!("+ {remaining} more")),
+            );
+        }
+
+        occlude_overlay(div().id("multi-component-hud"))
+            .absolute()
+            .top(px(58.0))
+            .left(px(12.0))
+            .w(px(300.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .p(px(12.0))
+            .rounded(px(10.0))
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(fg)
+                            .child(format!(
+                                "{} Components ({} Units)",
+                                summary.components.len(),
+                                summary.total_selected_units
+                            )),
+                    )
+                    .child(
+                        Button::new("multi-hud-close")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Close)
+                            .tooltip("Clear selection (Esc)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.selection.clear();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(div().flex().flex_col().gap(px(2.0)).children(rows))
+    }
+
+    #[allow(clippy::too_many_lines)]
     fn render_sourcing_section(
         proj: &PartDetailsProjection,
         board_dir: Option<&Path>,
@@ -636,7 +741,7 @@ impl SchematicView {
         for (idx, diag) in filtered.into_iter().enumerate() {
             let diag_clone = diag.clone();
             let diag_for_waive = diag.clone();
-            let focus_target = resolve_erc_diagnostic_target(&self.session.circuit, diag);
+            let focus_target = resolve_erc_diagnostic_target(self.session.circuit(), diag);
             let (sev_label, sev_color) = if diag.waived {
                 ("WAIVED", rgb(0x0064_748b))
             } else {
@@ -735,7 +840,7 @@ impl SchematicView {
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
                         if let Some(t) =
-                            resolve_erc_diagnostic_target(&this.session.circuit, &diag_clone)
+                            resolve_erc_diagnostic_target(this.session.circuit(), &diag_clone)
                         {
                             this.focus_target(&t, window, cx);
                         }
@@ -912,8 +1017,8 @@ impl SchematicView {
         let border = cx.theme().border;
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let counts = crate::drawers::DrawerState::review_pin_counts(&self.session.circuit);
-        let filtered = self.drawers.filtered_review_pins(&self.session.circuit);
+        let counts = crate::drawers::DrawerState::review_pin_counts(self.session.circuit());
+        let filtered = self.drawers.filtered_review_pins(self.session.circuit());
 
         let summary = format!(
             "{} active · {} resolved · {} orphaned",
@@ -927,8 +1032,8 @@ impl SchematicView {
             let pin_id_for_reply = pin.id.clone();
             let pin_id_for_resolve = pin.id.clone();
             let next_resolved = !pin.resolved;
-            let focus_target = resolve_review_pin_target(&self.session.circuit, pin);
-            let target_label = describe_review_target(&self.session.circuit, &pin.target);
+            let focus_target = resolve_review_pin_target(self.session.circuit(), pin);
+            let target_label = describe_review_target(self.session.circuit(), &pin.target);
             let is_replying = self
                 .drawers
                 .reply_draft

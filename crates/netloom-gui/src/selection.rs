@@ -4,11 +4,12 @@
 //! across both the main schematic canvas and the corner minimap, and provides
 //! deterministic state transitions ready for Phase 3 `viewport_state` / `viewport_highlight`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use netloom_core::model::{Circuit, PinState};
 use netloom_core::protocol::{ResolvedViewportTarget, ViewportTargetKind};
 
+use crate::focus::format_unit_display_refdes;
 use crate::scene::UnitScene;
 
 /// Identifies a single selected Pin on a Unit.
@@ -52,10 +53,9 @@ pub enum HitTarget {
 /// Unified selection and Net-illumination state synchronized between canvas and minimap.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SelectionState {
-    /// Selected `Unit::id`s (supports single selection and Shift/Cmd/marquee multi-selection).
-    pub selected_units: HashSet<String>,
-    /// Primary selected `Component::id` (populated when selecting a Unit or Pin).
-    pub selected_component: Option<String>,
+    /// Selected `Unit::id` -> owning `Component::id` (supports single selection and
+    /// Shift/Cmd/marquee multi-selection; single source of truth for `selected_component()`).
+    selected_units: BTreeMap<String, String>,
     /// Selected `Pin`, if a Pin was clicked directly.
     pub selected_pin: Option<PinRef>,
     /// Currently illuminated `Net` name across main canvas and minimap.
@@ -74,7 +74,6 @@ impl SelectionState {
     /// Clears all active Unit, Component, Pin, Net-illumination, and highlight state (`Esc`).
     pub fn clear(&mut self) {
         self.selected_units.clear();
-        self.selected_component = None;
         self.selected_pin = None;
         self.illuminated_net = None;
         self.highlighted_units.clear();
@@ -86,12 +85,48 @@ impl SelectionState {
     /// Returns `true` if nothing is selected, illuminated, or highlighted.
     pub fn is_empty(&self) -> bool {
         self.selected_units.is_empty()
-            && self.selected_component.is_none()
             && self.selected_pin.is_none()
             && self.illuminated_net.is_none()
             && self.highlighted_units.is_empty()
             && self.highlighted_nets.is_empty()
             && self.highlighted_targets.is_empty()
+    }
+
+    /// Returns the unambiguous selected `Component::id` if and only if at least one Unit is
+    /// selected and every selected Unit belongs to the same Component.
+    pub fn selected_component(&self) -> Option<&str> {
+        let mut iter = self.selected_units.values();
+        let first = iter.next()?;
+        if iter.all(|cid| cid == first) {
+            Some(first.as_str())
+        } else {
+            None
+        }
+    }
+
+    /// Returns all distinct `Component::id`s owning currently selected Units.
+    pub fn selected_component_ids(&self) -> BTreeSet<&str> {
+        self.selected_units.values().map(String::as_str).collect()
+    }
+
+    /// Returns `true` if `unit_id` is currently selected.
+    pub fn is_unit_selected(&self, unit_id: &str) -> bool {
+        self.selected_units.contains_key(unit_id)
+    }
+
+    /// Iterates over all currently selected `Unit::id`s in deterministic order.
+    pub fn selected_unit_ids(&self) -> impl Iterator<Item = &str> {
+        self.selected_units.keys().map(String::as_str)
+    }
+
+    /// Number of currently selected Units.
+    pub fn selected_unit_count(&self) -> usize {
+        self.selected_units.len()
+    }
+
+    /// Returns `true` if at least one Unit is currently selected.
+    pub fn has_selected_units(&self) -> bool {
+        !self.selected_units.is_empty()
     }
 
     /// Replaces the active `viewport_highlight` targets across canvas and corner minimap.
@@ -146,29 +181,29 @@ impl SelectionState {
         self.highlighted_units.contains(unit_id)
     }
 
-    /// Selects a Unit (and its owning Component).
+    /// Selects a Unit (and records its owning Component).
     ///
     /// When `additive` is `true` (Shift/Cmd-click), toggles the Unit in `selected_units`
     /// for grouped dragging/rotation.
     pub fn select_unit(&mut self, unit_id: &str, component_id: &str, additive: bool) {
         self.selected_pin = None;
         if additive {
-            if self.selected_units.contains(unit_id) {
+            if self.selected_units.contains_key(unit_id) {
                 self.selected_units.remove(unit_id);
-                if self.selected_units.is_empty() {
-                    self.selected_component = None;
-                }
             } else {
-                self.selected_units.insert(unit_id.to_owned());
-                self.selected_component = Some(component_id.to_owned());
+                self.selected_units
+                    .insert(unit_id.to_owned(), component_id.to_owned());
             }
         } else {
             self.illuminated_net = None;
-            if !self.selected_units.contains(unit_id) || self.selected_units.len() > 1 {
+            if !self.selected_units.contains_key(unit_id) || self.selected_units.len() > 1 {
                 self.selected_units.clear();
-                self.selected_units.insert(unit_id.to_owned());
+                self.selected_units
+                    .insert(unit_id.to_owned(), component_id.to_owned());
+            } else {
+                self.selected_units
+                    .insert(unit_id.to_owned(), component_id.to_owned());
             }
-            self.selected_component = Some(component_id.to_owned());
         }
     }
 
@@ -180,20 +215,17 @@ impl SelectionState {
             self.illuminated_net = None;
         }
         for (unit_id, component_id) in hits {
-            self.selected_units.insert(unit_id.clone());
-            self.selected_component = Some(component_id.clone());
-        }
-        if self.selected_units.is_empty() {
-            self.selected_component = None;
+            self.selected_units
+                .insert(unit_id.clone(), component_id.clone());
         }
     }
 
-    /// Selects a specific Pin, its owning Unit and Component, and illuminates its connected Net
-    /// (if the Pin is attached to a Net).
+    /// Selects a specific Pin, its owning Unit (so `selected_component()` resolves to its
+    /// owning Component), and illuminates its connected Net (if attached).
     pub fn select_pin(&mut self, pin: PinRef) {
         self.selected_units.clear();
-        self.selected_units.insert(pin.unit_id.clone());
-        self.selected_component = Some(pin.component_id.clone());
+        self.selected_units
+            .insert(pin.unit_id.clone(), pin.component_id.clone());
         self.illuminated_net.clone_from(&pin.net_name);
         self.selected_pin = Some(pin);
     }
@@ -201,7 +233,6 @@ impl SelectionState {
     /// Illuminates a Net across both the main canvas and minimap, clearing Unit/Pin selection.
     pub fn illuminate_net(&mut self, net_name: impl Into<String>) {
         self.selected_units.clear();
-        self.selected_component = None;
         self.selected_pin = None;
         self.illuminated_net = Some(net_name.into());
     }
@@ -242,7 +273,7 @@ impl SelectionState {
         self.has_any_illumination()
             && !self.is_unit_highlighted(&unit.unit_id)
             && !self.unit_touches_illuminated_net(unit)
-            && !self.selected_units.contains(&unit.unit_id)
+            && !self.selected_units.contains_key(&unit.unit_id)
     }
 
     /// Returns `true` if any illumination/highlight is active and `net_name` is not illuminated.
@@ -250,45 +281,62 @@ impl SelectionState {
         self.has_any_illumination() && !self.is_net_illuminated(net_name)
     }
 
-    /// Removes any selected/highlighted Component, Unit, Pin, Block, or illuminated Net that no longer exists in `circuit`.
+    /// Removes any selected/highlighted Component, Unit, Pin, Block, or illuminated Net that no
+    /// longer exists in `circuit`, and refreshes cached `PinRef` metadata in place.
     pub fn prune_for_circuit(&mut self, circuit: &Circuit) {
         let valid_components: HashSet<&str> =
             circuit.components.iter().map(|c| c.id.as_str()).collect();
-        let valid_units: HashSet<&str> = circuit
+        let unit_to_component: HashMap<&str, &str> = circuit
             .components
             .iter()
-            .flat_map(|c| c.units.iter().map(|u| u.id.as_str()))
+            .flat_map(|c| c.units.iter().map(move |u| (u.id.as_str(), c.id.as_str())))
             .collect();
         let valid_nets: HashSet<&str> = circuit.nets.iter().map(|n| n.name.as_str()).collect();
         let valid_net_ids: HashSet<&str> = circuit.nets.iter().map(|n| n.id.as_str()).collect();
         let valid_blocks: HashSet<&str> = circuit.blocks.iter().map(|b| b.name.as_str()).collect();
 
-        self.selected_units
-            .retain(|unit_id| valid_units.contains(unit_id.as_str()));
+        self.selected_units.retain(|unit_id, comp_id| {
+            if let Some(&actual_comp_id) = unit_to_component.get(unit_id.as_str()) {
+                if comp_id.as_str() != actual_comp_id {
+                    actual_comp_id.clone_into(comp_id);
+                }
+                true
+            } else {
+                false
+            }
+        });
         self.highlighted_units
-            .retain(|unit_id| valid_units.contains(unit_id.as_str()));
+            .retain(|unit_id| unit_to_component.contains_key(unit_id.as_str()));
         self.highlighted_nets
             .retain(|net_name| valid_nets.contains(net_name.as_str()));
         self.highlighted_targets.retain(|t| match t.kind {
             ViewportTargetKind::Component => valid_components.contains(t.id.as_str()),
-            ViewportTargetKind::Unit => valid_units.contains(t.id.as_str()),
+            ViewportTargetKind::Unit => unit_to_component.contains_key(t.id.as_str()),
             ViewportTargetKind::Net => valid_net_ids.contains(t.id.as_str()),
             ViewportTargetKind::Block => valid_blocks.contains(t.label.as_str()),
         });
 
-        if self
-            .selected_component
-            .as_deref()
-            .is_some_and(|id| !valid_components.contains(id))
-        {
-            self.selected_component = None;
-        }
-
-        if self.selected_pin.as_ref().is_some_and(|pin| {
-            !valid_units.contains(pin.unit_id.as_str())
-                || !valid_components.contains(pin.component_id.as_str())
-        }) {
-            self.selected_pin = None;
+        if let Some(pin_ref) = &mut self.selected_pin {
+            let refreshed = circuit
+                .components
+                .iter()
+                .find(|c| c.id == pin_ref.component_id)
+                .and_then(|comp| {
+                    let unit = comp.units.iter().find(|u| u.id == pin_ref.unit_id)?;
+                    let pin = unit.pins.iter().find(|p| p.number == pin_ref.pin_number)?;
+                    Some((comp, unit, pin))
+                });
+            if let Some((comp, unit, pin)) = refreshed {
+                pin_ref.refdes.clone_from(&comp.refdes);
+                pin_ref.display_refdes = format_unit_display_refdes(comp, unit);
+                pin_ref.pin_name.clone_from(&pin.name);
+                pin_ref.net_name = match &pin.state {
+                    PinState::Connected { net } => Some(net.clone()),
+                    PinState::Floating | PinState::NoConnect => None,
+                };
+            } else {
+                self.selected_pin = None;
+            }
         }
 
         if self
@@ -311,7 +359,9 @@ impl SelectionState {
 
 #[cfg(test)]
 mod tests {
-    use netloom_core::model::{AssemblyBucket, Block, Component, Net, Sourcing, Unit};
+    use netloom_core::model::{
+        AssemblyBucket, Block, Component, Net, Pin, PinElectricalType, Sourcing, Unit,
+    };
 
     use super::*;
 
@@ -331,7 +381,17 @@ mod tests {
         let mut circuit = Circuit::new("sel_test");
         circuit.blocks.push(Block::new("B1", None, None));
 
-        let mut u1 = Unit::new(1, None, Some("B1"), vec![]);
+        let mut u1 = Unit::new(
+            1,
+            None,
+            Some("B1"),
+            vec![Pin {
+                number: "1".into(),
+                name: "IN".into(),
+                electrical_type: PinElectricalType::Input,
+                state: PinState::Connected { net: "VCC".into() },
+            }],
+        );
         u1.id = "unt_1".into();
         circuit.components.push(Component {
             id: "cmp_1".into(),
@@ -368,13 +428,7 @@ mod tests {
         assert!(SelectionState::default().is_empty());
 
         let mut s = SelectionState::default();
-        s.selected_units.insert("unt_1".into());
-        assert!(!s.is_empty());
-
-        let s = SelectionState {
-            selected_component: Some("cmp_1".into()),
-            ..Default::default()
-        };
+        s.select_unit("unt_1", "cmp_1", false);
         assert!(!s.is_empty());
 
         let s = SelectionState {
@@ -435,64 +489,97 @@ mod tests {
         };
         assert!(s_net_click.has_any_illumination());
 
-        // select_unit non-additive collapses multi-unit selection down to 1
+        // select_unit multi-component returns selected_component == None; additive deselect
+        // back to one component restores selected_component to the remaining component.
         let mut s_sel = SelectionState::default();
         s_sel.select_unit("unt_1", "cmp_1", false);
+        assert_eq!(s_sel.selected_component(), Some("cmp_1"));
         s_sel.select_unit("unt_2", "cmp_2", true);
-        assert_eq!(s_sel.selected_units.len(), 2);
+        assert_eq!(s_sel.selected_unit_count(), 2);
+        assert_eq!(s_sel.selected_component(), None);
+        assert_eq!(
+            s_sel.selected_component_ids(),
+            BTreeSet::from(["cmp_1", "cmp_2"])
+        );
+        // Additive-deselecting cmp_2 restores cmp_1 deterministically.
+        s_sel.select_unit("unt_2", "cmp_2", true);
+        assert_eq!(s_sel.selected_unit_count(), 1);
+        assert_eq!(s_sel.selected_component(), Some("cmp_1"));
+
+        // Multi-unit single-component selection keeps selected_component == Some(c).
+        s_sel.select_unit("unt_1b", "cmp_1", true);
+        assert_eq!(s_sel.selected_unit_count(), 2);
+        assert_eq!(s_sel.selected_component(), Some("cmp_1"));
+
+        // select_unit non-additive collapses multi-unit selection down to 1
         s_sel.select_unit("unt_1", "cmp_1", false);
-        assert_eq!(s_sel.selected_units.len(), 1);
-        assert!(s_sel.selected_units.contains("unt_1"));
+        assert_eq!(s_sel.selected_unit_count(), 1);
+        assert!(s_sel.is_unit_selected("unt_1"));
 
         // select_units_marquee non-additive replaces vs additive appends
         s_sel.select_units_marquee(&[("unt_2".into(), "cmp_2".into())], false);
-        assert_eq!(s_sel.selected_units.len(), 1);
-        assert!(s_sel.selected_units.contains("unt_2"));
+        assert_eq!(s_sel.selected_unit_count(), 1);
+        assert!(s_sel.is_unit_selected("unt_2"));
+        assert_eq!(s_sel.selected_component(), Some("cmp_2"));
         s_sel.select_units_marquee(&[("unt_1".into(), "cmp_1".into())], true);
-        assert_eq!(s_sel.selected_units.len(), 2);
+        assert_eq!(s_sel.selected_unit_count(), 2);
+        assert_eq!(s_sel.selected_component(), None);
 
         // apply_click(None, true) keeps selection; apply_click(None, false) clears
         s_sel.apply_click(None, true);
-        assert_eq!(s_sel.selected_units.len(), 2);
+        assert_eq!(s_sel.selected_unit_count(), 2);
         s_sel.apply_click(None, false);
         assert!(s_sel.is_empty());
     }
 
     #[test]
-    fn prune_for_circuit_retains_valid_and_clears_stale_entries() {
-        let circuit = sample_circuit();
+    fn prune_for_circuit_retains_valid_clears_stale_and_refreshes_pin_metadata() {
+        let mut circuit = sample_circuit();
 
         // Valid entries are retained
-        let mut valid = SelectionState {
-            selected_component: Some("cmp_1".into()),
-            selected_pin: Some(sample_pin("unt_1", "cmp_1")),
-            illuminated_net: Some("VCC".into()),
-            active_block: Some("B1".into()),
-            ..Default::default()
-        };
-        valid.selected_units.insert("unt_1".into());
+        let mut valid = SelectionState::default();
+        valid.select_pin(sample_pin("unt_1", "cmp_1"));
+        valid.active_block = Some("B1".into());
         valid.prune_for_circuit(&circuit);
-        assert_eq!(valid.selected_component.as_deref(), Some("cmp_1"));
+        assert_eq!(valid.selected_component(), Some("cmp_1"));
         assert!(valid.selected_pin.is_some());
         assert_eq!(valid.illuminated_net.as_deref(), Some("VCC"));
         assert_eq!(valid.active_block.as_deref(), Some("B1"));
-        assert!(valid.selected_units.contains("unt_1"));
+        assert!(valid.is_unit_selected("unt_1"));
+
+        // Mutating refdes, pin name, and connected net refreshes PinRef in place
+        circuit.components[0].refdes = "U9".into();
+        circuit.components[0].units[0].pins[0].name = "IN_NEW".into();
+        circuit.components[0].units[0].pins[0].state = PinState::Connected { net: "GND".into() };
+        valid.prune_for_circuit(&circuit);
+        let refreshed_pin = valid.selected_pin.as_ref().expect("pin still exists");
+        assert_eq!(refreshed_pin.refdes, "U9");
+        assert_eq!(refreshed_pin.display_refdes, "U9");
+        assert_eq!(refreshed_pin.pin_name, "IN_NEW");
+        assert_eq!(refreshed_pin.net_name.as_deref(), Some("GND"));
+
+        // Removing the pin number clears selected_pin even though unit/component exist
+        circuit.components[0].units[0].pins.clear();
+        valid.prune_for_circuit(&circuit);
+        assert!(valid.selected_pin.is_none());
+        assert!(valid.is_unit_selected("unt_1"));
 
         // Stale component, net, block, and pin (stale unit_id only) are cleared
         let mut stale_unit_pin = SelectionState {
-            selected_component: Some("cmp_gone".into()),
             selected_pin: Some(sample_pin("unt_gone", "cmp_1")),
             illuminated_net: Some("NET_GONE".into()),
             active_block: Some("BLK_GONE".into()),
             ..Default::default()
         };
-        stale_unit_pin.selected_units.insert("unt_gone".into());
+        stale_unit_pin
+            .selected_units
+            .insert("unt_gone".into(), "cmp_gone".into());
         stale_unit_pin.prune_for_circuit(&circuit);
-        assert!(stale_unit_pin.selected_component.is_none());
+        assert_eq!(stale_unit_pin.selected_component(), None);
         assert!(stale_unit_pin.selected_pin.is_none());
         assert!(stale_unit_pin.illuminated_net.is_none());
         assert!(stale_unit_pin.active_block.is_none());
-        assert!(stale_unit_pin.selected_units.is_empty());
+        assert!(!stale_unit_pin.has_selected_units());
 
         // Stale pin where only component_id is stale (unit_id valid) is also cleared
         let mut stale_comp_pin = SelectionState {

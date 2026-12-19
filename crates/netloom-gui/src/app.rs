@@ -7,7 +7,6 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use anyhow::{Context as _, Result};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Selectable as _, StyledExt};
 use gpui_kit::component::{
@@ -25,10 +24,8 @@ use gpui_kit::{
 };
 use netloom_core::erc::ErcDiagnostic;
 use netloom_core::ipc::resolve_ipc_socket_path;
-use netloom_core::model::{Circuit, SheetLayout};
-use netloom_core::persistence::CircuitStore;
+use netloom_core::model::SheetLayout;
 use netloom_core::protocol::{Response, ResponseData, WireRequest};
-use netloom_core::symbol::SymbolLibrary;
 
 use crate::camera::Camera;
 use crate::canvas::{CanvasPaintState, paint_schematic_canvas};
@@ -36,7 +33,6 @@ use crate::drawers::{ActiveDrawer, DrawerState};
 use crate::focus::{FocusTarget, apply_focus_target};
 use crate::geometry::{WorldPoint, WorldRect};
 use crate::ipc::start_gpui_ipc_server;
-use crate::layout_state::LayoutState;
 use crate::minimap::{
     MINIMAP_HEIGHT_PX, MINIMAP_WIDTH_PX, MinimapPaintState, MinimapTransform, paint_minimap,
 };
@@ -78,54 +74,6 @@ use gui_actions::{
     ClearSelection, ExportHandoff, FitView, OpenCommandPalette, Quit, RedoLayout, RotateSelected,
     SaveLayout, ToggleErcDrawer, ToggleReviewPinsDrawer, ToggleTheme, UndoLayout, ZoomIn, ZoomOut,
 };
-
-/// Loaded board workspace passed into the GPUI window on launch.
-#[derive(Debug, Clone)]
-pub struct LoadedCircuit {
-    /// Persistence store bound to `<board>.circuit.yaml` / `.symbols.kicad_sym` / `.layout.yaml`.
-    pub store: CircuitStore,
-    /// Canonical layout-free Circuit (read-only in Phase 2 GUI Sheet Layout editing).
-    pub circuit: Circuit,
-    /// Flattened KiCad 10 Symbol Definition lockfile.
-    pub symbols: SymbolLibrary,
-    /// Initial in-memory Sheet Layout state.
-    pub layout_state: LayoutState,
-}
-
-impl LoadedCircuit {
-    /// Loads a three-file board workspace from disk (`<board>.circuit.yaml`,
-    /// `<board>.symbols.kicad_sym`, and optional `<board>.layout.yaml`).
-    pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
-        let path = path.into();
-        let store = CircuitStore::new(&path);
-        let circuit = store.load_circuit().with_context(|| {
-            format!(
-                "failed to load circuit from {}",
-                store.paths().circuit_yaml.display()
-            )
-        })?;
-        let symbols = store.load_symbol_library().with_context(|| {
-            format!(
-                "failed to load symbols from {}",
-                store.paths().symbols_kicad_sym.display()
-            )
-        })?;
-        let existing_layout = store.load_layout().with_context(|| {
-            format!(
-                "failed to load layout from {}",
-                store.paths().layout_yaml.display()
-            )
-        })?;
-        let layout_state = LayoutState::from_circuit(&circuit, existing_layout);
-
-        Ok(Self {
-            store,
-            circuit,
-            symbols,
-            layout_state,
-        })
-    }
-}
 
 #[derive(Debug, Clone)]
 enum DragMode {
@@ -180,6 +128,7 @@ impl StatusMessageState {
 /// Full-bleed interactive schematic view (ADR-0005: zero `DockArea` split panes).
 pub struct SchematicView {
     pub(crate) session: DocumentSession,
+    last_observed_generation: u64,
     camera: Camera,
     initial_fit_done: bool,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -199,16 +148,9 @@ pub struct SchematicView {
 }
 
 impl SchematicView {
-    /// Constructs the root schematic view from a loaded board workspace.
-    pub fn new(board: LoadedCircuit, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let session = DocumentSession::new(
-            board.store,
-            board.circuit,
-            board.symbols,
-            board.layout_state,
-        )
-        .expect("failed to initialize DocumentSession for loaded board");
-        let drawers = DrawerState::new(&session.circuit);
+    /// Constructs the root schematic view from an already-initialized [`DocumentSession`].
+    pub fn new(session: DocumentSession, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let drawers = DrawerState::new(session.circuit());
 
         let waiver_rationale_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Rationale for waiving this ERC diagnostic...")
@@ -250,8 +192,10 @@ impl SchematicView {
             },
         );
 
+        let last_observed_generation = session.circuit_generation();
         Self {
             session,
+            last_observed_generation,
             camera: Camera::default(),
             initial_fit_done: false,
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -290,12 +234,34 @@ impl SchematicView {
         }
     }
 
+    /// Reconciles derived UI state (selection, hover, active drag, ERC report, and drawer drafts)
+    /// whenever `session.circuit_generation()` advances.
+    ///
+    /// O(1) no-op when `self.last_observed_generation == self.session.circuit_generation()`.
+    pub(crate) fn sync_for_circuit_generation(&mut self) {
+        let current_gen = self.session.circuit_generation();
+        if self.last_observed_generation == current_gen {
+            return;
+        }
+        self.last_observed_generation = current_gen;
+        self.selection.prune_for_circuit(self.session.circuit());
+        self.hovered_unit = None;
+        self.hovered_pin = None;
+        self.hovered_net = None;
+        if matches!(self.drag_mode, Some(DragMode::MoveUnits { .. })) {
+            self.drag_mode = None;
+        }
+        self.drawers.refresh_erc(self.session.circuit());
+        self.drawers.prune_for_circuit(self.session.circuit());
+    }
+
     /// Dispatches an incoming `AF_UNIX` NDJSON IPC wire request on the GPUI main thread,
     /// handling live viewport steering (`viewport_state`, `viewport_focus`, `viewport_highlight`)
-    /// and refreshing live ERC/Review Pin drawers and HUD status when state changes.
+    /// and reconciling derived UI state when `circuit_generation` advances.
     pub fn handle_ipc_wire_request(&mut self, wire_request: WireRequest) -> Response {
+        self.sync_for_circuit_generation();
         let viewport_wh = self.current_viewport_wh();
-        let before_revision = self.session.circuit.revision;
+        let before_revision = self.session.circuit().revision;
         let resp = handle_live_ipc_wire_request(
             &mut self.session,
             &mut self.camera,
@@ -304,9 +270,7 @@ impl SchematicView {
             viewport_wh,
             wire_request,
         );
-        if self.session.circuit.revision != before_revision {
-            self.drawers.refresh_erc(&self.session.circuit);
-        }
+        self.sync_for_circuit_generation();
         if resp.ok {
             match &resp.data {
                 Some(ResponseData::Batch(batch)) => {
@@ -319,7 +283,6 @@ impl SchematicView {
                     )));
                 }
                 Some(ResponseData::ReviewPin(pin)) => {
-                    self.drawers.refresh_erc(&self.session.circuit);
                     self.set_status_message(Some(format!(
                         "Live IPC updated Review Pin {}",
                         pin.id
@@ -366,10 +329,10 @@ impl SchematicView {
                 }
                 _ => {}
             }
-        } else if self.session.circuit.revision != before_revision {
+        } else if self.session.circuit().revision != before_revision {
             self.set_status_message(Some(format!(
                 "Live IPC batch applied in memory (rev {}), save failed",
-                self.session.circuit.revision
+                self.session.circuit().revision
             )));
         }
         resp
@@ -385,11 +348,6 @@ impl SchematicView {
         match self.session.apply_disk_check(outcome) {
             ExternalSyncAction::Suppressed => {}
             ExternalSyncAction::Reloaded { changed_files } => {
-                self.selection.prune_for_circuit(&self.session.circuit);
-                self.drawers.waiver_draft = None;
-                self.drawers.new_review_pin_draft = None;
-                self.drawers.reply_draft = None;
-                self.drawers.refresh_erc(&self.session.circuit);
                 self.set_status_message(Some(format!(
                     "Reloaded {} from disk",
                     changed_files.join(", ")
@@ -411,11 +369,6 @@ impl SchematicView {
     pub(crate) fn handle_conflict_reload(&mut self, cx: &mut Context<Self>) {
         match self.session.resolve_conflict_reload() {
             Ok(()) => {
-                self.selection.prune_for_circuit(&self.session.circuit);
-                self.drawers.waiver_draft = None;
-                self.drawers.new_review_pin_draft = None;
-                self.drawers.reply_draft = None;
-                self.drawers.refresh_erc(&self.session.circuit);
                 self.set_status_message(Some("Reloaded from disk".to_owned()));
             }
             Err(err) => {
@@ -506,7 +459,7 @@ impl SchematicView {
     ) {
         let (w, h) = self.viewport_wh(window);
         if apply_focus_target(
-            &self.session.circuit,
+            self.session.circuit(),
             &self.session.scene,
             &mut self.selection,
             &mut self.camera,
@@ -533,12 +486,12 @@ impl SchematicView {
             }
             PaletteAction::ToggleErcDrawer => {
                 self.drawers
-                    .toggle_drawer(ActiveDrawer::Erc, &self.session.circuit);
+                    .toggle_drawer(ActiveDrawer::Erc, self.session.circuit());
                 cx.notify();
             }
             PaletteAction::ToggleReviewPinsDrawer => {
                 self.drawers
-                    .toggle_drawer(ActiveDrawer::ReviewPins, &self.session.circuit);
+                    .toggle_drawer(ActiveDrawer::ReviewPins, self.session.circuit());
                 cx.notify();
             }
             PaletteAction::SetTheme(choice) => match choice {
@@ -584,14 +537,10 @@ impl SchematicView {
 
     pub(crate) fn submit_waiver_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rationale = self.waiver_rationale_input.read(cx).value().to_string();
-        let before_circuit = self.session.circuit.clone();
-        match self
-            .drawers
-            .submit_waiver(&mut self.session.circuit, &rationale, None)
-        {
+        match self.session.edit_circuit("ERC waiver", |circuit| {
+            self.drawers.submit_waiver(circuit, &rationale, None)
+        }) {
             Ok(msg) => {
-                self.session
-                    .record_circuit_edit(before_circuit, "ERC waiver");
                 self.set_status_message(Some(msg));
                 self.waiver_rationale_input
                     .update(cx, |inp, cx| inp.set_value("", window, cx));
@@ -610,9 +559,9 @@ impl SchematicView {
         cx: &mut Context<Self>,
     ) {
         self.drawers
-            .open_drawer(ActiveDrawer::ReviewPins, &self.session.circuit);
+            .open_drawer(ActiveDrawer::ReviewPins, self.session.circuit());
         self.drawers
-            .begin_new_review_pin(&self.session.circuit, &self.selection);
+            .begin_new_review_pin(self.session.circuit(), &self.selection);
         self.review_body_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
             inp.focus(window, cx);
@@ -629,17 +578,11 @@ impl SchematicView {
             return;
         };
         let body = self.review_body_input.read(cx).value().to_string();
-        let before_circuit = self.session.circuit.clone();
-        match self.drawers.submit_new_review_pin(
-            &mut self.session.circuit,
-            draft.target,
-            &draft.author,
-            &body,
-            None,
-        ) {
+        match self.session.edit_circuit("new review pin", |circuit| {
+            self.drawers
+                .submit_new_review_pin(circuit, draft.target, &draft.author, &body, None)
+        }) {
             Ok(pin) => {
-                self.session
-                    .record_circuit_edit(before_circuit, "new review pin");
                 self.set_status_message(Some(format!("Created Review Pin {}", pin.id)));
                 self.review_body_input
                     .update(cx, |inp, cx| inp.set_value("", window, cx));
@@ -679,14 +622,10 @@ impl SchematicView {
             .as_ref()
             .map_or("human", |d| d.author.as_str())
             .to_owned();
-        let before_circuit = self.session.circuit.clone();
-        match self
-            .drawers
-            .submit_reply(&mut self.session.circuit, pin_id, &author, &body)
-        {
+        match self.session.edit_circuit("review pin reply", |circuit| {
+            self.drawers.submit_reply(circuit, pin_id, &author, &body)
+        }) {
             Ok(pin) => {
-                self.session
-                    .record_circuit_edit(before_circuit, "review pin reply");
                 self.set_status_message(Some(format!("Replied to {}", pin.id)));
                 self.reply_body_input
                     .update(cx, |inp, cx| inp.set_value("", window, cx));
@@ -705,17 +644,11 @@ impl SchematicView {
         resolved: bool,
         cx: &mut Context<Self>,
     ) {
-        let before_circuit = self.session.circuit.clone();
-        match self.drawers.set_review_pin_resolved(
-            &mut self.session.circuit,
-            pin_id,
-            resolved,
-            None,
-            None,
-        ) {
+        match self.session.edit_circuit("review pin resolve", |circuit| {
+            self.drawers
+                .set_review_pin_resolved(circuit, pin_id, resolved, None, None)
+        }) {
             Ok(pin) => {
-                self.session
-                    .record_circuit_edit(before_circuit, "review pin resolve");
                 let verb = if pin.resolved { "Resolved" } else { "Reopened" };
                 self.set_status_message(Some(format!("{verb} {}", pin.id)));
             }
@@ -776,10 +709,14 @@ impl SchematicView {
     }
 
     fn handle_rotate_selected(&mut self, cx: &mut Context<Self>) {
-        if self.selection.selected_units.is_empty() {
+        if !self.selection.has_selected_units() {
             return;
         }
-        let ids: Vec<String> = self.selection.selected_units.iter().cloned().collect();
+        let ids: Vec<String> = self
+            .selection
+            .selected_unit_ids()
+            .map(str::to_owned)
+            .collect();
         if self.session.rotate_units(&ids) {
             self.set_status_message(Some(format!(
                 "Rotated {} unit{}",
@@ -792,7 +729,6 @@ impl SchematicView {
 
     fn handle_undo(&mut self, cx: &mut Context<Self>) {
         if let Some(label) = self.session.undo() {
-            self.drawers.refresh_erc(&self.session.circuit);
             self.set_status_message(Some(format!("Undid {label}")));
             cx.notify();
         }
@@ -800,7 +736,6 @@ impl SchematicView {
 
     fn handle_redo(&mut self, cx: &mut Context<Self>) {
         if let Some(label) = self.session.redo() {
-            self.drawers.refresh_erc(&self.session.circuit);
             self.set_status_message(Some(format!("Redid {label}")));
             cx.notify();
         }
@@ -855,22 +790,20 @@ impl SchematicView {
                     return;
                 }
 
-                if self.selection.selected_units.contains(&unit_id) {
+                if self.selection.is_unit_selected(&unit_id) {
                     self.selection.selected_pin = None;
-                    self.selection.selected_component = Some(component_id);
                 } else {
                     self.selection.select_unit(&unit_id, &component_id, false);
                 }
 
                 let initial_positions: Vec<(String, f64, f64)> = self
                     .selection
-                    .selected_units
-                    .iter()
+                    .selected_unit_ids()
                     .filter_map(|id| {
                         self.session
                             .layout_state
                             .placement(id)
-                            .map(|p| (id.clone(), p.x, p.y))
+                            .map(|p| (id.to_owned(), p.x, p.y))
                     })
                     .collect();
 
@@ -1110,7 +1043,7 @@ impl SchematicView {
         } else {
             format!("ERC ({erc_issues})")
         };
-        let pin_counts = DrawerState::review_pin_counts(&self.session.circuit);
+        let pin_counts = DrawerState::review_pin_counts(self.session.circuit());
         let pins_label = if pin_counts.active == 0 {
             "Pins".to_owned()
         } else {
@@ -1121,12 +1054,12 @@ impl SchematicView {
 
         let board_label = format!(
             "{}{}",
-            self.session.circuit.name,
+            self.session.circuit().name,
             if dirty { " ●" } else { "" }
         );
         let stats_label = format!(
             "{} components · {} units · {} routed nets · {}% zoom",
-            self.session.circuit.components.len(),
+            self.session.circuit().components.len(),
             self.session.scene.units.len(),
             self.session.scene.routes.nets.len(),
             zoom_pct
@@ -1190,7 +1123,7 @@ impl SchematicView {
                     .tooltip("Toggle ERC Diagnostics Drawer (Cmd+Shift+E)")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.drawers
-                            .toggle_drawer(ActiveDrawer::Erc, &this.session.circuit);
+                            .toggle_drawer(ActiveDrawer::Erc, this.session.circuit());
                         cx.notify();
                     })),
             )
@@ -1204,7 +1137,7 @@ impl SchematicView {
                     .tooltip("Toggle Review Pins Drawer (Cmd+Shift+R)")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.drawers
-                            .toggle_drawer(ActiveDrawer::ReviewPins, &this.session.circuit);
+                            .toggle_drawer(ActiveDrawer::ReviewPins, this.session.circuit());
                         cx.notify();
                     })),
             )
@@ -1278,15 +1211,10 @@ impl SchematicView {
                 format!("Net {net_name} (Power Rail)")
             }
         } else {
-            match self.selection.selected_units.len() {
+            match self.selection.selected_unit_count() {
                 0 => "Click Component, Unit, Pin, or Net".to_owned(),
                 1 => {
-                    let id = self
-                        .selection
-                        .selected_units
-                        .iter()
-                        .next()
-                        .expect("len == 1");
+                    let id = self.selection.selected_unit_ids().next().expect("len == 1");
                     self.session
                         .scene
                         .unit_index
@@ -1432,6 +1360,7 @@ impl SchematicView {
 impl Render for SchematicView {
     #[allow(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_for_circuit_generation();
         if !self.initial_fit_done {
             self.initial_fit_done = true;
             self.fit_view(window);
@@ -1502,12 +1431,12 @@ impl Render for SchematicView {
             }))
             .on_action(cx.listener(|this, _: &ToggleErcDrawer, _, cx| {
                 this.drawers
-                    .toggle_drawer(ActiveDrawer::Erc, &this.session.circuit);
+                    .toggle_drawer(ActiveDrawer::Erc, this.session.circuit());
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleReviewPinsDrawer, _, cx| {
                 this.drawers
-                    .toggle_drawer(ActiveDrawer::ReviewPins, &this.session.circuit);
+                    .toggle_drawer(ActiveDrawer::ReviewPins, this.session.circuit());
                 cx.notify();
             }))
             .on_action(|_: &ToggleTheme, window, cx| {
@@ -1564,16 +1493,16 @@ impl Render for SchematicView {
     }
 }
 
-/// Launches the native macOS `netloom-gui` application window for `board` using the default
+/// Launches the native macOS `netloom-gui` application window for `session` using the default
 /// single-instance `AF_UNIX` IPC socket path.
-pub fn run_app(board: LoadedCircuit) {
-    run_app_with_socket(board, None);
+pub fn run_app(session: DocumentSession) {
+    run_app_with_socket(session, None);
 }
 
-/// Launches the native macOS `netloom-gui` application window for `board`, optionally binding
+/// Launches the native macOS `netloom-gui` application window for `session`, optionally binding
 /// the single-instance `AF_UNIX` NDJSON IPC server at `ipc_socket`.
-pub fn run_app_with_socket(board: LoadedCircuit, ipc_socket: Option<PathBuf>) {
-    let window_title = format!("Netloom — {}", board.circuit.name);
+pub fn run_app_with_socket(session: DocumentSession, ipc_socket: Option<PathBuf>) {
+    let window_title = format!("Netloom — {}", session.circuit().name);
     let sock_path = ipc_socket.unwrap_or_else(resolve_ipc_socket_path);
     let app = gpui_kit::platform::application().with_assets(gpui_kit::assets::Assets);
     app.run(move |cx| {
@@ -1623,7 +1552,7 @@ pub fn run_app_with_socket(board: LoadedCircuit, ipc_socket: Option<PathBuf>) {
 
         let sock_for_window = sock_path.clone();
         gpui_kit::open_window(options, cx, move |window, cx| {
-            let view = cx.new(|cx| SchematicView::new(board, window, cx));
+            let view = cx.new(|cx| SchematicView::new(session, window, cx));
             let weak_view = view.downgrade();
             match start_gpui_ipc_server(sock_for_window, weak_view, cx) {
                 Ok(runtime) => {

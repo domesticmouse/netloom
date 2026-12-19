@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anyhow::{Context as _, Result};
-use netloom_core::engine::execute_with_projection;
+use netloom_core::engine::{execute_read_only, execute_with_symbols};
 use netloom_core::error::{CoreError, ErrorCode};
 use netloom_core::export::{ExportOptions, export_to_dir};
 use netloom_core::ipc::canonicalize_circuit_path;
@@ -151,8 +151,44 @@ impl UndoHistory {
     }
 }
 
+mod tracked_circuit {
+    use netloom_core::model::Circuit;
+
+    /// Encapsulates `Circuit` inside a private submodule so neither external callers nor
+    /// `DocumentSession` methods can mutate `inner` without advancing `generation`.
+    #[derive(Debug, Clone)]
+    pub(super) struct TrackedCircuit {
+        inner: Circuit,
+        generation: u64,
+    }
+
+    impl TrackedCircuit {
+        pub(super) const fn new(inner: Circuit) -> Self {
+            Self {
+                inner,
+                generation: 0,
+            }
+        }
+
+        pub(super) const fn as_ref(&self) -> &Circuit {
+            &self.inner
+        }
+
+        pub(super) const fn generation(&self) -> u64 {
+            self.generation
+        }
+
+        pub(super) fn replace(&mut self, next: Circuit) -> Circuit {
+            self.generation = self.generation.wrapping_add(1);
+            std::mem::replace(&mut self.inner, next)
+        }
+    }
+}
+
+use tracked_circuit::TrackedCircuit;
+
 /// Authoritative in-memory GUI document session uniting:
-/// - `Circuit` + `SymbolLibrary` + `:memory:` SQLite `CircuitProjection`
+/// - `Circuit` (guarded by `TrackedCircuit`) + `SymbolLibrary` + lazy `:memory:` SQLite `CircuitProjection`
 /// - `LayoutState` + incrementally re-routed `SceneCache` (canvas & corner minimap source)
 /// - Unified `UndoHistory` (`Cmd+Z` / `Cmd+Shift+Z`)
 /// - Dirty-state tracking and atomic persistence via `CircuitStore`
@@ -161,12 +197,14 @@ pub struct DocumentSession {
     pub store: CircuitStore,
     /// Canonicalized `<board>.circuit.yaml` path for single-instance IPC board matching.
     canonical_circuit_path: PathBuf,
-    /// Authoritative in-memory layout-free Circuit.
-    pub circuit: Circuit,
+    /// Authoritative in-memory layout-free Circuit wrapped with a monotonic generation counter.
+    circuit: TrackedCircuit,
     /// Flattened KiCad 10 Symbol Definition lockfile.
     pub symbols: SymbolLibrary,
-    /// Derived `:memory:` SQLite read projection kept synced on load, mutation, undo, and redo.
+    /// Derived `:memory:` SQLite read projection validated at startup and synced lazily on `Query`.
     projection: CircuitProjection,
+    /// `TrackedCircuit::generation` last successfully synced into `projection`.
+    synced_generation: Option<u64>,
     /// In-memory Sheet Layout state.
     pub layout_state: LayoutState,
     /// Cached vector scene + orthogonal A* wire routes shared by the canvas and corner minimap.
@@ -205,13 +243,16 @@ impl DocumentSession {
         ));
         let last_synced_hashes =
             CircuitFileHashes::read_from_disk(store.paths()).unwrap_or_default();
+        let tracked = TrackedCircuit::new(circuit);
+        let initial_gen = tracked.generation();
 
         Ok(Self {
             store,
             canonical_circuit_path,
-            circuit,
+            circuit: tracked,
             symbols,
             projection,
+            synced_generation: Some(initial_gen),
             layout_state,
             scene,
             undo_history: UndoHistory::new(),
@@ -225,7 +266,7 @@ impl DocumentSession {
 
     /// Loads a three-file board from disk and constructs a live `DocumentSession`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let store = CircuitStore::new(path.as_ref());
+        let store = CircuitStore::try_new(path.as_ref())?;
         let circuit = store.load_circuit().with_context(|| {
             format!(
                 "failed to load circuit from {}",
@@ -246,6 +287,20 @@ impl DocumentSession {
         })?;
         let layout_state = LayoutState::from_circuit(&circuit, existing_layout);
         Self::new(store, circuit, symbols, layout_state)
+    }
+
+    /// Returns a read-only reference to the authoritative in-memory `Circuit`.
+    pub const fn circuit(&self) -> &Circuit {
+        self.circuit.as_ref()
+    }
+
+    /// Returns the strictly monotonic in-memory `Circuit` mutation epoch for this session.
+    ///
+    /// Unlike `circuit.revision` (the persisted optimistic-concurrency counter in `.circuit.yaml`,
+    /// which can repeat across undo/redo or reload), `circuit_generation` advances on every
+    /// committed `Circuit` mutation and never repeats for the lifetime of this `DocumentSession`.
+    pub const fn circuit_generation(&self) -> u64 {
+        self.circuit.generation()
     }
 
     /// Canonicalized `<board>.circuit.yaml` path currently open in this session.
@@ -355,10 +410,9 @@ impl DocumentSession {
     }
 
     fn apply_reloaded_snapshot(&mut self, snapshot: ExternalDiskSnapshot) {
-        self.circuit = snapshot.circuit;
+        self.circuit.replace(snapshot.circuit);
         self.symbols = snapshot.symbols;
-        self.layout_state = LayoutState::from_circuit(&self.circuit, snapshot.layout);
-        let _ = self.projection.sync(&self.circuit);
+        self.layout_state = LayoutState::from_circuit(self.circuit.as_ref(), snapshot.layout);
         self.undo_history = UndoHistory::new();
         self.circuit_dirty = false;
         self.last_synced_hashes = snapshot.hashes;
@@ -372,7 +426,7 @@ impl DocumentSession {
     pub fn rebuild_scene(&mut self) {
         self.scene = Rc::new(SceneCache::rebuild_incremental(
             &self.scene,
-            &self.circuit,
+            self.circuit.as_ref(),
             &self.symbols,
             self.layout_state.layout(),
             self.layout_state.version(),
@@ -383,7 +437,7 @@ impl DocumentSession {
     /// Full scene rebuild (used after `symbol_refresh` updates symbol body/pin geometry).
     pub fn rebuild_scene_full(&mut self) {
         self.scene = Rc::new(SceneCache::build(
-            &self.circuit,
+            self.circuit.as_ref(),
             &self.symbols,
             self.layout_state.layout(),
             self.layout_state.version(),
@@ -396,7 +450,7 @@ impl DocumentSession {
     pub fn commit_layout_drag(&mut self, before_layout: SheetLayout) {
         if before_layout != *self.layout_state.layout() {
             self.undo_history
-                .push(self.circuit.clone(), before_layout, "layout move");
+                .push(self.circuit.as_ref().clone(), before_layout, "layout move");
         }
     }
 
@@ -408,8 +462,11 @@ impl DocumentSession {
         }
         let before_layout = self.layout_state.snapshot();
         if self.layout_state.rotate_units(unit_ids) {
-            self.undo_history
-                .push(self.circuit.clone(), before_layout, "layout rotate");
+            self.undo_history.push(
+                self.circuit.as_ref().clone(),
+                before_layout,
+                "layout rotate",
+            );
             self.rebuild_scene();
             true
         } else {
@@ -417,14 +474,34 @@ impl DocumentSession {
         }
     }
 
-    /// Records a GUI-originated `Circuit` edit (e.g., ERC waiver or Review Pin from a slide-over
-    /// drawer) on the unified `UndoHistory`, syncs the `:memory:` SQLite projection, and marks
-    /// the document dirty.
-    pub fn record_circuit_edit(&mut self, before_circuit: Circuit, label: impl Into<String>) {
+    /// Transactionally applies a non-geometric GUI-originated `Circuit` edit (such as an ERC
+    /// waiver or Review Pin change) on a cloned working copy.
+    ///
+    /// On `Ok`, commits the working copy (advancing `circuit_generation`), pushes the displaced
+    /// pre-edit `Circuit` and `SheetLayout` onto `UndoHistory`, and marks `circuit_dirty = true`.
+    /// On `Err`, discards the working copy with zero state or generation changes.
+    pub fn edit_circuit<T, E>(
+        &mut self,
+        label: impl Into<String>,
+        edit: impl FnOnce(&mut Circuit) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let mut working = self.circuit.as_ref().clone();
         let before_layout = self.layout_state.snapshot();
+        let value = edit(&mut working)?;
+        let before_circuit = self.circuit.replace(working);
         self.undo_history.push(before_circuit, before_layout, label);
         self.circuit_dirty = true;
-        let _ = self.projection.sync(&self.circuit);
+        Ok(value)
+    }
+
+    fn ensure_projection_synced(&mut self) -> Result<(), CoreError> {
+        let current_gen = self.circuit.generation();
+        if self.synced_generation == Some(current_gen) {
+            return Ok(());
+        }
+        self.projection.sync(self.circuit.as_ref())?;
+        self.synced_generation = Some(current_gen);
+        Ok(())
     }
 
     /// Handles a raw `WireRequest` received over the `AF_UNIX` NDJSON IPC socket.
@@ -441,7 +518,7 @@ impl DocumentSession {
             return Some(Response::failure_payload(
                 ResponseMeta {
                     mode: ExecutionMode::Ipc,
-                    revision: self.circuit.revision,
+                    revision: self.circuit.as_ref().revision,
                     dirty: self.is_dirty(),
                 },
                 ErrorPayload {
@@ -488,7 +565,7 @@ impl DocumentSession {
                             resp.meta.dirty = self.is_dirty();
                         }
                         Err(err) => {
-                            let rev = self.circuit.revision;
+                            let rev = self.circuit.as_ref().revision;
                             return Response::failure_payload(
                                 ResponseMeta {
                                     mode: ExecutionMode::Ipc,
@@ -512,31 +589,45 @@ impl DocumentSession {
             Request::ReviewPin { .. } => {
                 self.apply_live_circuit_mutation(request, "review pin edit")
             }
-            Request::Describe { .. } | Request::Query { .. } | Request::Check => {
-                let mut resp = execute_with_projection(
-                    &mut self.circuit,
+            request @ (Request::Describe { .. } | Request::Check) => {
+                let mut resp = execute_read_only(
+                    self.circuit.as_ref(),
                     &mut self.symbols,
-                    &mut self.projection,
                     request,
                     ExecutionMode::Ipc,
-                );
+                )
+                .expect("execute_read_only handles Describe and Check");
                 resp.meta.dirty = self.is_dirty();
                 resp
             }
-            Request::SymbolRefresh { .. } => {
-                let mut resp = execute_with_projection(
-                    &mut self.circuit,
+            Request::Query { sql } => {
+                let meta = ResponseMeta {
+                    mode: ExecutionMode::Ipc,
+                    revision: self.circuit.as_ref().revision,
+                    dirty: self.is_dirty(),
+                };
+                match self
+                    .ensure_projection_synced()
+                    .and_then(|()| self.projection.query(&sql))
+                {
+                    Ok(result) => Response::success(meta, ResponseData::Query(result)),
+                    Err(err) => Response::failure(meta, &err),
+                }
+            }
+            request @ Request::SymbolRefresh { .. } => {
+                let mut resp = execute_read_only(
+                    self.circuit.as_ref(),
                     &mut self.symbols,
-                    &mut self.projection,
                     request,
                     ExecutionMode::Ipc,
-                );
+                )
+                .expect("execute_read_only handles SymbolRefresh");
                 if resp.ok {
                     if let Err(err) = self.store.save_symbol_library(&self.symbols) {
                         return Response::failure(
                             ResponseMeta {
                                 mode: ExecutionMode::Ipc,
-                                revision: self.circuit.revision,
+                                revision: self.circuit.as_ref().revision,
                                 dirty: self.is_dirty(),
                             },
                             &err,
@@ -552,7 +643,7 @@ impl DocumentSession {
                 Ok(save_result) => Response::success(
                     ResponseMeta {
                         mode: ExecutionMode::Ipc,
-                        revision: self.circuit.revision,
+                        revision: self.circuit.as_ref().revision,
                         dirty: self.is_dirty(),
                     },
                     ResponseData::Save(save_result),
@@ -560,7 +651,7 @@ impl DocumentSession {
                 Err(err) => Response::failure(
                     ResponseMeta {
                         mode: ExecutionMode::Ipc,
-                        revision: self.circuit.revision,
+                        revision: self.circuit.as_ref().revision,
                         dirty: self.is_dirty(),
                     },
                     &err,
@@ -579,7 +670,7 @@ impl DocumentSession {
                     .map(PathBuf::from);
                 let meta = ResponseMeta {
                     mode: ExecutionMode::Ipc,
-                    revision: self.circuit.revision,
+                    revision: self.circuit.as_ref().revision,
                     dirty: self.is_dirty(),
                 };
                 match self.export_handoff(net, sch, bom, target_dir.as_deref()) {
@@ -592,7 +683,7 @@ impl DocumentSession {
             Request::ViewportState => Response::success(
                 ResponseMeta {
                     mode: ExecutionMode::Ipc,
-                    revision: self.circuit.revision,
+                    revision: self.circuit.as_ref().revision,
                     dirty: self.is_dirty(),
                 },
                 ResponseData::ViewportState(Box::new(ViewportStateResult::gui_not_running())),
@@ -600,7 +691,7 @@ impl DocumentSession {
             Request::ViewportFocus { .. } => Response::success(
                 ResponseMeta {
                     mode: ExecutionMode::Ipc,
-                    revision: self.circuit.revision,
+                    revision: self.circuit.as_ref().revision,
                     dirty: self.is_dirty(),
                 },
                 ResponseData::ViewportFocus(ViewportFocusResult::gui_not_running()),
@@ -608,7 +699,7 @@ impl DocumentSession {
             Request::ViewportHighlight { .. } => Response::success(
                 ResponseMeta {
                     mode: ExecutionMode::Ipc,
-                    revision: self.circuit.revision,
+                    revision: self.circuit.as_ref().revision,
                     dirty: self.is_dirty(),
                 },
                 ResponseData::ViewportHighlight(ViewportHighlightResult::gui_not_running()),
@@ -617,19 +708,15 @@ impl DocumentSession {
     }
 
     fn apply_live_circuit_mutation(&mut self, request: Request, label: &str) -> Response {
-        let before_circuit = self.circuit.clone();
+        let mut working = self.circuit.as_ref().clone();
         let before_layout = self.layout_state.snapshot();
 
-        let mut resp = execute_with_projection(
-            &mut self.circuit,
-            &mut self.symbols,
-            &mut self.projection,
-            request,
-            ExecutionMode::Ipc,
-        );
+        let mut resp =
+            execute_with_symbols(&mut working, &mut self.symbols, request, ExecutionMode::Ipc);
 
         if resp.ok {
-            self.layout_state.sync_with_circuit(&self.circuit);
+            let before_circuit = self.circuit.replace(working);
+            self.layout_state.sync_with_circuit(self.circuit.as_ref());
             self.undo_history.push(before_circuit, before_layout, label);
             self.circuit_dirty = true;
             self.rebuild_scene();
@@ -640,9 +727,10 @@ impl DocumentSession {
     }
 
     /// Undoes the most recent Circuit or Sheet Layout edit in one step (`Cmd+Z`),
-    /// resynchronizing the `:memory:` SQLite projection and incrementally re-routing wires.
+    /// incrementally re-routing wires and invalidating the lazy `:memory:` SQLite projection
+    /// when `Circuit` changed.
     pub fn undo(&mut self) -> Option<String> {
-        let current_circuit = self.circuit.clone();
+        let current_circuit = self.circuit.as_ref().clone();
         let current_layout = self.layout_state.snapshot();
         let (prev_circuit, prev_layout, label) =
             self.undo_history.undo(current_circuit, current_layout)?;
@@ -651,9 +739,10 @@ impl DocumentSession {
     }
 
     /// Redoes the most recently undone Circuit or Sheet Layout edit (`Cmd+Shift+Z`),
-    /// resynchronizing the `:memory:` SQLite projection and incrementally re-routing wires.
+    /// incrementally re-routing wires and invalidating the lazy `:memory:` SQLite projection
+    /// when `Circuit` changed.
     pub fn redo(&mut self) -> Option<String> {
-        let current_circuit = self.circuit.clone();
+        let current_circuit = self.circuit.as_ref().clone();
         let current_layout = self.layout_state.snapshot();
         let (next_circuit, next_layout, label) =
             self.undo_history.redo(current_circuit, current_layout)?;
@@ -662,10 +751,12 @@ impl DocumentSession {
     }
 
     fn restore_snapshot(&mut self, target_circuit: Circuit, target_layout: SheetLayout) {
-        let circuit_changed = self.circuit != target_circuit;
+        let circuit_changed = *self.circuit.as_ref() != target_circuit;
         let layout_changed = *self.layout_state.layout() != target_layout;
 
-        self.circuit = target_circuit;
+        if circuit_changed {
+            self.circuit.replace(target_circuit);
+        }
         let at_saved = self.undo_history.is_at_saved_state();
 
         let next_layout_dirty = if at_saved {
@@ -682,7 +773,6 @@ impl DocumentSession {
             self.circuit_dirty = true;
         }
 
-        let _ = self.projection.sync(&self.circuit);
         self.rebuild_scene();
     }
 
@@ -692,7 +782,7 @@ impl DocumentSession {
         let mut saved_files = Vec::new();
 
         if self.circuit_dirty {
-            self.store.save_circuit(&self.circuit)?;
+            self.store.save_circuit(self.circuit.as_ref())?;
             self.circuit_dirty = false;
             self.record_saved_circuit_hash();
             let file_name = self.store.paths().circuit_yaml.file_name().map_or_else(
@@ -743,7 +833,7 @@ impl DocumentSession {
             .unwrap_or_else(|| Path::new("."));
         let target_dir = out_dir.unwrap_or(default_dir);
         export_to_dir(
-            &self.circuit,
+            self.circuit.as_ref(),
             &self.symbols,
             Some(self.layout_state.layout()),
             &self.store.paths().circuit_name(),
@@ -873,15 +963,22 @@ mod tests {
         session.commit_layout_drag(before_drag);
         assert_eq!(session.undo_history.undo_len(), 1);
 
-        // record_circuit_edit marks circuit dirty and pushes undo step
-        let before_circuit = session.circuit.clone();
-        session.circuit.name = "edited".into();
-        session.record_circuit_edit(before_circuit, "rename");
+        // edit_circuit marks circuit dirty, bumps generation, and pushes undo step
+        let gen_before_edit = session.circuit_generation();
+        session
+            .edit_circuit("rename", |c| -> Result<(), ()> {
+                c.name = "edited".into();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.circuit_generation(), gen_before_edit + 1);
         assert!(session.is_circuit_dirty());
         assert_eq!(session.undo_history.undo_len(), 2);
 
         // Push a layout-only edit (rotate) then save_to_disk at depth 3
+        let gen_before_rotate = session.circuit_generation();
         assert!(session.rotate_units(&["unt_1".into()]));
+        assert_eq!(session.circuit_generation(), gen_before_rotate);
         assert_eq!(session.undo_history.undo_len(), 3);
         session.external_conflict = Some(ExternalConflict::new(
             vec![WatchedFileKind::Circuit],
@@ -893,13 +990,15 @@ mod tests {
         assert!(!session.is_circuit_dirty());
         assert!(session.external_conflict().is_none());
 
-        // Undo 1 (depth 3 -> 2): layout changed, circuit unchanged -> layout dirty, circuit stays clean
+        // Undo 1 (depth 3 -> 2): layout changed, circuit unchanged -> generation unchanged
         assert!(session.undo().is_some());
+        assert_eq!(session.circuit_generation(), gen_before_rotate);
         assert!(!session.is_circuit_dirty());
         assert!(session.layout_state.is_dirty());
 
-        // Undo 2 (depth 2 -> 1): circuit changed, layout unchanged -> circuit dirty, layout stays dirty
+        // Undo 2 (depth 2 -> 1): circuit changed, layout unchanged -> generation advances
         assert!(session.undo().is_some());
+        assert_eq!(session.circuit_generation(), gen_before_rotate + 1);
         assert!(session.is_circuit_dirty());
         assert!(session.layout_state.is_dirty());
 
@@ -918,7 +1017,7 @@ mod tests {
         use netloom_core::protocol::BatchOp;
 
         let (_dir, mut session) = sample_session();
-        let initial_rev = session.circuit.revision;
+        let initial_rev = session.circuit().revision;
 
         // 1. Batch with save: true succeeds and clears dirty flag on disk.
         let ok_resp = session.handle_ipc_request(Request::Batch {
@@ -960,7 +1059,7 @@ mod tests {
         let circuit_path = session.store.paths().circuit_yaml.clone();
         std::fs::remove_file(&circuit_path).unwrap();
         std::fs::create_dir(&circuit_path).unwrap();
-        let rev_before_partial = session.circuit.revision;
+        let rev_before_partial = session.circuit().revision;
         let partial_resp = session.handle_ipc_request(Request::Batch {
             expected_revision: Some(rev_before_partial),
             ops: vec![BatchOp::AddBlock {
@@ -975,7 +1074,7 @@ mod tests {
         assert!(partial_resp.meta.dirty);
         assert!(
             session
-                .circuit
+                .circuit()
                 .blocks
                 .iter()
                 .any(|b| b.name == "PartialBlock")
@@ -986,5 +1085,98 @@ mod tests {
                 && err_msg.contains("saving to disk failed"),
             "unexpected partial failure message: {err_msg}"
         );
+    }
+
+    #[test]
+    fn generation_ignores_reads_and_failed_edits_and_query_never_serves_stale_rows() {
+        use netloom_core::model::Block;
+        use netloom_core::protocol::BatchOp;
+
+        let (_dir, mut session) = sample_session();
+        let g0 = session.circuit_generation();
+
+        // Read-only IPC requests do not bump generation.
+        assert!(
+            session
+                .handle_ipc_request(Request::Describe { search: None })
+                .ok
+        );
+        assert!(session.handle_ipc_request(Request::Check).ok);
+        assert!(
+            session
+                .handle_ipc_request(Request::Query {
+                    sql: "SELECT name FROM blocks".into(),
+                })
+                .ok
+        );
+        let _ = session.handle_ipc_request(Request::SymbolRefresh {
+            kicad_lib_dirs: vec![],
+            local_sym_files: vec![],
+            custom_symbols: vec![],
+            requested_symbols: vec![],
+        });
+        assert_eq!(session.circuit_generation(), g0);
+
+        // Failed edit_circuit and failed Batch do not bump generation.
+        let err: Result<(), &str> = session.edit_circuit("failing", |c| {
+            c.name = "discarded".into();
+            Err("nope")
+        });
+        assert!(err.is_err());
+        assert_ne!(session.circuit().name, "discarded");
+        assert_eq!(session.circuit_generation(), g0);
+
+        let failed_batch = session.handle_ipc_request(Request::Batch {
+            expected_revision: Some(999),
+            ops: vec![],
+            save: false,
+        });
+        assert!(!failed_batch.ok);
+        assert_eq!(session.circuit_generation(), g0);
+
+        // Committed Batch bumps generation and Query lazily syncs fresh rows.
+        let ok_batch = session.handle_ipc_request(Request::Batch {
+            expected_revision: Some(session.circuit().revision),
+            ops: vec![BatchOp::AddBlock {
+                name: "B_NEW".into(),
+                parent_block: None,
+                description: None,
+            }],
+            save: false,
+        });
+        assert!(ok_batch.ok);
+        let g1 = session.circuit_generation();
+        assert_eq!(g1, g0 + 1);
+        let q_fresh = session.handle_ipc_request(Request::Query {
+            sql: "SELECT name FROM blocks WHERE name = 'B_NEW'".into(),
+        });
+        assert!(q_fresh.ok);
+
+        // Injecting a SQLite UNIQUE constraint violation causes Query to fail loudly
+        // instead of serving stale pre-mutation rows, while undo restores working Query.
+        session
+            .edit_circuit("dup block", |c| -> Result<(), ()> {
+                c.blocks.push(Block::new("B_NEW", None, None));
+                Ok(())
+            })
+            .unwrap();
+        let g2 = session.circuit_generation();
+        assert_eq!(g2, g1 + 1);
+
+        let q_fail = session.handle_ipc_request(Request::Query {
+            sql: "SELECT name FROM blocks".into(),
+        });
+        assert!(
+            !q_fail.ok,
+            "Query must fail loudly on SQLite sync error instead of serving stale rows"
+        );
+
+        // Undoing the invalid edit advances generation and restores working Query.
+        assert!(session.undo().is_some());
+        assert_eq!(session.circuit_generation(), g2 + 1);
+        let q_recovered = session.handle_ipc_request(Request::Query {
+            sql: "SELECT name FROM blocks WHERE name = 'B_NEW'".into(),
+        });
+        assert!(q_recovered.ok);
     }
 }

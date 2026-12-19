@@ -259,7 +259,7 @@ pub fn paint_schematic_canvas(
             continue;
         }
         let flags = UnitPaintFlags {
-            is_selected: state.selection.selected_units.contains(&unit.unit_id),
+            is_selected: state.selection.is_unit_selected(&unit.unit_id),
             is_highlighted: state.selection.is_unit_highlighted(&unit.unit_id),
             is_hovered: state.hovered_unit.as_deref() == Some(unit.unit_id.as_str()),
             is_dimmed: state.selection.should_dim_unit(unit),
