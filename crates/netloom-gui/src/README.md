@@ -7,7 +7,7 @@ Core implementation of the native macOS `netloom-gui` desktop application and li
 ## Interface
 
 ### Crate Root & CLI Entrypoint
-- `[lib.rs:pub mod ...]` Exports `pub mod`s `app`, `camera`, `canvas`, `drawers`, `focus`, `geometry`, `hud`, `ipc`, `layout_state`, `minimap`, `palette`, `router`, `scene`, `selection`, `session`, `viewport`, and `watcher`; `mod overlays;` is crate-private.
+- `[lib.rs:pub mod ...]` Exports `pub mod`s `app`, `camera`, `canvas`, `drawers`, `focus`, `geometry`, `hud`, `ipc`, `launcher`, `layout_state`, `minimap`, `palette`, `router`, `scene`, `selection`, `session`, `viewport`, and `watcher`; `mod overlays;` is crate-private.
 - `[main.rs:main]` Binary entrypoint `fn main() -> Result<()>`; accepts optional positional `[main.rs:Cli::circuit]` (defaults to `[main.rs:DEFAULT_FIXTURE_CIRCUIT]`) and optional `[main.rs:Cli::ipc_socket]` (`--ipc-socket`) flag overriding `NETLOOM_IPC_SOCKET`.
 
 ### Application View & Window Lifecycle (`app.rs`, private `overlays.rs`)
@@ -26,11 +26,12 @@ Core implementation of the native macOS `netloom-gui` desktop application and li
 - `[canvas.rs:CanvasPaintState]` and `[canvas.rs:paint_schematic_canvas]` Render the schematic world onto a GPUI `Window`.
 - `[minimap.rs:MINIMAP_WIDTH_PX]` (`240.0`), `[minimap.rs:MINIMAP_HEIGHT_PX]` (`158.0`), `[minimap.rs:MinimapTransform]` (`new`, `world_to_local`, `local_to_world`, `viewport_rect_local`, `center_camera_at`), `[minimap.rs:MinimapPaintState]`, and `[minimap.rs:paint_minimap]`.
 
-### Selection, Focus, Palette, HUD & Drawers (`selection.rs`, `focus.rs`, `palette.rs`, `hud.rs`, `drawers.rs`)
+### Selection, Focus, Palette, HUD, Launcher & Drawers (`selection.rs`, `focus.rs`, `palette.rs`, `hud.rs`, `launcher.rs`, `drawers.rs`)
 - `[selection.rs:PinRef]`, `[selection.rs:HitTarget]`, and `[selection.rs:SelectionState]` (`clear`, `is_empty`, `set_highlights`, `clear_highlights`, `has_any_illumination`, `is_net_illuminated`, `is_unit_highlighted`, `select_unit`, `select_units_marquee`, `select_pin`, `illuminate_net`, `apply_click`, `unit_touches_illuminated_net`, `should_dim_unit`, `should_dim_net`, `prune_for_circuit`).
 - `[focus.rs:FocusTarget]`, `[focus.rs:format_unit_display_refdes]`, `[focus.rs:resolve_erc_diagnostic_target]`, `[focus.rs:resolve_review_pin_target]`, `[focus.rs:focus_target_bounds]`, and `[focus.rs:apply_focus_target]`.
 - `[palette.rs:PaletteGroup]`, `[palette.rs:ThemeChoice]`, `[palette.rs:PaletteAction]`, `[palette.rs:PaletteEntry]`, and `[palette.rs:PaletteIndex]` (`build`, `entries`, `grouped`, `search`).
-- `[hud.rs:assembly_bucket_label]`, `[hud.rs:UnitSummaryRow]`, `[hud.rs:PinConnectionRow]`, `[hud.rs:SourcingProjection]`, `[hud.rs:PartDetailsProjection]` (`from_selection`, `for_component`), `[hud.rs:open_local_datasheet]`, and `[hud.rs:open_external_url]`.
+- `[hud.rs:assembly_bucket_label]`, `[hud.rs:UnitSummaryRow]`, `[hud.rs:PinConnectionRow]`, `[hud.rs:SourcingProjection]`, and `[hud.rs:PartDetailsProjection]` (`from_selection`, `for_component` — pure in-memory projection with zero filesystem I/O).
+- `[launcher.rs:LaunchError]`, `[launcher.rs:ValidatedLocalDatasheet]`, `[launcher.rs:ValidatedExternalUrl]`, `[launcher.rs:validate_local_datasheet]`, `[launcher.rs:validate_external_url]`, `[launcher.rs:launch_local_datasheet_async]`, and `[launcher.rs:launch_external_url_async]`.
 - `[drawers.rs:ActiveDrawer]`, `[drawers.rs:ErcFilter]`, `[drawers.rs:ReviewPinFilter]`, `[drawers.rs:ReviewPinCounts]`, `[drawers.rs:WaiverDraft]`, `[drawers.rs:NewReviewPinDraft]`, `[drawers.rs:ReplyReviewPinDraft]`, `[drawers.rs:DrawerState]` (lifecycle, filtering, waiver, review-pin add/reply/resolve methods), `[drawers.rs:default_review_target_for_selection]`, and `[drawers.rs:describe_review_target]`.
 
 ### Document Session, Layout State, IPC, Viewport & File Watcher (`layout_state.rs`, `session.rs`, `viewport.rs`, `ipc.rs`, `watcher.rs`)
@@ -58,7 +59,7 @@ Core implementation of the native macOS `netloom-gui` desktop application and li
 - **Selection, Drawers & Escape Precedence**:
   - `[selection.rs:SelectionState::clear_highlights]` clears highlights and `illuminated_net` while preserving `selected_units`, `selected_component`, `selected_pin`, and `active_block`. `[selection.rs:SelectionState::prune_for_circuit]` drops stale references after circuit mutations or reloads.
   - `[drawers.rs:DrawerState]` allows at most one slide-over drawer open at a time (`active_drawer: Option<ActiveDrawer>`). `[app.rs:SchematicView::handle_escape]` dismisses inline drafts first, then the active drawer (`[drawers.rs:DrawerState::dismiss_escape]`), and clears canvas selection/drag/status only when no drawer or draft was open.
-  - `[hud.rs:open_external_url]` rejects any URL not starting with `http://` or `https://`; `[hud.rs:open_local_datasheet]` errors if `!path.exists()`.
+  - `[launcher.rs:validate_local_datasheet]` enforces relative-only paths (no `Component::Prefix` or `Component::RootDir`), normalizes an empty `board_dir` to `.`, requires canonical containment inside `board_dir`, requires a regular file, and requires an ASCII case-insensitive `.pdf` extension on the canonical path. `[launcher.rs:validate_external_url]` trims outer whitespace, rejects internal Unicode whitespace/control characters, and uses `url::Url::parse` to require an `http` or `https` scheme with a non-empty host. `[app.rs:StatusMessageState]` guards asynchronous HUD status updates with a monotonic generation token so stale launches cannot overwrite newer status messages.
 - **Session Undo/Dirty Tracking, External Sync & IPC**:
   - `[session.rs:DocumentSession::is_dirty]` is true iff `circuit_dirty || layout_state.is_dirty()`. `[session.rs:UndoHistory::push]` clears `redo_stack` and invalidates `saved_depth` when branching past a saved state.
   - `[session.rs:DocumentSession::apply_disk_check]` suppresses unchanged BLAKE3 hashes; if `is_dirty()`, preserves in-memory edits and records `ExternalConflict` instead of reloading; if clean, reloads from disk, resets `undo_history`, and increments `external_reload_count`.
@@ -76,7 +77,7 @@ Core implementation of the native macOS `netloom-gui` desktop application and li
 - **OS Watchers, Unix Sockets & Subprocesses**:
   - `[watcher.rs:CircuitFileWatcher::start]` registers a non-recursive OS filesystem watcher via `notify_debouncer_mini` on the board's parent directory; `[watcher.rs:start_gpui_file_watcher]` spawns foreground and background GPUI async tasks that deliver disk-check outcomes to `SchematicView::handle_disk_check_outcome`.
   - `[ipc.rs:bind_single_instance_listener]` creates parent dirs (`0o700`), creates/exclusively locks `ipc.lock`, unlinks stale sockets, binds `AF_UNIX` `UnixListener` (`0o600`); `[ipc.rs:IpcSocketLock::drop]` removes `sock_path` from the filesystem. `[ipc.rs:start_gpui_ipc_server]` spawns detached background accept/connection tasks and a foreground GPUI dispatcher task.
-  - `[hud.rs:open_local_datasheet]` and `[hud.rs:open_external_url]` spawn macOS `open` subprocesses via `std::process::Command`.
+  - `[launcher.rs:launch_local_datasheet_async]` and `[launcher.rs:launch_external_url_async]` spawn a dedicated `"netloom-open"` OS thread using `open::that_detached` (`ShellExecuteW`) on Windows and `open::commands` with `Stdio::null()`, a 1.5s per-candidate grace window, and same-thread child reaping on Unix.
 - **In-Memory Database, UI & Global State**:
   - `[session.rs:DocumentSession]` maintains an in-memory SQLite `CircuitProjection` (`:memory:`) synchronized on init, edits, undo/redo, and reloads.
   - `[drawers.rs:DrawerState]` mutates `Circuit` via `netloom_core::engine::execute(..., ExecutionMode::Ipc)` for ERC waivers and Review Pin add/reply/resolve actions.
