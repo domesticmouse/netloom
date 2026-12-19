@@ -4,6 +4,9 @@ use std::fmt::Write as _;
 
 use crate::error::CoreError;
 
+/// Maximum allowed parenthesized nesting depth for S-expression parsing.
+pub const MAX_SEXPR_DEPTH: usize = 256;
+
 /// A single KiCad S-expression node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SExpr {
@@ -187,6 +190,7 @@ struct Parser<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -195,6 +199,7 @@ impl<'a> Parser<'a> {
             src,
             bytes: src.as_bytes(),
             pos: 0,
+            depth: 0,
         }
     }
 
@@ -240,6 +245,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_list(&mut self) -> Result<SExpr, CoreError> {
+        if self.depth >= MAX_SEXPR_DEPTH {
+            return Err(CoreError::Validation(format!(
+                "S-expression nesting depth exceeds limit of {MAX_SEXPR_DEPTH} at byte {}",
+                self.pos
+            )));
+        }
+        self.depth += 1;
         self.pos += 1; // consume '('
         let mut items = Vec::new();
         loop {
@@ -247,6 +259,7 @@ impl<'a> Parser<'a> {
             match self.peek() {
                 Some(b')') => {
                     self.pos += 1;
+                    self.depth -= 1;
                     return Ok(SExpr::List(items));
                 }
                 Some(_) => items.push(self.parse_expr()?),
@@ -360,6 +373,33 @@ mod tests {
         assert_eq!(
             parsed,
             SExpr::List(vec![SExpr::Quoted("a\nb\t\\\"c".into())])
+        );
+    }
+
+    #[test]
+    fn parse_enforces_max_sexpr_depth_and_resets_depth_between_siblings() {
+        let at_limit = format!(
+            "{}{}",
+            "(".repeat(MAX_SEXPR_DEPTH),
+            ")".repeat(MAX_SEXPR_DEPTH)
+        );
+        assert!(SExpr::parse(&at_limit).is_ok());
+
+        let over_limit = format!(
+            "{}{}",
+            "(".repeat(MAX_SEXPR_DEPTH + 1),
+            ")".repeat(MAX_SEXPR_DEPTH + 1)
+        );
+        let err = SExpr::parse(&over_limit).expect_err("depth above MAX_SEXPR_DEPTH should fail");
+        assert!(
+            matches!(err, CoreError::Validation(_)),
+            "expected Validation error, got {err:?}"
+        );
+
+        let siblings = format!("({})", "() ".repeat(MAX_SEXPR_DEPTH + 1));
+        assert!(
+            SExpr::parse(&siblings).is_ok(),
+            "shallow sibling lists must not accumulate depth"
         );
     }
 }
