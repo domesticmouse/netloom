@@ -8,11 +8,121 @@ use netloom_core::engine::{execute, execute_with_symbols};
 use netloom_core::error::ErrorCode;
 use netloom_core::export::{ExportOptions, export_to_dir};
 use netloom_core::ipc::{canonicalize_circuit_path, resolve_ipc_socket_path};
-use netloom_core::persistence::CircuitStore;
+use netloom_core::persistence::{CircuitStore, CreateCircuitError, DEFAULT_CIRCUIT_FILE};
 use netloom_core::protocol::{
-    ErrorPayload, ExecutionMode, IpcEnvelope, Request, Response, ResponseData, ResponseMeta,
-    SaveResult, ViewportFocusResult, ViewportHighlightResult, ViewportStateResult,
+    ErrorPayload, ExecutionMode, InitResult, IpcEnvelope, Request, Response, ResponseData,
+    ResponseMeta, SaveResult, ViewportFocusResult, ViewportHighlightResult, ViewportStateResult,
 };
+
+/// Invocation surface controlling remediation hints in `execute_init()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitHintMode {
+    /// CLI invocation (`netloom init`): emit a shell-quoted `netloom ... init --adopt` hint.
+    Cli,
+    /// MCP invocation (`init` tool): emit an MCP-native `adopt: true` hint.
+    Mcp,
+}
+
+fn shell_quote_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b':' | b'-'))
+    {
+        arg.to_owned()
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+/// Initializes a new `<circuit>.circuit.yaml` and `<circuit>.symbols.kicad_sym` locally on disk.
+///
+/// Always executes in headless mode (`ExecutionMode::Headless`) and formats sibling-conflict
+/// remediation hints according to `hint_mode`.
+pub fn execute_init(circuit_arg: &Path, adopt: bool, hint_mode: InitHintMode) -> Response {
+    let headless_meta = ResponseMeta {
+        revision: 0,
+        dirty: false,
+        mode: ExecutionMode::Headless,
+    };
+    let store = match CircuitStore::try_new(circuit_arg) {
+        Ok(store) => store,
+        Err(err) => return Response::failure(headless_meta, &err),
+    };
+
+    match store.create_circuit(adopt) {
+        Ok(created) => {
+            let paths = store.paths();
+            Response::success(
+                ResponseMeta {
+                    revision: created.circuit.revision,
+                    dirty: false,
+                    mode: ExecutionMode::Headless,
+                },
+                ResponseData::Init(InitResult {
+                    name: created.circuit.name,
+                    circuit_yaml: paths.circuit_yaml.display().to_string(),
+                    symbols_kicad_sym: paths.symbols_kicad_sym.display().to_string(),
+                    created_symbols: created.created_symbols,
+                    adopted_siblings: created
+                        .adopted_siblings
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect(),
+                }),
+            )
+        }
+        Err(CreateCircuitError::CircuitAlreadyExists { path }) => Response::failure_payload(
+            headless_meta,
+            ErrorPayload {
+                code: ErrorCode::Conflict,
+                message: format!("circuit already exists: {}", path.display()),
+                expected_revision: None,
+                actual_revision: None,
+            },
+        ),
+        Err(CreateCircuitError::ExistingSiblings {
+            circuit_yaml,
+            siblings,
+        }) => {
+            let sibling_list: Vec<String> =
+                siblings.iter().map(|p| p.display().to_string()).collect();
+            let message = match hint_mode {
+                InitHintMode::Cli => {
+                    let adopt_cmd = if circuit_arg == Path::new(DEFAULT_CIRCUIT_FILE) {
+                        "netloom init --adopt".to_owned()
+                    } else {
+                        format!(
+                            "netloom --circuit {} init --adopt",
+                            shell_quote_arg(&circuit_arg.to_string_lossy())
+                        )
+                    };
+                    format!(
+                        "sibling file(s) already exist for {}: {}; run '{}' to adopt them",
+                        circuit_yaml.display(),
+                        sibling_list.join(", "),
+                        adopt_cmd
+                    )
+                }
+                InitHintMode::Mcp => format!(
+                    "sibling file(s) already exist for {}: {}; re-run the MCP 'init' tool with adopt: true to adopt them",
+                    circuit_yaml.display(),
+                    sibling_list.join(", ")
+                ),
+            };
+            Response::failure_payload(
+                headless_meta,
+                ErrorPayload {
+                    code: ErrorCode::Conflict,
+                    message,
+                    expected_revision: None,
+                    actual_revision: None,
+                },
+            )
+        }
+        Err(CreateCircuitError::Core(err)) => Response::failure(headless_meta, &err),
+    }
+}
 
 /// Routing options controlling `dispatch_dual_mode()`.
 #[derive(Debug, Clone, Default)]
@@ -194,7 +304,19 @@ fn try_dispatch_ipc(sock_path: &Path, canonical_circuit: &Path, request: &Reques
     reason = "cohesive multi-step routine kept together for readability"
 )]
 pub fn dispatch_headless(circuit_path: &Path, request: Request) -> Response {
-    let store = CircuitStore::new(circuit_path);
+    let store = match CircuitStore::try_new(circuit_path) {
+        Ok(store) => store,
+        Err(err) => {
+            return Response::failure(
+                ResponseMeta {
+                    mode: ExecutionMode::Headless,
+                    revision: 0,
+                    dirty: false,
+                },
+                &err,
+            );
+        }
+    };
     match request {
         Request::Batch { .. } | Request::ReviewPin { .. } => {
             let outcome = store.transact_with_symbols(|circuit, symbols| {
@@ -431,5 +553,68 @@ mod tests {
             resp.error.as_ref().map(|e| e.code),
             Some(ErrorCode::Validation)
         );
+    }
+
+    #[test]
+    fn execute_init_formats_transport_specific_adopt_hints() {
+        let dir = tempfile::tempdir().unwrap();
+        let stem = dir.path().join("demo");
+        let syms_path = dir.path().join("demo.symbols.kicad_sym");
+        std::fs::write(&syms_path, "(kicad_symbol_lib)\n").unwrap();
+
+        let cli_resp = execute_init(&stem, false, InitHintMode::Cli);
+        assert!(!cli_resp.ok);
+        assert_eq!(
+            cli_resp.error.as_ref().map(|e| e.code),
+            Some(ErrorCode::Conflict)
+        );
+        let cli_msg = &cli_resp.error.as_ref().unwrap().message;
+        assert!(
+            cli_msg.contains("init --adopt"),
+            "CLI hint should reference init --adopt: {cli_msg}"
+        );
+
+        let mcp_resp = execute_init(&stem, false, InitHintMode::Mcp);
+        assert!(!mcp_resp.ok);
+        assert_eq!(
+            mcp_resp.error.as_ref().map(|e| e.code),
+            Some(ErrorCode::Conflict)
+        );
+        let mcp_msg = &mcp_resp.error.as_ref().unwrap().message;
+        assert!(
+            mcp_msg.contains("adopt: true"),
+            "MCP hint should reference adopt: true: {mcp_msg}"
+        );
+        assert!(
+            !mcp_msg.contains("netloom "),
+            "MCP hint must not instruct shelling out to CLI: {mcp_msg}"
+        );
+
+        let adopted = execute_init(&stem, true, InitHintMode::Mcp);
+        assert!(adopted.ok, "adopt=true should succeed: {adopted:?}");
+    }
+
+    #[test]
+    fn dispatch_headless_rejects_directory_path_without_writing_lockfile() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing_dir = dir.path().join("dir_as_circuit");
+        std::fs::create_dir(&existing_dir).unwrap();
+
+        let resp = dispatch_headless(
+            &existing_dir,
+            Request::SymbolRefresh {
+                kicad_lib_dirs: Vec::new(),
+                local_sym_files: Vec::new(),
+                custom_symbols: Vec::new(),
+                requested_symbols: Vec::new(),
+                skip_malformed: false,
+            },
+        );
+        assert!(!resp.ok);
+        assert_eq!(
+            resp.error.as_ref().map(|e| e.code),
+            Some(ErrorCode::Validation)
+        );
+        assert!(!dir.path().join("dir_as_circuit.circuit.yaml.lock").exists());
     }
 }

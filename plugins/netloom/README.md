@@ -23,7 +23,7 @@ This writes the 4 Antigravity-native plugin files (`plugin.json`, `mcp_config.js
 ## Contents
 
 - `plugin.json` — Antigravity plugin manifest.
-- `mcp_config.json` & `.mcp.json` — Stdio MCP server registration for `netloom mcp` (all 13 dual-mode tools, zero hardcoded secrets, zero unpinned package runners).
+- `mcp_config.json` & `.mcp.json` — Stdio MCP server registration for `netloom mcp` (the Netloom MCP tools, zero hardcoded secrets, zero unpinned package runners).
 - `assets/logo.svg` — Plugin icon asset.
 - `skills/netloom/SKILL.md` — Collaborative AGY ↔ `netloom-gui` circuit-capture workflow.
 

@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+netloom-build-info = { path = "../netloom-build-info" }
 netloom-core = { path = "../netloom-core" }
 rmcp = { version = "3", default-features = false, features = ["server", "macros", "transport-io"] }
 schemars.workspace = true

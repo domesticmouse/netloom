@@ -6,4 +6,4 @@ The `netloom-cli` crate packages the `netloom` binary (`Cargo.toml`), providing 
 
 ## Subdirectories & Boundaries
 
-- `src`: [./src/README.md](./src/README.md) - `netloom` binary entrypoint, `clap` CLI definitions, dual-mode IPC/headless dispatcher, 13-tool stdio MCP server (`NetloomMcpServer`), synchronous JLCPCB/jlcsearch parts & PDF datasheet client (`PartsClient`), and `Human`/`Agent` response formatters (`format_response`).
+- `src`: [./src/README.md](./src/README.md) - `netloom` binary entrypoint, `clap` CLI definitions, dual-mode IPC/headless dispatcher, stdio MCP server (`NetloomMcpServer`), synchronous JLCPCB/jlcsearch parts & PDF datasheet client (`PartsClient`), and `Human`/`Agent` response formatters (`format_response`).

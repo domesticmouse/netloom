@@ -423,3 +423,80 @@ fn cli_symbol_refresh_skip_malformed_reports_diagnostics_and_fallback_guidance()
         "expected fallback guidance in stdout: {err_stdout}"
     );
 }
+
+#[test]
+fn cli_symbol_refresh_auto_inits_missing_circuit_only_on_success() {
+    let project_dir = TempDir::new().expect("project temp dir");
+
+    // 1. Failing symbol refresh on a new stem leaves neither .circuit.yaml nor .symbols.kicad_sym
+    let fail_stem = project_dir.path().join("missing_fail");
+    let fail_out = netloom_bin()
+        .args([
+            "--circuit",
+            fail_stem.to_str().unwrap(),
+            "--output-format",
+            "json",
+            "symbol",
+            "refresh",
+            "--symbol",
+            "MissingLib:NoSuchPart",
+        ])
+        .output()
+        .expect("run failing symbol refresh");
+    assert!(!fail_out.status.success());
+    assert!(
+        !project_dir
+            .path()
+            .join("missing_fail.circuit.yaml")
+            .exists()
+    );
+    assert!(
+        !project_dir
+            .path()
+            .join("missing_fail.symbols.kicad_sym")
+            .exists()
+    );
+
+    // 2. Successful symbol refresh on a new stem auto-initializes both files so describe succeeds
+    let ok_stem = project_dir.path().join("auto_init");
+    let ok_out = netloom_bin()
+        .args([
+            "--circuit",
+            ok_stem.to_str().unwrap(),
+            "--output-format",
+            "json",
+            "symbol",
+            "refresh",
+        ])
+        .output()
+        .expect("run auto-init symbol refresh");
+    assert!(
+        ok_out.status.success(),
+        "auto-init symbol refresh failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&ok_out.stdout),
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    assert!(project_dir.path().join("auto_init.circuit.yaml").exists());
+    assert!(
+        project_dir
+            .path()
+            .join("auto_init.symbols.kicad_sym")
+            .exists()
+    );
+
+    let desc_out = netloom_bin()
+        .args([
+            "--circuit",
+            ok_stem.to_str().unwrap(),
+            "--output-format",
+            "json",
+            "describe",
+        ])
+        .output()
+        .expect("run describe after auto-init");
+    assert!(
+        desc_out.status.success(),
+        "describe failed after symbol refresh auto-init: {}",
+        String::from_utf8_lossy(&desc_out.stdout)
+    );
+}

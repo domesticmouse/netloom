@@ -18,6 +18,7 @@ clap.workspace = true
 futures-channel.workspace = true
 futures-lite.workspace = true
 gpui-kit.workspace = true
+netloom-build-info = { path = "../netloom-build-info" }
 netloom-core = { path = "../netloom-core" }
 notify-debouncer-mini.workspace = true
 open.workspace = true

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/netloom-build-info",
     "crates/netloom-core",
     "crates/netloom-cli",
     "crates/netloom-gui",
