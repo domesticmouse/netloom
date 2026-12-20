@@ -859,6 +859,37 @@ fn mcp_stdio_tools_list_stdout_purity_and_headless_roundtrips() {
             .any(|v| v == "Custom:MCP_TEST_PART")
     );
 
+    // 10b. symbol_refresh with skip_malformed=true reports skipped malformed diagnostics
+    let malformed_lib_dir = board_dir.path().join("malformed_libs");
+    fs::create_dir_all(&malformed_lib_dir).unwrap();
+    fs::write(
+        malformed_lib_dir.join("Vendor.kicad_sym"),
+        r#"(kicad_symbol_lib
+  (version 20241209)
+  (symbol "GoodPart"
+    (property "Reference" "R" (at 0 0 0))
+    (symbol "GoodPart_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "1") (number "1")))
+  )
+  (symbol "BrokenPart" (property "Reference"))
+)"#,
+    )
+    .unwrap();
+    let partial_sym_res = client.call_tool(
+        "symbol_refresh",
+        json!({
+            "kicad_lib_dirs": [malformed_lib_dir.to_str().unwrap()],
+            "requested_symbols": ["Vendor:GoodPart"],
+            "skip_malformed": true
+        }),
+    );
+    assert_eq!(partial_sym_res["isError"], false);
+    let diags = partial_sym_res["structuredContent"]["data"]["diagnostics"]
+        .as_array()
+        .expect("diagnostics array");
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0]["symbol_id"], "Vendor:BrokenPart");
+    assert_eq!(diags[0]["kind"], "skipped_malformed");
+
     // 11. parts_search (mock HTTP)
     let parts_res = client.call_tool(
         "parts_search",

@@ -126,12 +126,14 @@ pub fn execute_read_only(
             local_sym_files,
             custom_symbols,
             requested_symbols,
+            skip_malformed,
         } => {
             let options = SymbolRefreshOptions {
                 kicad_lib_dirs: kicad_lib_dirs.into_iter().map(PathBuf::from).collect(),
                 local_sym_files: local_sym_files.into_iter().map(PathBuf::from).collect(),
                 custom_symbols,
                 requested_symbols,
+                skip_malformed,
             };
             let resp = match refresh_lockfile(symbols, circuit, &options) {
                 Ok((new_lib, report)) => {

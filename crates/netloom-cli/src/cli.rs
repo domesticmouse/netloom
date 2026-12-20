@@ -208,6 +208,11 @@ pub struct SymbolRefreshArgs {
     /// Explicit `symbol_id` (e.g., `Amplifier_Operational:TL074`) to lock (repeatable).
     #[arg(long = "symbol")]
     pub symbols: Vec<String>,
+
+    /// Opt-in partial loading for external `.kicad_sym` libraries: skip unrelated malformed
+    /// `(symbol ...)` entries and report structured diagnostics instead of failing the file.
+    #[arg(long)]
+    pub skip_malformed: bool,
 }
 
 /// Arguments for `netloom parts`.

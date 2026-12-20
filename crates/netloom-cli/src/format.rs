@@ -217,10 +217,6 @@ fn append_jsonl_describe(lines: &mut Vec<String>, desc: &DescribeResult) -> Resu
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "cohesive multi-step routine kept together for readability"
-)]
 fn format_text(response: &Response, preset: ResolvedPreset) -> String {
     if !response.ok {
         let Some(err) = &response.error else {
@@ -270,20 +266,8 @@ fn format_text(response: &Response, preset: ResolvedPreset) -> String {
             ResolvedPreset::Agent => format_review_pin_agent(pin),
         },
         Some(ResponseData::SymbolRefresh(report)) => match preset {
-            ResolvedPreset::Human => format!(
-                "Refreshed symbol lockfile: {} total locked ({} refreshed, {} custom materialized, {} preserved).",
-                report.total_locked,
-                report.refreshed.len(),
-                report.materialized_custom.len(),
-                report.preserved.len()
-            ),
-            ResolvedPreset::Agent => format!(
-                "ok total_locked={} refreshed={} custom={} preserved={}",
-                report.total_locked,
-                report.refreshed.len(),
-                report.materialized_custom.len(),
-                report.preserved.len()
-            ),
+            ResolvedPreset::Human => format_symbol_refresh_human(report),
+            ResolvedPreset::Agent => format_symbol_refresh_agent(report),
         },
         Some(ResponseData::PartsSearch(search)) => match preset {
             ResolvedPreset::Human => format_parts_search_human(search),
@@ -656,6 +640,78 @@ fn sanitize_human_cell_text(s: &str) -> String {
         }
     }
     out
+}
+
+const MAX_TEXT_SYMBOL_DIAGNOSTICS: usize = 20;
+
+fn escape_agent_quoted(s: &str) -> String {
+    sanitize_human_cell_text(s)
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+}
+
+fn format_symbol_refresh_human(report: &netloom_core::symbol::SymbolRefreshReport) -> String {
+    let mut out = format!(
+        "Refreshed symbol lockfile: {} total locked ({} refreshed, {} custom materialized, {} preserved).",
+        report.total_locked,
+        report.refreshed.len(),
+        report.materialized_custom.len(),
+        report.preserved.len()
+    );
+    if report.diagnostics.is_empty() {
+        return out;
+    }
+    let _ = writeln!(out, "\nDiagnostics ({}):", report.diagnostics.len());
+    for diag in report.diagnostics.iter().take(MAX_TEXT_SYMBOL_DIAGNOSTICS) {
+        let _ = writeln!(
+            out,
+            "- [{}] {} ({}): {}",
+            diag.kind.as_str(),
+            sanitize_human_cell_text(&diag.symbol_id),
+            sanitize_human_cell_text(&diag.source_file),
+            sanitize_human_cell_text(&diag.message)
+        );
+    }
+    if report.diagnostics.len() > MAX_TEXT_SYMBOL_DIAGNOSTICS {
+        let remaining = report.diagnostics.len() - MAX_TEXT_SYMBOL_DIAGNOSTICS;
+        let _ = writeln!(
+            out,
+            "... and {remaining} more diagnostics (use --format jsonl for full list)"
+        );
+    }
+    out.trim_end().to_owned()
+}
+
+fn format_symbol_refresh_agent(report: &netloom_core::symbol::SymbolRefreshReport) -> String {
+    let mut out = format!(
+        "ok total_locked={} refreshed={} custom={} preserved={}",
+        report.total_locked,
+        report.refreshed.len(),
+        report.materialized_custom.len(),
+        report.preserved.len()
+    );
+    if report.diagnostics.is_empty() {
+        return out;
+    }
+    let _ = writeln!(out, " diagnostics={}", report.diagnostics.len());
+    for diag in report.diagnostics.iter().take(MAX_TEXT_SYMBOL_DIAGNOSTICS) {
+        let _ = writeln!(
+            out,
+            "diagnostic kind={} symbol=\"{}\" source=\"{}\" message={}",
+            diag.kind.as_str(),
+            escape_agent_quoted(&diag.symbol_id),
+            escape_agent_quoted(&diag.source_file),
+            sanitize_human_cell_text(&diag.message)
+        );
+    }
+    if report.diagnostics.len() > MAX_TEXT_SYMBOL_DIAGNOSTICS {
+        let remaining = report.diagnostics.len() - MAX_TEXT_SYMBOL_DIAGNOSTICS;
+        let _ = writeln!(
+            out,
+            "... and {remaining} more diagnostics (use --format jsonl for full list)"
+        );
+    }
+    out.trim_end().to_owned()
 }
 
 fn format_cell_human(val: &QueryValue) -> String {
@@ -1731,6 +1787,103 @@ mod tests {
         assert_eq!(
             adopted_human,
             "Initialized main.circuit.yaml (name: main).\n  adopted: main.symbols.kicad_sym"
+        );
+    }
+
+    #[test]
+    fn symbol_refresh_formatting_handles_empty_non_empty_escaping_and_truncation() {
+        use netloom_core::symbol::{
+            SymbolDiagnosticKind, SymbolRefreshDiagnostic, SymbolRefreshReport,
+        };
+
+        let empty_resp = Response::success(
+            meta(ExecutionMode::Headless),
+            ResponseData::SymbolRefresh(SymbolRefreshReport {
+                refreshed: vec!["Device:R".into()],
+                materialized_custom: Vec::new(),
+                preserved: Vec::new(),
+                total_locked: 1,
+                diagnostics: Vec::new(),
+            }),
+        );
+        assert_eq!(
+            format_response(&empty_resp, ResolvedPreset::Human, OutputFormat::Text).unwrap(),
+            "Refreshed symbol lockfile: 1 total locked (1 refreshed, 0 custom materialized, 0 preserved)."
+        );
+        assert_eq!(
+            format_response(&empty_resp, ResolvedPreset::Agent, OutputFormat::Text).unwrap(),
+            "ok total_locked=1 refreshed=1 custom=0 preserved=0"
+        );
+        let empty_jsonl =
+            format_response(&empty_resp, ResolvedPreset::Agent, OutputFormat::Jsonl).unwrap();
+        assert!(!empty_jsonl.contains("diagnostics"));
+
+        // Non-empty with spaces and newlines
+        let diag_resp = Response::success(
+            meta(ExecutionMode::Headless),
+            ResponseData::SymbolRefresh(SymbolRefreshReport {
+                refreshed: vec!["Vendor:Good".into()],
+                materialized_custom: Vec::new(),
+                preserved: Vec::new(),
+                total_locked: 1,
+                diagnostics: vec![SymbolRefreshDiagnostic {
+                    source_file: "/tmp/my libs/Vendor.kicad_sym".into(),
+                    symbol_id: "Vendor:Bad Part".into(),
+                    kind: SymbolDiagnosticKind::SkippedMalformed,
+                    message: "line1\nline2".into(),
+                }],
+            }),
+        );
+        let human = format_response(&diag_resp, ResolvedPreset::Human, OutputFormat::Text).unwrap();
+        assert!(human.contains("Diagnostics (1):"));
+        assert!(human.contains(
+            "- [skipped_malformed] Vendor:Bad Part (/tmp/my libs/Vendor.kicad_sym): line1\\nline2"
+        ));
+
+        let agent = format_response(&diag_resp, ResolvedPreset::Agent, OutputFormat::Text).unwrap();
+        assert!(
+            agent.starts_with("ok total_locked=1 refreshed=1 custom=0 preserved=0 diagnostics=1\n")
+        );
+        assert!(agent.contains(
+            "diagnostic kind=skipped_malformed symbol=\"Vendor:Bad Part\" source=\"/tmp/my libs/Vendor.kicad_sym\" message=line1\\nline2"
+        ));
+
+        // >20 diagnostics truncate Human and Agent text, while JSONL stays lossless.
+        let many_diags: Vec<SymbolRefreshDiagnostic> = (0..25)
+            .map(|i| SymbolRefreshDiagnostic {
+                source_file: "Vendor.kicad_sym".into(),
+                symbol_id: format!("Vendor:Bad{i:02}"),
+                kind: SymbolDiagnosticKind::SkippedMalformed,
+                message: "truncated property".into(),
+            })
+            .collect();
+        let many_resp = Response::success(
+            meta(ExecutionMode::Headless),
+            ResponseData::SymbolRefresh(SymbolRefreshReport {
+                refreshed: vec!["Vendor:Good".into()],
+                materialized_custom: Vec::new(),
+                preserved: Vec::new(),
+                total_locked: 1,
+                diagnostics: many_diags,
+            }),
+        );
+        let many_human =
+            format_response(&many_resp, ResolvedPreset::Human, OutputFormat::Text).unwrap();
+        assert!(
+            many_human.contains("... and 5 more diagnostics (use --format jsonl for full list)")
+        );
+        let many_agent =
+            format_response(&many_resp, ResolvedPreset::Agent, OutputFormat::Text).unwrap();
+        assert!(
+            many_agent.contains("... and 5 more diagnostics (use --format jsonl for full list)")
+        );
+        let many_jsonl =
+            format_response(&many_resp, ResolvedPreset::Agent, OutputFormat::Jsonl).unwrap();
+        let data_line: serde_json::Value =
+            serde_json::from_str(many_jsonl.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(
+            data_line["data"]["diagnostics"].as_array().unwrap().len(),
+            25
         );
     }
 }

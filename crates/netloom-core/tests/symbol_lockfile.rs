@@ -432,6 +432,7 @@ fn refreshes_lockfile_deterministically_from_kicad_dir_local_file_and_inline_cus
             }],
         }],
         requested_symbols: vec!["EasyEDA_Parts:LM13700M".into()],
+        skip_malformed: false,
     };
 
     let (lockfile1, report1) =
@@ -614,6 +615,7 @@ fn symbol_refresh_request_updates_lockfile_and_returns_report() {
             local_sym_files: Vec::new(),
             custom_symbols: Vec::new(),
             requested_symbols: vec!["Amplifier_Operational:TL074".into()],
+            skip_malformed: false,
         },
         ExecutionMode::Headless,
     );
@@ -879,4 +881,142 @@ fn refresh_lockfile_rejects_traversal_symbol_ids_and_malformed_or_deep_libraries
     )
     .expect_err("overly nested .kicad_sym must fail validation");
     assert!(matches!(err, CoreError::Validation(_)));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn symbol_refresh_skip_malformed_skips_unrelated_and_errors_with_fallback_on_requested() {
+    let dir = TempDir::new().expect("temp dir");
+    let kicad_dir = dir.path().join("kicad_libs");
+    fs::create_dir_all(&kicad_dir).expect("mkdir");
+    let vendor_sym = kicad_dir.join("Vendor.kicad_sym");
+    fs::write(
+        &vendor_sym,
+        r#"(kicad_symbol_lib
+  (version 20241209)
+  (generator "kicad_symbol_editor")
+  (symbol "GoodPart"
+    (property "Reference" "R" (at 0 0 0))
+    (symbol "GoodPart_1_1"
+      (pin passive line (at 0 0 0) (length 2.54) (name "1") (number "1"))
+    )
+  )
+  (symbol "BrokenPart"
+    (property "Reference")
+  )
+)"#,
+    )
+    .expect("write vendor lib");
+
+    // Strict mode (skip_malformed = false) fails.
+    let mut symbols = SymbolLibrary::new();
+    let mut circuit = Circuit::new("demo");
+    let strict_resp = execute_with_symbols(
+        &mut circuit,
+        &mut symbols,
+        Request::SymbolRefresh {
+            kicad_lib_dirs: vec![kicad_dir.to_string_lossy().into_owned()],
+            local_sym_files: Vec::new(),
+            custom_symbols: Vec::new(),
+            requested_symbols: vec!["Vendor:GoodPart".into()],
+            skip_malformed: false,
+        },
+        ExecutionMode::Headless,
+    );
+    assert!(!strict_resp.ok);
+    assert_eq!(strict_resp.error.unwrap().code, ErrorCode::Validation);
+
+    // Opt-in skip_malformed = true loads GoodPart and reports BrokenPart diagnostic.
+    let partial_resp = execute_with_symbols(
+        &mut circuit,
+        &mut symbols,
+        Request::SymbolRefresh {
+            kicad_lib_dirs: vec![kicad_dir.to_string_lossy().into_owned()],
+            local_sym_files: Vec::new(),
+            custom_symbols: Vec::new(),
+            requested_symbols: vec!["Vendor:GoodPart".into()],
+            skip_malformed: true,
+        },
+        ExecutionMode::Headless,
+    );
+    assert!(
+        partial_resp.ok,
+        "expected ok response, got: {partial_resp:?}"
+    );
+    let Some(ResponseData::SymbolRefresh(report)) = partial_resp.data else {
+        panic!("expected SymbolRefresh response data");
+    };
+    assert_eq!(report.refreshed, vec!["Vendor:GoodPart"]);
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].symbol_id, "Vendor:BrokenPart");
+    assert_eq!(
+        report.diagnostics[0].source_file,
+        vendor_sym.display().to_string()
+    );
+    assert!(symbols.get("Vendor:GoodPart").is_some());
+
+    // Requesting BrokenPart itself fails with Validation (and fallback guidance when in existing).
+    let custom_resp = execute_with_symbols(
+        &mut circuit,
+        &mut symbols,
+        Request::SymbolRefresh {
+            kicad_lib_dirs: vec![kicad_dir.to_string_lossy().into_owned()],
+            local_sym_files: Vec::new(),
+            custom_symbols: vec![CustomSymbolSpec {
+                symbol_id: "Vendor:BrokenPart".into(),
+                reference_prefix: "U".into(),
+                value: Some("BrokenPart".into()),
+                footprint: None,
+                datasheet: None,
+                description: None,
+                units: vec![CustomUnitSpec {
+                    unit_number: 1,
+                    pins: vec![PinSpec {
+                        number: "1".into(),
+                        name: "IN".into(),
+                        electrical_type: PinElectricalType::Passive,
+                    }],
+                }],
+            }],
+            requested_symbols: vec!["Vendor:BrokenPart".into()],
+            skip_malformed: true,
+        },
+        ExecutionMode::Headless,
+    );
+    assert!(custom_resp.ok, "custom override must succeed without error");
+    assert!(symbols.get("Vendor:BrokenPart").is_some());
+
+    // Now BrokenPart is in `symbols` (existing lockfile); refreshing without custom_symbols fails
+    // with guidance pointing to the existing Circuit lockfile.
+    let err_resp = execute_with_symbols(
+        &mut circuit,
+        &mut symbols,
+        Request::SymbolRefresh {
+            kicad_lib_dirs: vec![kicad_dir.to_string_lossy().into_owned()],
+            local_sym_files: Vec::new(),
+            custom_symbols: Vec::new(),
+            requested_symbols: vec!["Vendor:BrokenPart".into()],
+            skip_malformed: true,
+        },
+        ExecutionMode::Headless,
+    );
+    assert!(!err_resp.ok);
+    let err = err_resp.error.unwrap();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert!(
+        err.message
+            .contains("a valid fallback is available in the existing Circuit lockfile"),
+        "unexpected error message: {}",
+        err.message
+    );
+
+    // Strict lockfile loading always rejects a corrupted <circuit>.symbols.kicad_sym.
+    let corrupted_lockfile = dir.path().join("demo.symbols.kicad_sym");
+    fs::write(
+        &corrupted_lockfile,
+        r#"(kicad_symbol_lib (symbol "LockedBad" (property "Ref")))"#,
+    )
+    .expect("write corrupted lockfile");
+    let store = netloom_core::persistence::CircuitStore::try_new(dir.path().join("demo")).unwrap();
+    assert!(store.load_symbol_library().is_err());
 }
