@@ -2263,20 +2263,60 @@ mod tests {
 
     #[test]
     fn extends_depth_limit_is_enforced_deterministically_in_both_orderings() {
-        for ascending in [true, false] {
-            let at_limit = build_extends_chain_lib(MAX_EXTENDS_DEPTH, ascending);
-            let lib = SymbolLibrary::parse(&at_limit)
-                .expect("extends chain at MAX_EXTENDS_DEPTH hops should succeed");
-            assert_eq!(lib.symbols.len(), MAX_EXTENDS_DEPTH + 1);
+        crate::proptest_support::run_with_2mib_stack(|| {
+            for ascending in [true, false] {
+                let at_limit = build_extends_chain_lib(MAX_EXTENDS_DEPTH, ascending);
+                let lib = SymbolLibrary::parse(&at_limit)
+                    .expect("extends chain at MAX_EXTENDS_DEPTH hops should succeed");
+                assert_eq!(lib.symbols.len(), MAX_EXTENDS_DEPTH + 1);
 
-            let over_limit = build_extends_chain_lib(MAX_EXTENDS_DEPTH + 1, ascending);
-            let err = SymbolLibrary::parse(&over_limit)
-                .expect_err("extends chain above MAX_EXTENDS_DEPTH hops should fail");
-            assert!(
-                matches!(err, CoreError::Validation(_)),
-                "expected Validation error, got {err:?}"
+                let over_limit = build_extends_chain_lib(MAX_EXTENDS_DEPTH + 1, ascending);
+                let err = SymbolLibrary::parse(&over_limit)
+                    .expect_err("extends chain above MAX_EXTENDS_DEPTH hops should fail");
+                assert!(
+                    matches!(err, CoreError::Validation(_)),
+                    "expected Validation error, got {err:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn extends_deep_chains_cycles_and_nested_sexprs_fail_on_2mib_stack() {
+        crate::proptest_support::run_with_2mib_stack(|| {
+            for ascending in [true, false] {
+                let deep = build_extends_chain_lib(500, ascending);
+                let err =
+                    SymbolLibrary::parse(&deep).expect_err("500-hop extends chain should fail");
+                assert!(
+                    matches!(err, CoreError::Validation(_)),
+                    "expected Validation error for 500-hop extends chain, got {err:?}"
+                );
+            }
+
+            let self_cycle =
+                r#"(kicad_symbol_lib (version 20241209) (symbol "Loop" (extends "Loop")))"#;
+            assert!(matches!(
+                SymbolLibrary::parse(self_cycle),
+                Err(CoreError::Validation(_))
+            ));
+
+            let two_cycle = r#"(kicad_symbol_lib (version 20241209) (symbol "A" (extends "B")) (symbol "B" (extends "A")))"#;
+            assert!(matches!(
+                SymbolLibrary::parse(two_cycle),
+                Err(CoreError::Validation(_))
+            ));
+
+            let nested_sexpr = format!(
+                "(kicad_symbol_lib (version 20241209) {}{})",
+                "(".repeat(500),
+                ")".repeat(500)
             );
-        }
+            assert!(matches!(
+                SymbolLibrary::parse(&nested_sexpr),
+                Err(CoreError::Validation(_))
+            ));
+        });
     }
 
     #[test]
@@ -2487,5 +2527,134 @@ mod tests {
         assert_eq!(unit_number_to_label(1), "A");
         assert_eq!(unit_number_to_label(26), "Z");
         assert_eq!(unit_number_to_label(27), "27");
+    }
+
+    mod proptests {
+        use std::fmt::Write as _;
+
+        use proptest::prelude::*;
+
+        use super::*;
+        use crate::proptest_support::{adversarial_sexpr_string, arb_utf8_string, proptest_config};
+
+        fn sym_atom() -> impl Strategy<Value = String> {
+            prop::sample::select(vec![
+                "0",
+                "-1",
+                "2.54",
+                "NaN",
+                "inf",
+                "-inf",
+                "1e309",
+                "line",
+                "passive",
+                "input",
+                "output",
+                "power_in",
+                "unknown_type",
+                "yes",
+                "no",
+                "\"A\"",
+                "\"\"",
+                "\"1\"",
+                "(at 0 0 0)",
+                "(length 2.54)",
+                "(name \"P\")",
+                "(number \"1\")",
+                "(pts (xy 0 0))",
+                "()",
+            ])
+            .prop_map(str::to_owned)
+        }
+
+        fn tagged_child() -> impl Strategy<Value = String> {
+            let tag = prop::sample::select(vec![
+                "pin",
+                "property",
+                "polyline",
+                "rectangle",
+                "circle",
+                "arc",
+                "bezier",
+                "text",
+            ]);
+            (tag, prop::collection::vec(sym_atom(), 0..=6)).prop_map(|(tag, args)| {
+                if args.is_empty() {
+                    format!("({tag})")
+                } else {
+                    format!("({tag} {})", args.join(" "))
+                }
+            })
+        }
+
+        fn sub_symbol_suffix() -> impl Strategy<Value = &'static str> {
+            prop::sample::select(vec![
+                "_0_0",
+                "_0_1",
+                "_1_1",
+                "_1_2",
+                "_4294967296_1",
+                "___",
+                "__1",
+                "",
+            ])
+        }
+
+        fn structured_kicad_sym() -> impl Strategy<Value = String> {
+            let symbol_spec = (
+                0usize..8,
+                prop::option::of(0usize..10),
+                sub_symbol_suffix(),
+                prop::collection::vec(tagged_child(), 0..=4),
+            );
+            prop::collection::vec(symbol_spec, 1..=8).prop_map(|specs| {
+                let mut out = String::from("(kicad_symbol_lib (version 20241209)\n");
+                for (idx, (id, extends_target, suffix, children)) in specs.into_iter().enumerate() {
+                    let name = format!("S{id}");
+                    let _ = write!(out, "  (symbol \"{name}\"");
+                    if let Some(parent) = extends_target {
+                        let _ = write!(out, " (extends \"S{parent}\")");
+                    }
+                    let _ = write!(out, " (symbol \"{name}{suffix}\"");
+                    for child in children {
+                        let _ = write!(out, " {child}");
+                    }
+                    let _ = writeln!(out, ") ; sym {idx}\n  )");
+                }
+                out.push_str(")\n");
+                out
+            })
+        }
+
+        proptest! {
+            #![proptest_config(proptest_config())]
+
+            #[test]
+            fn symbol_library_parse_arbitrary_never_panics(
+                input in arb_utf8_string(),
+                lib_name in arb_utf8_string(),
+            ) {
+                let _ = SymbolLibrary::parse(&input);
+                let _ = SymbolLibrary::parse_with_lib_prefix(&input, &lib_name);
+            }
+
+            #[test]
+            fn symbol_library_parse_adversarial_sexpr_never_panics(
+                input in adversarial_sexpr_string(),
+                lib_name in adversarial_sexpr_string(),
+            ) {
+                let _ = SymbolLibrary::parse(&input);
+                let _ = SymbolLibrary::parse_with_lib_prefix(&input, &lib_name);
+            }
+
+            #[test]
+            fn symbol_library_parse_structured_never_panics(
+                src in structured_kicad_sym(),
+                lib_name in prop::sample::select(vec!["", "Device", "power", "a:b", "../x"]),
+            ) {
+                let _ = SymbolLibrary::parse(&src);
+                let _ = SymbolLibrary::parse_with_lib_prefix(&src, lib_name);
+            }
+        }
     }
 }

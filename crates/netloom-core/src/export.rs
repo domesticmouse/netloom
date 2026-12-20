@@ -1123,4 +1123,39 @@ mod tests {
         assert!(!sch_text.contains("SECRET_REVIEW_PIN_NOTE"));
         assert!(!sch_text.contains("#PWR01"));
     }
+
+    mod proptests {
+        use proptest::prelude::*;
+
+        use super::*;
+        use crate::proptest_support::{adversarial_path_string, arb_utf8_string, proptest_config};
+
+        proptest! {
+            #![proptest_config(proptest_config())]
+
+            #[test]
+            fn resolve_board_stem_arbitrary_never_panics_and_is_safe(
+                board_stem in arb_utf8_string(),
+                circuit_name in arb_utf8_string(),
+            ) {
+                if let Ok(stem) = resolve_board_stem(&board_stem, &circuit_name) {
+                    prop_assert!(
+                        crate::path_safety::validate_path_segment(&stem, "board_stem").is_ok()
+                    );
+                }
+            }
+
+            #[test]
+            fn resolve_board_stem_adversarial_never_panics_and_is_safe(
+                board_stem in adversarial_path_string(),
+                circuit_name in adversarial_path_string(),
+            ) {
+                if let Ok(stem) = resolve_board_stem(&board_stem, &circuit_name) {
+                    prop_assert!(
+                        crate::path_safety::validate_path_segment(&stem, "board_stem").is_ok()
+                    );
+                }
+            }
+        }
+    }
 }

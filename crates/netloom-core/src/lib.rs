@@ -12,6 +12,8 @@ pub mod model;
 pub(crate) mod path_safety;
 pub mod persistence;
 pub mod projection;
+#[cfg(test)]
+pub(crate) mod proptest_support;
 pub mod protocol;
 pub mod symbol;
 pub mod viewport;
