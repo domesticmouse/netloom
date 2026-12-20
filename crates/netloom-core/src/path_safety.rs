@@ -1,6 +1,7 @@
 use std::path::{Component, Path};
 
 use crate::error::CoreError;
+use crate::persistence::CIRCUIT_SUFFIXES;
 
 fn is_disallowed_path_char(c: char) -> bool {
     matches!(c, '/' | '\\' | ':') || c.is_control()
@@ -29,6 +30,54 @@ pub(crate) fn validate_path_segment<'a>(value: &'a str, label: &str) -> Result<&
         )));
     }
     Ok(value)
+}
+
+/// Validates a raw Circuit path lexically before sibling suffixes are appended.
+///
+/// Rejects empty paths, interior NUL bytes anywhere in the path, trailing directory
+/// separators, trailing `.` or `..` components, non-UTF-8 filenames, and invalid
+/// Circuit stems (via [`validate_path_segment`]).
+pub(crate) fn validate_circuit_path_lexical(path: &Path) -> Result<(), CoreError> {
+    let raw_bytes = path.as_os_str().as_encoded_bytes();
+    if raw_bytes.is_empty() {
+        return Err(CoreError::Validation(
+            "invalid circuit path: path must not be empty".to_owned(),
+        ));
+    }
+    if raw_bytes.contains(&0) {
+        return Err(CoreError::Validation(format!(
+            "invalid circuit path '{}': must not contain interior NUL bytes",
+            path.display()
+        )));
+    }
+    if raw_bytes.ends_with(b"/") || raw_bytes.ends_with(b"\\") {
+        return Err(CoreError::Validation(format!(
+            "invalid circuit path '{}': must not end with a directory separator",
+            path.display()
+        )));
+    }
+    let last_seg = raw_bytes
+        .rsplit(|&b| b == b'/' || b == b'\\')
+        .next()
+        .unwrap_or(raw_bytes);
+    if last_seg == b"." || last_seg == b".." {
+        return Err(CoreError::Validation(format!(
+            "invalid circuit path '{}': must not end with '.' or '..'",
+            path.display()
+        )));
+    }
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Err(CoreError::Validation(format!(
+            "invalid circuit path '{}': missing valid UTF-8 filename",
+            path.display()
+        )));
+    };
+    let stem = CIRCUIT_SUFFIXES
+        .iter()
+        .find_map(|suffix| file_name.strip_suffix(suffix))
+        .unwrap_or(file_name);
+    validate_path_segment(stem, "circuit stem")?;
+    Ok(())
 }
 
 /// Normalizes a fallback circuit title into a single valid lexical filename

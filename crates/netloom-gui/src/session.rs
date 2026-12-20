@@ -275,7 +275,8 @@ impl DocumentSession {
         symbols: SymbolLibrary,
         layout_state: LayoutState,
     ) -> Result<Self> {
-        let canonical_circuit_path = canonicalize_circuit_path(&store.paths().circuit_yaml);
+        let canonical_circuit_path = canonicalize_circuit_path(&store.paths().circuit_yaml)
+            .context("failed to canonicalize circuit path")?;
         let projection = CircuitProjection::from_circuit(&circuit)
             .context("failed to initialize :memory: SQLite projection")?;
         let scene = Rc::new(SceneCache::build(
@@ -550,17 +551,21 @@ impl DocumentSession {
     }
 
     /// Validates `envelope.circuit` against this session's canonical circuit path, returning
-    /// `Some(CircuitMismatch)` if the request targets a different board.
+    /// `Some(Response)` if the target path fails canonicalization or targets a different circuit.
     pub fn validate_ipc_circuit(&self, envelope: &IpcEnvelope) -> Option<Response> {
         let target_board = envelope.circuit.as_ref()?;
-        let requested_canon = canonicalize_circuit_path(target_board);
+        let meta = ResponseMeta {
+            mode: ExecutionMode::Ipc,
+            revision: self.circuit.as_ref().revision,
+            dirty: self.is_dirty(),
+        };
+        let requested_canon = match canonicalize_circuit_path(target_board) {
+            Ok(path) => path,
+            Err(err) => return Some(Response::failure(meta, &err)),
+        };
         if requested_canon != self.canonical_circuit_path {
             return Some(Response::failure_payload(
-                ResponseMeta {
-                    mode: ExecutionMode::Ipc,
-                    revision: self.circuit.as_ref().revision,
-                    dirty: self.is_dirty(),
-                },
+                meta,
                 ErrorPayload {
                     code: ErrorCode::CircuitMismatch,
                     message: format!(
@@ -1387,5 +1392,35 @@ mod tests {
             .push(cloned_rc, before_layout, "noop circuit clone");
         assert_eq!(session.undo().as_deref(), Some("noop circuit clone"));
         assert_eq!(session.circuit_generation(), gen0);
+    }
+
+    #[test]
+    fn validate_ipc_circuit_surfaces_validation_and_io_errors_instead_of_mismatch() {
+        let (dir, session) = sample_session();
+
+        let bad_env = IpcEnvelope {
+            circuit: Some(dir.path().join("missing_sub").join("..").join("demo")),
+            request: Request::Describe { search: None },
+        };
+        let resp = session
+            .validate_ipc_circuit(&bad_env)
+            .expect("expected validation error response");
+        assert!(!resp.ok);
+        assert_eq!(
+            resp.error.as_ref().map(|e| e.code),
+            Some(ErrorCode::Validation)
+        );
+
+        let file_as_dir = dir.path().join("not_a_dir");
+        std::fs::write(&file_as_dir, "x").expect("write regular file");
+        let io_env = IpcEnvelope {
+            circuit: Some(file_as_dir.join("sub").join("demo")),
+            request: Request::Describe { search: None },
+        };
+        let io_resp = session
+            .validate_ipc_circuit(&io_env)
+            .expect("expected io error response");
+        assert!(!io_resp.ok);
+        assert_eq!(io_resp.error.as_ref().map(|e| e.code), Some(ErrorCode::Io));
     }
 }

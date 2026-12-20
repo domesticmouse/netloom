@@ -364,15 +364,18 @@ fn erc_drawer_waiver_creation_and_click_to_focus() {
         resolve_erc_diagnostic_target(&board, &diag).expect("focus target for MissingSmdLcsc");
     let mut selection = SelectionState::default();
     let mut camera = Camera::default();
-    assert!(apply_focus_target(
-        &board,
-        &scene,
-        &mut selection,
-        &mut camera,
-        1440.0,
-        900.0,
-        &target,
-    ));
+    assert_eq!(
+        apply_focus_target(
+            &board,
+            &scene,
+            &mut selection,
+            &mut camera,
+            1440.0,
+            900.0,
+            &target,
+        ),
+        Ok(true)
+    );
     let r1_id = board
         .components
         .iter()
@@ -472,15 +475,18 @@ fn review_pins_drawer_create_reply_resolve_orphan_and_focus() {
     assert_eq!(focus_target, FocusTarget::Unit(u1a_id.clone()));
     let mut focus_sel = SelectionState::default();
     let mut camera = Camera::default();
-    assert!(apply_focus_target(
-        &board,
-        &scene,
-        &mut focus_sel,
-        &mut camera,
-        1440.0,
-        900.0,
-        &focus_target,
-    ));
+    assert_eq!(
+        apply_focus_target(
+            &board,
+            &scene,
+            &mut focus_sel,
+            &mut camera,
+            1440.0,
+            900.0,
+            &focus_target,
+        ),
+        Ok(true)
+    );
     assert!(focus_sel.is_unit_selected(&u1a_id));
 
     // Resolve and reopen.

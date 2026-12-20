@@ -335,7 +335,7 @@ impl MockLiveGui {
         let projection = CircuitProjection::from_circuit(&circuit).expect("init projection");
         Self {
             store,
-            canonical_circuit: canonicalize_circuit_path(board_path),
+            canonical_circuit: canonicalize_circuit_path(board_path).expect("canonicalize board"),
             circuit,
             symbols,
             projection,
@@ -361,7 +361,7 @@ impl MockLiveGui {
             dirty: self.dirty,
         };
         if let Some(target) = &env.circuit
-            && canonicalize_circuit_path(target) != self.canonical_circuit
+            && canonicalize_circuit_path(target).ok().as_ref() != Some(&self.canonical_circuit)
         {
             return Response::failure_payload(
                 meta,

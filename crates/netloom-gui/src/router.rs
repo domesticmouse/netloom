@@ -9,12 +9,30 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use netloom_core::model::PinState;
+use thiserror::Error;
 
 use crate::geometry::{SCHEMATIC_GRID_MM, WorldPoint, WorldRect};
 use crate::scene::UnitScene;
 
 /// Routing grid pitch in millimeters (matches KiCad 50 mil = `1.27` mm schematic grid).
 pub const ROUTE_GRID_MM: f64 = SCHEMATIC_GRID_MM;
+/// Maximum accepted absolute grid coordinate (`±1_000_000` cells ≈ ±1.27 km world space).
+pub const MAX_GRID_COORD: i32 = 1_000_000;
+/// Maximum Manhattan cell span for cell-by-cell `GridEdge` fallback expansion (~5.2 m).
+pub const MAX_FALLBACK_MANHATTAN_CELLS: u64 = 4_096;
+/// Maximum obstacle body rasterization area per Unit in grid cells (~635 mm × 635 mm).
+const MAX_OBSTACLE_BODY_CELLS: u64 = 250_000;
+
+/// Error returned when converting a world-space point into a bounded [`GridPoint`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum GridCoordError {
+    /// One or both world coordinates were `NaN` or `±Inf`.
+    #[error("world coordinate must be finite")]
+    NonFinite,
+    /// Rounded grid coordinate exceeded `[-MAX_GRID_COORD, MAX_GRID_COORD]`.
+    #[error("world coordinate exceeds routing grid limit (±{MAX_GRID_COORD} cells)")]
+    OutOfRange,
+}
 
 /// Cost of stepping 1 grid cell along an unoccupied edge.
 const STEP_COST: u32 = 10;
@@ -46,13 +64,22 @@ impl GridPoint {
         Self { x, y }
     }
 
-    /// Converts a world-space point (mm) to the nearest routing grid cell.
+    /// Converts a world-space point (mm) to the nearest bounded routing grid cell.
     #[allow(clippy::cast_possible_truncation)]
-    pub fn from_world(pt: WorldPoint) -> Self {
-        Self {
-            x: (pt.x / ROUTE_GRID_MM).round() as i32,
-            y: (pt.y / ROUTE_GRID_MM).round() as i32,
+    pub fn try_from_world(pt: WorldPoint) -> Result<Self, GridCoordError> {
+        if !pt.is_finite() {
+            return Err(GridCoordError::NonFinite);
         }
+        let gx = (pt.x / ROUTE_GRID_MM).round();
+        let gy = (pt.y / ROUTE_GRID_MM).round();
+        let max = f64::from(MAX_GRID_COORD);
+        if !gx.is_finite() || !gy.is_finite() || gx.abs() > max || gy.abs() > max {
+            return Err(GridCoordError::OutOfRange);
+        }
+        Ok(Self {
+            x: gx as i32,
+            y: gy as i32,
+        })
     }
 
     /// Converts this grid cell back to world-space millimeters.
@@ -63,17 +90,35 @@ impl GridPoint {
         )
     }
 
-    /// Manhattan distance in grid cells.
+    /// Manhattan distance in grid cells (saturating on `u32` overflow).
     pub const fn manhattan(self, other: Self) -> u32 {
-        self.x.abs_diff(other.x) + self.y.abs_diff(other.y)
+        self.x
+            .abs_diff(other.x)
+            .saturating_add(self.y.abs_diff(other.y))
     }
 
-    const fn step(self, dir: Dir) -> Self {
+    const fn manhattan_u64(self, other: Self) -> u64 {
+        (self.x.abs_diff(other.x) as u64) + (self.y.abs_diff(other.y) as u64)
+    }
+
+    const fn checked_step(self, dir: Dir) -> Option<Self> {
         match dir {
-            Dir::Right => Self::new(self.x + 1, self.y),
-            Dir::Left => Self::new(self.x - 1, self.y),
-            Dir::Down => Self::new(self.x, self.y + 1),
-            Dir::Up => Self::new(self.x, self.y - 1),
+            Dir::Right => match self.x.checked_add(1) {
+                Some(x) => Some(Self::new(x, self.y)),
+                None => None,
+            },
+            Dir::Left => match self.x.checked_sub(1) {
+                Some(x) => Some(Self::new(x, self.y)),
+                None => None,
+            },
+            Dir::Down => match self.y.checked_add(1) {
+                Some(y) => Some(Self::new(self.x, y)),
+                None => None,
+            },
+            Dir::Up => match self.y.checked_sub(1) {
+                Some(y) => Some(Self::new(self.x, y)),
+                None => None,
+            },
         }
     }
 }
@@ -147,8 +192,12 @@ impl GridEdge {
 
     const fn endpoints(self) -> (GridPoint, GridPoint) {
         match self {
-            Self::Horizontal { x, y } => (GridPoint::new(x, y), GridPoint::new(x + 1, y)),
-            Self::Vertical { x, y } => (GridPoint::new(x, y), GridPoint::new(x, y + 1)),
+            Self::Horizontal { x, y } => {
+                (GridPoint::new(x, y), GridPoint::new(x.saturating_add(1), y))
+            }
+            Self::Vertical { x, y } => {
+                (GridPoint::new(x, y), GridPoint::new(x, y.saturating_add(1)))
+            }
         }
     }
 }
@@ -234,6 +283,28 @@ pub struct RoutedPinEndpoint {
     pub grid: GridPoint,
 }
 
+/// Reason why a Net was skipped or degraded during orthogonal routing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoutingSkipReason {
+    /// At least one Pin on the Net had a `NaN` or `±Inf` coordinate.
+    NonFiniteCoordinate,
+    /// At least one Pin on the Net exceeded `±MAX_GRID_COORD`.
+    CoordinateOutOfRange,
+    /// At least one MST pair fell back to O(1) 2-segment geometry above `MAX_FALLBACK_MANHATTAN_CELLS`.
+    FallbackDegraded,
+}
+
+/// Per-Net diagnostic recorded when a Net is skipped or degraded during routing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutingDiagnostic {
+    /// Name of the affected Net.
+    pub net_name: String,
+    /// Classification of the skip or degradation.
+    pub reason: RoutingSkipReason,
+    /// Human-readable diagnostic detail.
+    pub detail: String,
+}
+
 /// Cached orthogonal routing result for one signal Net.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoutedNet {
@@ -249,6 +320,8 @@ pub struct RoutedNet {
     pub endpoints: Vec<RoutedPinEndpoint>,
     /// `layout_version` at which this Net was last routed (used to verify incremental caching).
     pub route_version: u64,
+    /// Non-fatal diagnostic carried on this Net if any pair degraded to O(1) 2-segment fallback.
+    pub fallback_diagnostic: Option<RoutingDiagnostic>,
     /// Unit grid edges owned by this Net (retained for O(1) incremental obstacle rebuilding).
     grid_edges: Vec<GridEdge>,
 }
@@ -262,6 +335,8 @@ pub struct RoutingStats {
     pub cache_misses: usize,
     /// Sorted list of Net names that were re-routed in the last build/update.
     pub rerouted_nets: Vec<String>,
+    /// Deterministic per-Net diagnostics (sorted by `net_name`) for skipped or degraded Nets.
+    pub diagnostics: Vec<RoutingDiagnostic>,
 }
 
 /// Cached orthogonal routing state for all signal Nets in a schematic.
@@ -276,7 +351,7 @@ pub struct RouteCache {
 impl RouteCache {
     /// Routes all multi-pin signal Nets in `units` from scratch at `layout_version`.
     pub fn build_all(units: &[UnitScene], world_bounds: WorldRect, layout_version: u64) -> Self {
-        let net_endpoints = collect_signal_net_endpoints(units);
+        let (net_endpoints, mut diagnostics) = collect_signal_net_endpoints(units);
         let mut grid_map = ObstacleMap::from_units(units, world_bounds);
         let mut nets = BTreeMap::new();
         let mut rerouted_nets = Vec::new();
@@ -286,11 +361,15 @@ impl RouteCache {
                 continue;
             }
             let routed = route_single_net(&net_name, endpoints, &grid_map, layout_version);
+            if let Some(diag) = routed.fallback_diagnostic.clone() {
+                diagnostics.push(diag);
+            }
             grid_map.register_routed_net(&routed);
             rerouted_nets.push(net_name.clone());
             nets.insert(net_name, routed);
         }
 
+        diagnostics.sort_by(|a, b| a.net_name.cmp(&b.net_name));
         let cache_misses = rerouted_nets.len();
         Self {
             nets,
@@ -298,6 +377,7 @@ impl RouteCache {
                 cache_hits: 0,
                 cache_misses,
                 rerouted_nets,
+                diagnostics,
             },
         }
     }
@@ -312,7 +392,7 @@ impl RouteCache {
         world_bounds: WorldRect,
         layout_version: u64,
     ) -> Self {
-        let net_endpoints = collect_signal_net_endpoints(units);
+        let (net_endpoints, mut diagnostics) = collect_signal_net_endpoints(units);
         let mut grid_map = ObstacleMap::from_units(units, world_bounds);
 
         // Collect obstacle boxes and pin cells belonging to moved/rotated units so we can
@@ -347,6 +427,9 @@ impl RouteCache {
 
             if can_reuse {
                 let cached = prev.nets[&net_name].clone();
+                if let Some(diag) = cached.fallback_diagnostic.clone() {
+                    diagnostics.push(diag);
+                }
                 grid_map.register_routed_net(&cached);
                 preserved.insert(net_name, cached);
             } else {
@@ -359,11 +442,15 @@ impl RouteCache {
 
         for (net_name, endpoints) in to_reroute {
             let routed = route_single_net(&net_name, endpoints, &grid_map, layout_version);
+            if let Some(diag) = routed.fallback_diagnostic.clone() {
+                diagnostics.push(diag);
+            }
             grid_map.register_routed_net(&routed);
             rerouted_nets.push(net_name.clone());
             preserved.insert(net_name, routed);
         }
 
+        diagnostics.sort_by(|a, b| a.net_name.cmp(&b.net_name));
         let cache_misses = rerouted_nets.len();
         Self {
             nets: preserved,
@@ -371,6 +458,7 @@ impl RouteCache {
                 cache_hits,
                 cache_misses,
                 rerouted_nets,
+                diagnostics,
             },
         }
     }
@@ -427,25 +515,64 @@ fn net_collides_with_units(routed: &RoutedNet, units: &[&UnitScene]) -> bool {
 }
 
 /// Collects all visible non-power-rail Pin endpoints grouped by Net name.
-fn collect_signal_net_endpoints(units: &[UnitScene]) -> BTreeMap<String, Vec<RoutedPinEndpoint>> {
+///
+/// Any Net with at least one Pin whose coordinates fail [`GridPoint::try_from_world`] is skipped
+/// in full (whole-Net skip) and recorded in the returned diagnostics list (first invalid Pin in
+/// `units` iteration order).
+fn collect_signal_net_endpoints(
+    units: &[UnitScene],
+) -> (
+    BTreeMap<String, Vec<RoutedPinEndpoint>>,
+    Vec<RoutingDiagnostic>,
+) {
     let mut map: BTreeMap<String, Vec<RoutedPinEndpoint>> = BTreeMap::new();
+    let mut skipped: BTreeMap<String, RoutingDiagnostic> = BTreeMap::new();
+
     for unit in units {
         for pin in &unit.pins {
             if pin.hide || pin.power_rail.is_some() {
                 continue;
             }
             if let PinState::Connected { ref net } = pin.state {
-                map.entry(net.clone()).or_default().push(RoutedPinEndpoint {
-                    unit_id: unit.unit_id.clone(),
-                    pin_number: pin.number.clone(),
-                    connection_point: pin.connection_point,
-                    outward_dir: pin.outward_dir,
-                    grid: GridPoint::from_world(pin.connection_point),
-                });
+                if skipped.contains_key(net) {
+                    continue;
+                }
+                match GridPoint::try_from_world(pin.connection_point) {
+                    Ok(grid) => {
+                        map.entry(net.clone()).or_default().push(RoutedPinEndpoint {
+                            unit_id: unit.unit_id.clone(),
+                            pin_number: pin.number.clone(),
+                            connection_point: pin.connection_point,
+                            outward_dir: pin.outward_dir,
+                            grid,
+                        });
+                    }
+                    Err(err) => {
+                        map.remove(net);
+                        let reason = match err {
+                            GridCoordError::NonFinite => RoutingSkipReason::NonFiniteCoordinate,
+                            GridCoordError::OutOfRange => RoutingSkipReason::CoordinateOutOfRange,
+                        };
+                        skipped.insert(
+                            net.clone(),
+                            RoutingDiagnostic {
+                                net_name: net.clone(),
+                                reason,
+                                detail: format!(
+                                    "unit '{}' pin '{}' at ({}, {}): {err}",
+                                    unit.unit_id,
+                                    pin.number,
+                                    pin.connection_point.x,
+                                    pin.connection_point.y
+                                ),
+                            },
+                        );
+                    }
+                }
             }
         }
     }
-    map
+    (map, skipped.into_values().collect())
 }
 
 /// Grid-level obstacle & wire-occupancy map enforcing strict no-overlap routing.
@@ -469,19 +596,54 @@ struct ObstacleMap {
     global_max: GridPoint,
 }
 
+#[allow(clippy::cast_possible_truncation)]
+fn bounded_grid_floor(mm: f64) -> Option<i32> {
+    if !mm.is_finite() {
+        return None;
+    }
+    let val = (mm / ROUTE_GRID_MM).floor();
+    let max = f64::from(MAX_GRID_COORD);
+    (val.is_finite() && val.abs() <= max).then_some(val as i32)
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn bounded_grid_ceil(mm: f64) -> Option<i32> {
+    if !mm.is_finite() {
+        return None;
+    }
+    let val = (mm / ROUTE_GRID_MM).ceil();
+    let max = f64::from(MAX_GRID_COORD);
+    (val.is_finite() && val.abs() <= max).then_some(val as i32)
+}
+
 impl ObstacleMap {
+    #[allow(clippy::too_many_lines)]
     fn from_units(units: &[UnitScene], world_bounds: WorldRect) -> Self {
         let mut blocked_cells = HashSet::new();
         let mut pin_tips: HashMap<GridPoint, Option<String>> = HashMap::new();
+        let mut valid_bounds: Option<(GridPoint, GridPoint)> = None;
 
-        // First collect all pin tip grid cells so we never accidentally mark a pin tip
+        let mut expand_valid = |g: GridPoint| match &mut valid_bounds {
+            Some((mn, mx)) => {
+                mn.x = mn.x.min(g.x);
+                mn.y = mn.y.min(g.y);
+                mx.x = mx.x.max(g.x);
+                mx.y = mx.y.max(g.y);
+            }
+            None => valid_bounds = Some((g, g)),
+        };
+
+        // First collect all valid pin tip grid cells so we never accidentally mark a pin tip
         // as an unconditional body cell.
         for unit in units {
             for pin in &unit.pins {
                 if pin.hide {
                     continue;
                 }
-                let tip_grid = GridPoint::from_world(pin.connection_point);
+                let Ok(tip_grid) = GridPoint::try_from_world(pin.connection_point) else {
+                    continue;
+                };
+                expand_valid(tip_grid);
                 let net_opt = if pin.power_rail.is_some() {
                     None
                 } else if let PinState::Connected { ref net } = pin.state {
@@ -493,35 +655,48 @@ impl ObstacleMap {
             }
         }
 
-        // Mark symbol bodies and pin stems as blocked cells.
+        // Mark valid symbol bodies and pin stems as blocked cells.
         for unit in units {
             let body = unit.body_bounds;
-            #[allow(clippy::cast_possible_truncation)]
-            let x_min = ((body.min_x - 0.1) / ROUTE_GRID_MM).floor() as i32;
-            #[allow(clippy::cast_possible_truncation)]
-            let x_max = ((body.max_x + 0.1) / ROUTE_GRID_MM).ceil() as i32;
-            #[allow(clippy::cast_possible_truncation)]
-            let y_min = ((body.min_y - 0.1) / ROUTE_GRID_MM).floor() as i32;
-            #[allow(clippy::cast_possible_truncation)]
-            let y_max = ((body.max_y + 0.1) / ROUTE_GRID_MM).ceil() as i32;
-
-            for gx in x_min..=x_max {
-                for gy in y_min..=y_max {
-                    let g = GridPoint::new(gx, gy);
-                    let w = g.to_world();
-                    if body.padded(0.1).contains(w) && !pin_tips.contains_key(&g) {
-                        blocked_cells.insert(g);
+            if body.is_valid()
+                && let (Some(x_min), Some(x_max), Some(y_min), Some(y_max)) = (
+                    bounded_grid_floor(body.min_x - 0.1),
+                    bounded_grid_ceil(body.max_x + 0.1),
+                    bounded_grid_floor(body.min_y - 0.1),
+                    bounded_grid_ceil(body.max_y + 0.1),
+                )
+                && x_min <= x_max
+                && y_min <= y_max
+            {
+                let span_x = i64::from(x_max) - i64::from(x_min) + 1;
+                let span_y = i64::from(y_max) - i64::from(y_min) + 1;
+                let area = span_x.saturating_mul(span_y);
+                if area >= 0 && area.cast_unsigned() <= MAX_OBSTACLE_BODY_CELLS {
+                    expand_valid(GridPoint::new(x_min, y_min));
+                    expand_valid(GridPoint::new(x_max, y_max));
+                    for gx in x_min..=x_max {
+                        for gy in y_min..=y_max {
+                            let g = GridPoint::new(gx, gy);
+                            let w = g.to_world();
+                            if body.padded(0.1).contains(w) && !pin_tips.contains_key(&g) {
+                                blocked_cells.insert(g);
+                            }
+                        }
                     }
                 }
             }
 
-            // Block every pin stem from body_point up to (excluding) connection_point.
+            // Block every valid pin stem from body_point up to (excluding) connection_point.
             for pin in &unit.pins {
                 if pin.hide {
                     continue;
                 }
-                let tip_g = GridPoint::from_world(pin.connection_point);
-                let body_g = GridPoint::from_world(pin.body_point);
+                let (Ok(tip_g), Ok(body_g)) = (
+                    GridPoint::try_from_world(pin.connection_point),
+                    GridPoint::try_from_world(pin.body_point),
+                ) else {
+                    continue;
+                };
                 for g in rasterize_orthogonal_or_line(body_g, tip_g) {
                     if g != tip_g && !pin_tips.contains_key(&g) {
                         blocked_cells.insert(g);
@@ -530,8 +705,17 @@ impl ObstacleMap {
             }
         }
 
-        let g_min = GridPoint::from_world(WorldPoint::new(world_bounds.min_x, world_bounds.min_y));
-        let g_max = GridPoint::from_world(WorldPoint::new(world_bounds.max_x, world_bounds.max_y));
+        let (g_min, g_max) = if world_bounds.is_valid()
+            && let (Ok(mn), Ok(mx)) = (
+                GridPoint::try_from_world(WorldPoint::new(world_bounds.min_x, world_bounds.min_y)),
+                GridPoint::try_from_world(WorldPoint::new(world_bounds.max_x, world_bounds.max_y)),
+            ) {
+            (mn, mx)
+        } else if let Some((mn, mx)) = valid_bounds {
+            (mn, mx)
+        } else {
+            (GridPoint::new(0, 0), GridPoint::new(0, 0))
+        };
 
         Self {
             blocked_cells,
@@ -542,12 +726,12 @@ impl ObstacleMap {
             cell_has_v: HashMap::new(),
             occ_corners: HashMap::new(),
             global_min: GridPoint::new(
-                g_min.x - WIDE_WINDOW_MARGIN_CELLS,
-                g_min.y - WIDE_WINDOW_MARGIN_CELLS,
+                g_min.x.saturating_sub(WIDE_WINDOW_MARGIN_CELLS),
+                g_min.y.saturating_sub(WIDE_WINDOW_MARGIN_CELLS),
             ),
             global_max: GridPoint::new(
-                g_max.x + WIDE_WINDOW_MARGIN_CELLS,
-                g_max.y + WIDE_WINDOW_MARGIN_CELLS,
+                g_max.x.saturating_add(WIDE_WINDOW_MARGIN_CELLS),
+                g_max.y.saturating_add(WIDE_WINDOW_MARGIN_CELLS),
             ),
         }
     }
@@ -698,20 +882,41 @@ impl ObstacleMap {
 }
 
 fn rasterize_orthogonal_or_line(a: GridPoint, b: GridPoint) -> Vec<GridPoint> {
-    let mut pts = Vec::new();
-    let dx = (b.x - a.x).abs();
-    let dy = (b.y - a.y).abs();
-    let steps = dx.max(dy);
+    let dx = i64::from(b.x) - i64::from(a.x);
+    let dy = i64::from(b.y) - i64::from(a.y);
+    let steps = dx.unsigned_abs().max(dy.unsigned_abs());
     if steps == 0 {
-        pts.push(a);
-        return pts;
+        return vec![a];
     }
-    for i in 0..=steps {
-        let x = a.x + (b.x - a.x) * i / steps;
-        let y = a.y + (b.y - a.y) * i / steps;
+    if steps > MAX_FALLBACK_MANHATTAN_CELLS {
+        return Vec::new();
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let mut pts = Vec::with_capacity((steps as usize) + 1);
+    #[allow(clippy::cast_possible_wrap)]
+    let steps_i64 = steps as i64;
+    for i in 0..=steps_i64 {
+        #[allow(clippy::cast_possible_truncation)]
+        let x = (i64::from(a.x) + dx * i / steps_i64) as i32;
+        #[allow(clippy::cast_possible_truncation)]
+        let y = (i64::from(a.y) + dy * i / steps_i64) as i32;
         pts.push(GridPoint::new(x, y));
     }
     pts
+}
+
+fn direct_l_segments(start: GridPoint, goal: GridPoint) -> Vec<WireSegment> {
+    let start_w = start.to_world();
+    let goal_w = goal.to_world();
+    if start.x == goal.x || start.y == goal.y {
+        vec![WireSegment::new(start_w, goal_w)]
+    } else {
+        let corner_w = GridPoint::new(goal.x, start.y).to_world();
+        vec![
+            WireSegment::new(start_w, corner_w),
+            WireSegment::new(corner_w, goal_w),
+        ]
+    }
 }
 
 /// Routes a single multi-pin signal Net using a deterministic Manhattan MST + orthogonal A*.
@@ -723,6 +928,8 @@ fn route_single_net(
 ) -> RoutedNet {
     let pairs = build_mst_pairs(&endpoints);
     let mut net_edges: HashSet<GridEdge> = HashSet::new();
+    let mut degraded_segments: Vec<WireSegment> = Vec::new();
+    let mut fallback_diagnostic: Option<RoutingDiagnostic> = None;
 
     for (i, j) in pairs {
         let start = &endpoints[i];
@@ -735,12 +942,28 @@ fn route_single_net(
 
         // Try tight bounding window first for sub-millisecond performance, then full-board window.
         let tight_min = GridPoint::new(
-            start.grid.x.min(goal.grid.x) - TIGHT_WINDOW_MARGIN_CELLS,
-            start.grid.y.min(goal.grid.y) - TIGHT_WINDOW_MARGIN_CELLS,
+            start
+                .grid
+                .x
+                .min(goal.grid.x)
+                .saturating_sub(TIGHT_WINDOW_MARGIN_CELLS),
+            start
+                .grid
+                .y
+                .min(goal.grid.y)
+                .saturating_sub(TIGHT_WINDOW_MARGIN_CELLS),
         );
         let tight_max = GridPoint::new(
-            start.grid.x.max(goal.grid.x) + TIGHT_WINDOW_MARGIN_CELLS,
-            start.grid.y.max(goal.grid.y) + TIGHT_WINDOW_MARGIN_CELLS,
+            start
+                .grid
+                .x
+                .max(goal.grid.x)
+                .saturating_add(TIGHT_WINDOW_MARGIN_CELLS),
+            start
+                .grid
+                .y
+                .max(goal.grid.y)
+                .saturating_add(TIGHT_WINDOW_MARGIN_CELLS),
         );
 
         let path = astar_orthogonal(
@@ -757,12 +980,25 @@ fn route_single_net(
                 obstacles.global_min,
                 obstacles.global_max,
             )
-        })
-        .unwrap_or_else(|| fallback_l_path(start.grid, goal.grid));
+        });
 
-        for win in path.windows(2) {
-            if let Some(edge) = GridEdge::between(win[0], win[1]) {
-                net_edges.insert(edge);
+        if let Some(routed_path) = path.or_else(|| fallback_l_path(start.grid, goal.grid)) {
+            for win in routed_path.windows(2) {
+                if let Some(edge) = GridEdge::between(win[0], win[1]) {
+                    net_edges.insert(edge);
+                }
+            }
+        } else {
+            degraded_segments.extend(direct_l_segments(start.grid, goal.grid));
+            if fallback_diagnostic.is_none() {
+                let span = start.grid.manhattan_u64(goal.grid);
+                fallback_diagnostic = Some(RoutingDiagnostic {
+                    net_name: net_name.to_owned(),
+                    reason: RoutingSkipReason::FallbackDegraded,
+                    detail: format!(
+                        "fallback span {span} cells exceeds MAX_FALLBACK_MANHATTAN_CELLS ({MAX_FALLBACK_MANHATTAN_CELLS}); rendered with O(1) 2-segment fallback"
+                    ),
+                });
             }
         }
     }
@@ -771,7 +1007,8 @@ fn route_single_net(
     sorted_edges.sort();
 
     let pin_set: HashSet<GridPoint> = endpoints.iter().map(|e| e.grid).collect();
-    let segments = simplify_edges_to_segments(&sorted_edges);
+    let mut segments = simplify_edges_to_segments(&sorted_edges);
+    segments.extend(degraded_segments);
     let junctions = compute_junctions(&sorted_edges, &pin_set);
 
     let bounds = segments
@@ -790,6 +1027,7 @@ fn route_single_net(
         bounds,
         endpoints,
         route_version: layout_version,
+        fallback_diagnostic,
         grid_edges: sorted_edges,
     }
 }
@@ -868,16 +1106,16 @@ fn astar_orthogonal(
     let min_y = win_min.y.min(start.y.min(goal.y));
     let max_y = win_max.y.max(start.y.max(goal.y));
 
-    let width = usize::try_from(max_x - min_x + 1).ok()?;
-    let height = usize::try_from(max_y - min_y + 1).ok()?;
+    let width = usize::try_from(i64::from(max_x) - i64::from(min_x) + 1).ok()?;
+    let height = usize::try_from(i64::from(max_y) - i64::from(min_y) + 1).ok()?;
     let total_states = width.checked_mul(height)?.checked_mul(4)?;
     if total_states > 2_000_000 {
         return None;
     }
 
     let encode = |pt: GridPoint, dir: Dir| -> usize {
-        let lx = (pt.x - min_x).cast_unsigned() as usize;
-        let ly = (pt.y - min_y).cast_unsigned() as usize;
+        let lx = pt.x.abs_diff(min_x) as usize;
+        let ly = pt.y.abs_diff(min_y) as usize;
         ((ly * width + lx) << 2) | dir.index()
     };
 
@@ -899,7 +1137,7 @@ fn astar_orthogonal(
     g_scores[start_state] = 0;
     #[allow(clippy::cast_possible_truncation)]
     open.push(HeapNode {
-        f_score: start.manhattan(goal) * STEP_COST,
+        f_score: start.manhattan(goal).saturating_mul(STEP_COST),
         g_score: 0,
         state_idx: start_state as u32,
     });
@@ -935,7 +1173,9 @@ fn astar_orthogonal(
         }
 
         for next_dir in Dir::ALL {
-            let next_pt = cur_pt.step(next_dir);
+            let Some(next_pt) = cur_pt.checked_step(next_dir) else {
+                continue;
+            };
             if next_pt.x < min_x || next_pt.x > max_x || next_pt.y < min_y || next_pt.y > max_y {
                 continue;
             }
@@ -956,7 +1196,7 @@ fn astar_orthogonal(
                 {
                     came_from[next_state] = cur_state as u32;
                 }
-                let h = next_pt.manhattan(goal) * STEP_COST;
+                let h = next_pt.manhattan(goal).saturating_mul(STEP_COST);
                 #[allow(clippy::cast_possible_truncation)]
                 open.push(HeapNode {
                     f_score: tentative_g.saturating_add(h),
@@ -970,20 +1210,35 @@ fn astar_orthogonal(
     None
 }
 
-/// Simple orthogonal L-shaped fallback used only if a pin is completely enclosed.
-fn fallback_l_path(start: GridPoint, goal: GridPoint) -> Vec<GridPoint> {
-    let mut path = vec![start];
+/// Simple orthogonal L-shaped fallback used only if a pin is completely enclosed,
+/// capped at [`MAX_FALLBACK_MANHATTAN_CELLS`].
+fn fallback_l_path(start: GridPoint, goal: GridPoint) -> Option<Vec<GridPoint>> {
+    let span = start.manhattan_u64(goal);
+    if span > MAX_FALLBACK_MANHATTAN_CELLS {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let mut path = Vec::with_capacity((span as usize) + 1);
+    path.push(start);
     let mut x = start.x;
     while x != goal.x {
-        x += (goal.x - x).signum();
+        match x.cmp(&goal.x) {
+            Ordering::Less => x += 1,
+            Ordering::Greater => x -= 1,
+            Ordering::Equal => break,
+        }
         path.push(GridPoint::new(x, start.y));
     }
     let mut y = start.y;
     while y != goal.y {
-        y += (goal.y - y).signum();
+        match y.cmp(&goal.y) {
+            Ordering::Less => y += 1,
+            Ordering::Greater => y -= 1,
+            Ordering::Equal => break,
+        }
         path.push(GridPoint::new(goal.x, y));
     }
-    path
+    Some(path)
 }
 
 /// Merges contiguous unit grid edges into maximal straight horizontal and vertical [`WireSegment`]s.
@@ -1007,17 +1262,17 @@ fn simplify_edges_to_segments(edges: &[GridEdge]) -> Vec<WireSegment> {
     for (y, xs) in horiz {
         let mut iter = xs.into_iter();
         if let Some(mut run_start) = iter.next() {
-            let mut run_end = run_start + 1;
+            let mut run_end = run_start.saturating_add(1);
             for x in iter {
                 if x == run_end {
-                    run_end = x + 1;
+                    run_end = x.saturating_add(1);
                 } else {
                     segments.push(WireSegment::new(
                         GridPoint::new(run_start, y).to_world(),
                         GridPoint::new(run_end, y).to_world(),
                     ));
                     run_start = x;
-                    run_end = x + 1;
+                    run_end = x.saturating_add(1);
                 }
             }
             segments.push(WireSegment::new(
@@ -1030,17 +1285,17 @@ fn simplify_edges_to_segments(edges: &[GridEdge]) -> Vec<WireSegment> {
     for (x, ys) in vert {
         let mut iter = ys.into_iter();
         if let Some(mut run_start) = iter.next() {
-            let mut run_end = run_start + 1;
+            let mut run_end = run_start.saturating_add(1);
             for y in iter {
                 if y == run_end {
-                    run_end = y + 1;
+                    run_end = y.saturating_add(1);
                 } else {
                     segments.push(WireSegment::new(
                         GridPoint::new(x, run_start).to_world(),
                         GridPoint::new(x, run_end).to_world(),
                     ));
                     run_start = y;
-                    run_end = y + 1;
+                    run_end = y.saturating_add(1);
                 }
             }
             segments.push(WireSegment::new(
@@ -1158,6 +1413,7 @@ mod tests {
             bounds,
             endpoints: Vec::new(),
             route_version: 1,
+            fallback_diagnostic: None,
             grid_edges: edges,
         }
     }
@@ -1984,28 +2240,204 @@ mod tests {
     fn fallback_l_path_moves_both_axes_in_both_directions() {
         assert_eq!(
             fallback_l_path(GridPoint::new(1, 2), GridPoint::new(3, 4)),
-            vec![
+            Some(vec![
                 GridPoint::new(1, 2),
                 GridPoint::new(2, 2),
                 GridPoint::new(3, 2),
                 GridPoint::new(3, 3),
                 GridPoint::new(3, 4),
-            ]
+            ])
         );
         assert_eq!(
             fallback_l_path(GridPoint::new(3, 4), GridPoint::new(1, 2)),
-            vec![
+            Some(vec![
                 GridPoint::new(3, 4),
                 GridPoint::new(2, 4),
                 GridPoint::new(1, 4),
                 GridPoint::new(1, 3),
                 GridPoint::new(1, 2),
-            ]
+            ])
         );
-        // Negative Y step triggers divide-by-zero if `-` is mutated to `/`.
         assert_eq!(
             fallback_l_path(GridPoint::new(0, -1), GridPoint::new(0, -2)),
-            vec![GridPoint::new(0, -1), GridPoint::new(0, -2)]
+            Some(vec![GridPoint::new(0, -1), GridPoint::new(0, -2)])
+        );
+
+        // Exact MAX_FALLBACK_MANHATTAN_CELLS boundary succeeds; +1 returns None.
+        let cap = i32::try_from(MAX_FALLBACK_MANHATTAN_CELLS).expect("cap fits i32");
+        assert!(fallback_l_path(GridPoint::new(0, 0), GridPoint::new(cap, 0)).is_some());
+        assert!(fallback_l_path(GridPoint::new(0, 0), GridPoint::new(cap + 1, 0)).is_none());
+        assert!(
+            fallback_l_path(GridPoint::new(i32::MIN, 0), GridPoint::new(i32::MAX, 0)).is_none()
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn router_boundary_guards_prevent_overflow_poisoning_and_preserve_degraded_diagnostics() {
+        // 1. GridPoint::try_from_world exact boundaries & non-finite rejection.
+        let max_mm = f64::from(MAX_GRID_COORD) * ROUTE_GRID_MM;
+        assert_eq!(
+            GridPoint::try_from_world(WorldPoint::new(max_mm, -max_mm)),
+            Ok(GridPoint::new(MAX_GRID_COORD, -MAX_GRID_COORD))
+        );
+        assert_eq!(
+            GridPoint::try_from_world(WorldPoint::new(max_mm + ROUTE_GRID_MM, 0.0)),
+            Err(GridCoordError::OutOfRange)
+        );
+        assert_eq!(
+            GridPoint::try_from_world(WorldPoint::new(f64::NAN, 0.0)),
+            Err(GridCoordError::NonFinite)
+        );
+        assert_eq!(
+            GridPoint::try_from_world(WorldPoint::new(0.0, f64::INFINITY)),
+            Err(GridCoordError::NonFinite)
+        );
+
+        // 2. Saturating manhattan and extreme A* window spans do not overflow.
+        assert_eq!(
+            GridPoint::new(i32::MIN, i32::MIN).manhattan(GridPoint::new(i32::MAX, i32::MAX)),
+            u32::MAX
+        );
+        let empty_obs = ObstacleMap::from_units(&[], WorldRect::new(0.0, f64::NAN, 10.0, 10.0));
+        assert_eq!(
+            empty_obs.global_min,
+            GridPoint::new(-WIDE_WINDOW_MARGIN_CELLS, -WIDE_WINDOW_MARGIN_CELLS)
+        );
+        assert_eq!(
+            empty_obs.global_max,
+            GridPoint::new(WIDE_WINDOW_MARGIN_CELLS, WIDE_WINDOW_MARGIN_CELLS)
+        );
+        assert!(
+            astar_orthogonal(
+                GridPoint::new(i32::MIN, 0),
+                Dir::Right,
+                GridPoint::new(i32::MAX, 0),
+                "EXTREME",
+                &empty_obs,
+                &HashSet::new(),
+                GridPoint::new(i32::MIN, 0),
+                GridPoint::new(i32::MAX, 0),
+            )
+            .is_none()
+        );
+
+        // 3. Whole-Net skip on partial invalid pin + valid Net continues routing + poisoned world_bounds.
+        let good_u1 = make_unit(
+            "u1",
+            WorldRect::new(0.0, 0.0, 10.0, 10.0),
+            vec![
+                make_pin(
+                    "1",
+                    GridPoint::new(8, 4),
+                    GridPoint::new(10, 4),
+                    (1.0, 0.0),
+                    Some("GOOD_NET"),
+                ),
+                make_pin(
+                    "2",
+                    GridPoint::new(8, 6),
+                    GridPoint::new(10, 6),
+                    (1.0, 0.0),
+                    Some("BAD_NET"),
+                ),
+            ],
+        );
+        let good_u2 = make_unit(
+            "u2",
+            WorldRect::new(30.0, 0.0, 40.0, 10.0),
+            vec![make_pin(
+                "1",
+                GridPoint::new(24, 4),
+                GridPoint::new(20, 4),
+                (-1.0, 0.0),
+                Some("GOOD_NET"),
+            )],
+        );
+        let mut nan_pin = make_pin(
+            "1",
+            GridPoint::new(0, 0),
+            GridPoint::new(0, 6),
+            (-1.0, 0.0),
+            Some("BAD_NET"),
+        );
+        nan_pin.connection_point = WorldPoint::new(f64::NAN, 7.62);
+        let bad_u3 = make_unit("u3", WorldRect::new(0.0, 0.0, 1e9, 1e9), vec![nan_pin]);
+        let cache = RouteCache::build_all(
+            &[good_u1.clone(), good_u2.clone(), bad_u3],
+            WorldRect::new(0.0, f64::NAN, 1e9, 1e9),
+            1,
+        );
+        assert!(cache.nets.contains_key("GOOD_NET"));
+        assert!(!cache.nets.contains_key("BAD_NET"));
+        assert_eq!(cache.stats.diagnostics.len(), 1);
+        assert_eq!(cache.stats.diagnostics[0].net_name, "BAD_NET");
+        assert_eq!(
+            cache.stats.diagnostics[0].reason,
+            RoutingSkipReason::NonFiniteCoordinate
+        );
+
+        // 4. Tiered hybrid fallback (> MAX_FALLBACK_MANHATTAN_CELLS) caches degraded RoutedNet and
+        // preserves FallbackDegraded diagnostic across unrelated incremental updates.
+        let far_cell = i32::try_from(MAX_FALLBACK_MANHATTAN_CELLS).unwrap() + 100;
+        let far_x = f64::from(far_cell) * ROUTE_GRID_MM;
+        let far_y = 50.0 * ROUTE_GRID_MM;
+        let far_u1 = make_unit(
+            "far1",
+            WorldRect::new(0.0, far_y, 5.0, far_y + 5.0),
+            vec![make_pin(
+                "1",
+                GridPoint::new(0, 50),
+                GridPoint::new(0, 50),
+                (1.0, 0.0),
+                Some("FAR_NET"),
+            )],
+        );
+        let far_u2 = make_unit(
+            "far2",
+            WorldRect::new(far_x, far_y, far_x + 5.0, far_y + 5.0),
+            vec![make_pin(
+                "1",
+                GridPoint::new(far_cell, 50),
+                GridPoint::new(far_cell, 60),
+                (-1.0, 0.0),
+                Some("FAR_NET"),
+            )],
+        );
+        let units_far = vec![good_u1, good_u2, far_u1, far_u2];
+        let cache_far = RouteCache::build_all(
+            &units_far,
+            WorldRect::new(0.0, 0.0, far_x + 10.0, far_y + 20.0),
+            1,
+        );
+        let far_net = cache_far
+            .nets
+            .get("FAR_NET")
+            .expect("FAR_NET routed via O(1) fallback");
+        assert_eq!(far_net.segments.len(), 2);
+        assert!(far_net.fallback_diagnostic.is_some());
+        assert_eq!(cache_far.stats.diagnostics.len(), 1);
+        assert_eq!(
+            cache_far.stats.diagnostics[0].reason,
+            RoutingSkipReason::FallbackDegraded
+        );
+
+        // Unrelated drag preserves FAR_NET from cache AND carries forward its FallbackDegraded diagnostic.
+        let mut changed = HashSet::new();
+        changed.insert("u1".to_owned());
+        let cache_inc = RouteCache::update_incremental(
+            &cache_far,
+            &units_far,
+            &changed,
+            WorldRect::new(0.0, 0.0, far_x + 10.0, 20.0),
+            2,
+        );
+        assert_eq!(cache_inc.stats.cache_hits, 1);
+        assert_eq!(cache_inc.stats.diagnostics.len(), 1);
+        assert_eq!(cache_inc.stats.diagnostics[0].net_name, "FAR_NET");
+        assert_eq!(
+            cache_inc.stats.diagnostics[0].reason,
+            RoutingSkipReason::FallbackDegraded
         );
     }
 

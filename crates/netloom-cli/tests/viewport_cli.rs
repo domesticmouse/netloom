@@ -66,7 +66,7 @@ impl MockViewportGui {
         let store = CircuitStore::new(board_path);
         let circuit = store.load_circuit().expect("load circuit");
         Self {
-            canonical_circuit: canonicalize_circuit_path(board_path),
+            canonical_circuit: canonicalize_circuit_path(board_path).expect("canonicalize board"),
             circuit,
             highlighted: Vec::new(),
             camera: ViewportCameraBounds {
@@ -88,7 +88,7 @@ impl MockViewportGui {
             dirty: false,
         };
         if let Some(target) = &env.circuit
-            && canonicalize_circuit_path(target) != self.canonical_circuit
+            && canonicalize_circuit_path(target).ok().as_ref() != Some(&self.canonical_circuit)
         {
             return Response::failure_payload(
                 meta,

@@ -10,14 +10,14 @@ use thiserror::Error;
 
 use crate::error::CoreError;
 use crate::model::{Circuit, SheetLayout};
-use crate::path_safety::validate_path_segment;
+use crate::path_safety::validate_circuit_path_lexical;
 use crate::symbol::SymbolLibrary;
 
 /// Default circuit filename shared across `netloom` CLI, `netloom mcp`, and `netloom-gui`.
 pub const DEFAULT_CIRCUIT_FILE: &str = "main.circuit.yaml";
 
 /// Recognized sibling file suffixes stripped when resolving a Circuit stem.
-const CIRCUIT_SUFFIXES: &[&str] = &[
+pub(crate) const CIRCUIT_SUFFIXES: &[&str] = &[
     ".circuit.yaml.lock",
     ".circuit.yaml",
     ".symbols.kicad_sym",
@@ -141,39 +141,7 @@ impl CircuitStore {
     /// Validates `path` lexically and against existing directories before constructing a `CircuitStore`.
     pub fn try_new(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         let raw = path.as_ref();
-        let raw_bytes = raw.as_os_str().as_encoded_bytes();
-        if raw_bytes.is_empty() {
-            return Err(CoreError::Validation(
-                "invalid circuit path: path must not be empty".to_owned(),
-            ));
-        }
-        if raw_bytes.ends_with(b"/") || raw_bytes.ends_with(b"\\") {
-            return Err(CoreError::Validation(format!(
-                "invalid circuit path '{}': must not end with a directory separator",
-                raw.display()
-            )));
-        }
-        let last_seg = raw_bytes
-            .rsplit(|&b| b == b'/' || b == b'\\')
-            .next()
-            .unwrap_or(raw_bytes);
-        if last_seg == b"." || last_seg == b".." {
-            return Err(CoreError::Validation(format!(
-                "invalid circuit path '{}': must not end with '.' or '..'",
-                raw.display()
-            )));
-        }
-        let Some(file_name) = raw.file_name().and_then(|n| n.to_str()) else {
-            return Err(CoreError::Validation(format!(
-                "invalid circuit path '{}': missing valid UTF-8 filename",
-                raw.display()
-            )));
-        };
-        let stem = CIRCUIT_SUFFIXES
-            .iter()
-            .find_map(|suffix| file_name.strip_suffix(suffix))
-            .unwrap_or(file_name);
-        validate_path_segment(stem, "circuit stem")?;
+        validate_circuit_path_lexical(raw)?;
 
         let paths = CircuitPaths::from_path(raw);
         if fs::metadata(raw).is_ok_and(|m| m.is_dir()) {

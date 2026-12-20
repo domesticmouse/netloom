@@ -426,12 +426,12 @@ fn minimap_transform_synchronizes_bidirectionally_with_camera() {
 
     let mm_w = f64::from(MINIMAP_WIDTH_PX);
     let mm_h = f64::from(MINIMAP_HEIGHT_PX);
-    let xform = MinimapTransform::new(scene.world_bounds, mm_w, mm_h);
+    let xform = MinimapTransform::try_new(scene.world_bounds, mm_w, mm_h).expect("valid minimap");
 
     // World <-> minimap local round-trip.
     let sample = scene.world_bounds.center();
     let (mx, my) = xform.world_to_local(sample);
-    let roundtrip = xform.local_to_world(mx, my);
+    let roundtrip = xform.local_to_world(mx, my).expect("finite roundtrip");
     assert_approx(roundtrip.x, sample.x, 1e-9);
     assert_approx(roundtrip.y, sample.y, 1e-9);
 
@@ -439,17 +439,17 @@ fn minimap_transform_synchronizes_bidirectionally_with_camera() {
     // and projecting the camera viewport back into the minimap centers the viewport rectangle there.
     let canvas_w = 1440.0;
     let canvas_h = 900.0;
-    let mut camera = Camera {
-        pan_x: 0.0,
-        pan_y: 0.0,
-        zoom: 12.0,
-    };
+    let mut camera = Camera::try_new(0.0, 0.0, 12.0).expect("valid camera");
 
     let click_mx = mm_w * 0.65;
     let click_my = mm_h * 0.35;
-    xform.center_camera_at(click_mx, click_my, &mut camera, canvas_w, canvas_h);
+    xform
+        .center_camera_at(click_mx, click_my, &mut camera, canvas_w, canvas_h)
+        .expect("center camera");
 
-    let (vx, vy, vw, vh) = xform.viewport_rect_local(camera, canvas_w, canvas_h);
+    let (vx, vy, vw, vh) = xform
+        .viewport_rect_local(camera, canvas_w, canvas_h)
+        .expect("viewport rect");
     let rect_center_x = vx + vw * 0.5;
     let rect_center_y = vy + vh * 0.5;
     assert_approx(rect_center_x, click_mx, 1.5);
@@ -457,8 +457,12 @@ fn minimap_transform_synchronizes_bidirectionally_with_camera() {
 
     // Zooming in shrinks the viewport rectangle on the minimap.
     let mut zoomed_cam = camera;
-    zoomed_cam.zoom_at(canvas_w * 0.5, canvas_h * 0.5, 2.0);
-    let (_, _, vw_zoomed, vh_zoomed) = xform.viewport_rect_local(zoomed_cam, canvas_w, canvas_h);
+    zoomed_cam
+        .zoom_at(canvas_w * 0.5, canvas_h * 0.5, 2.0)
+        .expect("zoom_at");
+    let (_, _, vw_zoomed, vh_zoomed) = xform
+        .viewport_rect_local(zoomed_cam, canvas_w, canvas_h)
+        .expect("zoomed viewport rect");
     assert!(vw_zoomed < vw);
     assert!(vh_zoomed < vh);
 }

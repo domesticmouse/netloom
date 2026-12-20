@@ -15,7 +15,7 @@ use netloom_core::protocol::{
 };
 use netloom_core::viewport::{resolve_focus_target, resolve_highlight_targets};
 
-use crate::camera::Camera;
+use crate::camera::{Camera, CameraError};
 use crate::drawers::{ActiveDrawer, DrawerState};
 use crate::focus::{FocusTarget, focus_target_bounds, format_unit_display_refdes};
 use crate::selection::SelectionState;
@@ -27,26 +27,33 @@ pub const DEFAULT_VIEWPORT_WIDTH_PX: f64 = 1440.0;
 pub const DEFAULT_VIEWPORT_HEIGHT_PX: f64 = 900.0;
 
 /// Computes [`ViewportCameraBounds`] for `camera` in a `(viewport_w, viewport_h)` pixel canvas.
-pub fn camera_bounds(camera: Camera, viewport_w: f64, viewport_h: f64) -> ViewportCameraBounds {
-    let rect = camera.visible_world_rect(viewport_w, viewport_h);
-    ViewportCameraBounds {
+pub fn camera_bounds(
+    camera: Camera,
+    viewport_w: f64,
+    viewport_h: f64,
+) -> Result<ViewportCameraBounds, CameraError> {
+    let rect = camera.visible_world_rect(viewport_w, viewport_h)?;
+    Ok(ViewportCameraBounds {
         min_x: rect.min_x,
         min_y: rect.min_y,
         max_x: rect.max_x,
         max_y: rect.max_y,
-        zoom: camera.zoom,
-    }
+        zoom: camera.zoom(),
+    })
 }
 
 /// Builds a live [`ViewportStateResult`] snapshot from the current GUI selection, illumination,
 /// highlights, active Block/drawer, camera bounds, and open Review Pin.
+///
+/// Maps [`CameraError::ViewportTooSmall`] to `camera: None` so transient collapsed viewports still
+/// return valid selection, drawer, and Net state. Propagates all other [`CameraError`] variants.
 pub fn build_viewport_state(
     circuit: &Circuit,
     camera: Camera,
     selection: &SelectionState,
     drawers: &DrawerState,
     viewport_wh: (f64, f64),
-) -> ViewportStateResult {
+) -> Result<ViewportStateResult, CameraError> {
     let selected_component = selection.selected_component().and_then(|comp_id| {
         circuit
             .components
@@ -98,7 +105,13 @@ pub fn build_viewport_state(
 
     let open_review_pin = resolve_open_review_pin(circuit, drawers);
 
-    ViewportStateResult {
+    let camera_info = match camera_bounds(camera, viewport_wh.0, viewport_wh.1) {
+        Ok(bounds) => Some(bounds),
+        Err(CameraError::ViewportTooSmall) => None,
+        Err(err) => return Err(err),
+    };
+
+    Ok(ViewportStateResult {
         status: ViewportStatus::Ok,
         selected_component,
         selected_units,
@@ -107,9 +120,9 @@ pub fn build_viewport_state(
         highlighted_targets: selection.highlighted_targets.clone(),
         active_block,
         active_drawer,
-        camera: Some(camera_bounds(camera, viewport_wh.0, viewport_wh.1)),
+        camera: camera_info,
         open_review_pin,
-    }
+    })
 }
 
 /// Dispatches any incoming `AF_UNIX` NDJSON `WireRequest` against a live GUI session + viewport,
@@ -179,9 +192,11 @@ pub fn handle_viewport_request(
 
     match request {
         Request::ViewportState => {
-            let state =
-                build_viewport_state(session.circuit(), *camera, selection, drawers, viewport_wh);
-            Response::success(meta, ResponseData::ViewportState(Box::new(state)))
+            match build_viewport_state(session.circuit(), *camera, selection, drawers, viewport_wh)
+            {
+                Ok(state) => Response::success(meta, ResponseData::ViewportState(Box::new(state))),
+                Err(err) => Response::failure(meta, &CoreError::Validation(err.to_string())),
+            }
         }
         Request::ViewportFocus { target } => {
             let resolved = match resolve_focus_target(session.circuit(), &target) {
@@ -197,7 +212,17 @@ pub fn handle_viewport_request(
                 ));
                 return Response::failure(meta, &err);
             };
-            camera.focus_rect(bounds, viewport_wh.0, viewport_wh.1);
+            let mut next_camera = *camera;
+            if let Err(err) = next_camera.focus_rect(bounds, viewport_wh.0, viewport_wh.1) {
+                return Response::failure(meta, &CoreError::Validation(err.to_string()));
+            }
+            let cam_bounds = match camera_bounds(next_camera, viewport_wh.0, viewport_wh.1) {
+                Ok(b) => b,
+                Err(err) => {
+                    return Response::failure(meta, &CoreError::Validation(err.to_string()));
+                }
+            };
+            *camera = next_camera;
             if resolved.kind == ViewportTargetKind::Block {
                 selection.active_block = Some(resolved.label.clone());
             }
@@ -206,7 +231,7 @@ pub fn handle_viewport_request(
                 ResponseData::ViewportFocus(ViewportFocusResult {
                     status: ViewportStatus::Ok,
                     target: Some(resolved),
-                    camera: Some(camera_bounds(*camera, viewport_wh.0, viewport_wh.1)),
+                    camera: Some(cam_bounds),
                 }),
             )
         }
@@ -581,5 +606,68 @@ mod tests {
             Some("U1")
         );
         assert_eq!(state_after.selected_units.len(), 1);
+    }
+
+    #[test]
+    fn viewport_requests_guard_collapsed_and_nan_viewports_without_mutating_state() {
+        let (_dir, mut session) = sample_session();
+        let initial_camera = Camera::default();
+        let mut camera = initial_camera;
+        let mut selection = SelectionState::default();
+        let drawers = DrawerState::new(session.circuit());
+
+        // Collapsed viewport on ViewportState returns ok with camera: None.
+        let vs_small = handle_viewport_request(
+            &session,
+            &mut camera,
+            &mut selection,
+            &drawers,
+            (1.0, 800.0),
+            Request::ViewportState,
+        );
+        assert!(vs_small.ok);
+        let Some(ResponseData::ViewportState(state)) = vs_small.data else {
+            panic!("expected ViewportState");
+        };
+        assert!(state.camera.is_none());
+
+        // Non-finite viewport on ViewportState returns ErrorCode::Validation.
+        let vs_nan = handle_viewport_request(
+            &session,
+            &mut camera,
+            &mut selection,
+            &drawers,
+            (f64::NAN, 800.0),
+            Request::ViewportState,
+        );
+        assert!(!vs_nan.ok);
+        assert_eq!(
+            vs_nan.error.as_ref().map(|e| e.code),
+            Some(netloom_core::error::ErrorCode::Validation)
+        );
+
+        // Collapsed viewport on ViewportFocus fails with Validation and leaves camera/selection untouched.
+        let target_name = session
+            .circuit()
+            .blocks
+            .first()
+            .map_or_else(|| "U1".to_owned(), |b| b.name.clone());
+        let focus_small = handle_live_ipc_wire_request(
+            &mut session,
+            &mut camera,
+            &mut selection,
+            &drawers,
+            (1.0, 800.0),
+            WireRequest::Bare(Request::ViewportFocus {
+                target: target_name,
+            }),
+        );
+        assert!(!focus_small.ok);
+        assert_eq!(
+            focus_small.error.as_ref().map(|e| e.code),
+            Some(netloom_core::error::ErrorCode::Validation)
+        );
+        assert_eq!(camera, initial_camera);
+        assert!(selection.active_block.is_none());
     }
 }

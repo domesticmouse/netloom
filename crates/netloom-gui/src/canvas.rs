@@ -180,11 +180,15 @@ pub fn paint_schematic_canvas(
 
     let view_w = f64::from(f32::from(bounds.size.width));
     let view_h = f64::from(f32::from(bounds.size.height));
+    if !view_w.is_finite() || !view_h.is_finite() || view_w <= 0.0 || view_h <= 0.0 {
+        return;
+    }
+
     let visible_world = WorldRect::new(
-        camera.pan_x - 20.0,
-        camera.pan_y - 20.0,
-        camera.pan_x + view_w / camera.zoom + 20.0,
-        camera.pan_y + view_h / camera.zoom + 20.0,
+        camera.pan_x() - 20.0,
+        camera.pan_y() - 20.0,
+        camera.pan_x() + view_w / camera.zoom() + 20.0,
+        camera.pan_y() + view_h / camera.zoom() + 20.0,
     );
 
     // 2. Fast quad-based schematic grid.
@@ -206,7 +210,7 @@ pub fn paint_schematic_canvas(
             border_style: BorderStyle::Solid,
         });
 
-        let font_size = (camera.zoom * 1.9).clamp(10.0, 16.0);
+        let font_size = (camera.zoom() * 1.9).clamp(10.0, 16.0);
         let label = format!("{} ({})", block.name, block.unit_count);
         let origin = point(rect.origin.x + px(8.0), rect.origin.y + px(5.0));
         paint_text(
@@ -221,7 +225,7 @@ pub fn paint_schematic_canvas(
     }
 
     // 4. Routed orthogonal Net wires (non-illuminated pass via fast `paint_quad`).
-    let base_wire_px = (0.24 * camera.zoom).clamp(1.3, 3.2);
+    let base_wire_px = (0.24 * camera.zoom()).clamp(1.3, 3.2);
     for (net_name, routed) in &scene.routes.nets {
         if state.selection.is_net_illuminated(net_name) {
             continue;
@@ -412,7 +416,7 @@ fn paint_illuminated_net_badge(
         f64::midpoint(seg.start.y, seg.end.y),
     );
     let mid_s = world_to_screen(bounds, camera, mid_w);
-    let font_size = (camera.zoom * 1.35).clamp(10.0, 14.0);
+    let font_size = (camera.zoom() * 1.35).clamp(10.0, 14.0);
     let line = shape_canvas_text(
         &routed.net_name,
         font_size,
@@ -452,9 +456,9 @@ fn paint_grid(
     window: &mut Window,
 ) {
     // Adaptive grid pitch so lines stay clean and never saturate at low zoom.
-    let minor_mm = if camera.zoom >= 10.0 {
+    let minor_mm = if camera.zoom() >= 10.0 {
         2.54
-    } else if camera.zoom >= 4.0 {
+    } else if camera.zoom() >= 4.0 {
         5.08
     } else {
         12.7
@@ -613,7 +617,7 @@ fn paint_unit(
                     }
                 }
 
-                let stroke_px = (stroke_width_mm * camera.zoom).clamp(1.2, 4.5);
+                let stroke_px = (stroke_width_mm * camera.zoom()).clamp(1.2, 4.5);
                 paint_polyline_stroke(bounds, camera, points, stroke_px, stroke_color, window);
             }
             RenderedGraphic::Text {
@@ -621,7 +625,7 @@ fn paint_unit(
                 at,
                 font_height_mm,
             } => {
-                let font_size = (font_height_mm * camera.zoom).clamp(8.0, 22.0);
+                let font_size = (font_height_mm * camera.zoom()).clamp(8.0, 22.0);
                 let pt = world_to_screen(bounds, camera, *at);
                 paint_text(
                     text,
@@ -677,9 +681,9 @@ fn paint_unit(
     }
 
     // Paint Refdes and Value labels when readable.
-    if camera.zoom >= 2.2 {
-        let label_font = (camera.zoom * 1.45).clamp(9.0, 15.0);
-        let value_font = (camera.zoom * 1.25).clamp(8.0, 13.0);
+    if camera.zoom() >= 2.2 {
+        let label_font = (camera.zoom() * 1.45).clamp(9.0, 15.0);
+        let value_font = (camera.zoom() * 1.25).clamp(8.0, 13.0);
         let center_x = unit.bounds.center().x;
 
         let ref_text = if unit.assembly_bucket == AssemblyBucket::Dnp {
@@ -700,7 +704,7 @@ fn paint_unit(
             cx,
         );
 
-        if !unit.value.is_empty() && camera.zoom >= 3.0 {
+        if !unit.value.is_empty() && camera.zoom() >= 3.0 {
             let bot_anchor =
                 world_to_screen(bounds, camera, WorldPoint::new(center_x, unit.bounds.max_y));
             paint_text_centered(
@@ -735,7 +739,7 @@ fn paint_pin(
     } = flags;
     let tip = world_to_screen(bounds, camera, pin.connection_point);
     let body = world_to_screen(bounds, camera, pin.body_point);
-    let stem_px = (0.18 * camera.zoom).clamp(1.1, 3.0);
+    let stem_px = (0.18 * camera.zoom()).clamp(1.1, 3.0);
     let stem_color = if is_illuminated {
         palette.wire_illuminated
     } else if is_selected {
@@ -758,7 +762,7 @@ fn paint_pin(
     );
 
     // 2. Outer pin tip connection dot (+ luminous ring if selected, hovered, or on illuminated Net).
-    let dot_r = (0.28 * camera.zoom).clamp(1.5, 3.5);
+    let dot_r = (0.28 * camera.zoom()).clamp(1.5, 3.5);
     let dot_color = if is_illuminated {
         palette.pin_illuminated
     } else if is_selected {
@@ -808,7 +812,7 @@ fn paint_pin(
             pin.body_point.y + pin.outward_dir.1 * bubble_r,
         );
         let center_s = world_to_screen(bounds, camera, center_w);
-        let r_px = (bubble_r * camera.zoom).clamp(2.5, 8.0);
+        let r_px = (bubble_r * camera.zoom()).clamp(2.5, 8.0);
         window.paint_quad(PaintQuad {
             bounds: Bounds::new(
                 point(center_s.x - px(as_f32(r_px)), center_s.y - px(as_f32(r_px))),
@@ -823,8 +827,8 @@ fn paint_pin(
     }
 
     // 4. Pin number (outside along stem) & Pin name (inside body, e.g., TL074 "+" / "-" / "V+").
-    if camera.zoom >= 3.2 {
-        let pin_font = (camera.zoom * 1.15).clamp(8.0, 14.0);
+    if camera.zoom() >= 3.2 {
+        let pin_font = (camera.zoom() * 1.15).clamp(8.0, 14.0);
         let num_color = dim_color(palette.pin_number, is_dimmed);
         let name_color = dim_color(palette.pin_name, is_dimmed);
 
@@ -861,7 +865,7 @@ fn paint_pin(
                 pin.body_point.y + pin.inward_dir.1 * inward_mm,
             );
             let anchor_s = world_to_screen(bounds, camera, anchor_w);
-            let name_font = (camera.zoom * 1.25).clamp(8.5, 15.0);
+            let name_font = (camera.zoom() * 1.25).clamp(8.5, 15.0);
 
             if pin.inward_dir.0 > 0.5 {
                 // Left-side pin: name sits to the right of body_point (inside symbol).
@@ -924,7 +928,7 @@ fn paint_pin(
             window,
         );
     } else if let PinState::Connected { ref net } = pin.state
-        && (!scene.routes.nets.contains_key(net) && camera.zoom >= 4.2 || is_illuminated)
+        && (!scene.routes.nets.contains_key(net) && camera.zoom() >= 4.2 || is_illuminated)
     {
         paint_signal_net_stub(bounds, camera, pin, net, is_dimmed, palette, window, cx);
     }
@@ -954,7 +958,7 @@ fn paint_power_rail_symbol(
     };
     let color = dim_color(base_color, is_dimmed && !is_illuminated);
 
-    let stroke_px = (0.22 * camera.zoom).clamp(1.3, 3.2) + if is_illuminated { 1.0 } else { 0.0 };
+    let stroke_px = (0.22 * camera.zoom()).clamp(1.3, 3.2) + if is_illuminated { 1.0 } else { 0.0 };
     let (out_x, out_y) = pin.outward_dir;
     // Perpendicular vector in world space.
     let (perp_x, perp_y) = (-out_y, out_x);
@@ -1014,8 +1018,8 @@ fn paint_power_rail_symbol(
         }
     }
 
-    if camera.zoom >= 3.0 {
-        let label_font = (camera.zoom * 1.05).clamp(8.0, 13.0);
+    if camera.zoom() >= 3.0 {
+        let label_font = (camera.zoom() * 1.05).clamp(8.0, 13.0);
         let label_offset = if kind == PowerSymbolKind::Ground {
             3.1
         } else {
@@ -1072,7 +1076,7 @@ fn paint_no_connect_marker(
     window: &mut Window,
 ) {
     let half = 1.05;
-    let stroke_px = (0.28 * camera.zoom).clamp(1.6, 3.6);
+    let stroke_px = (0.28 * camera.zoom()).clamp(1.6, 3.6);
     let color = dim_color(palette.no_connect, is_dimmed);
     let tl = world_to_screen(bounds, camera, WorldPoint::new(at.x - half, at.y - half));
     let br = world_to_screen(bounds, camera, WorldPoint::new(at.x + half, at.y + half));
@@ -1094,7 +1098,7 @@ fn paint_signal_net_stub(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let font_size = (camera.zoom * 0.95).clamp(8.0, 11.5);
+    let font_size = (camera.zoom() * 0.95).clamp(8.0, 11.5);
     let color = dim_color(palette.net_label, is_dimmed);
     let offset_mm = 1.2;
     let anchor_w = WorldPoint::new(
@@ -1249,11 +1253,11 @@ fn paint_text_right_aligned(
 }
 
 fn world_x_to_screen(bounds: Bounds<Pixels>, camera: Camera, wx: f64) -> Pixels {
-    bounds.origin.x + px(as_f32((wx - camera.pan_x) * camera.zoom))
+    bounds.origin.x + px(as_f32((wx - camera.pan_x()) * camera.zoom()))
 }
 
 fn world_y_to_screen(bounds: Bounds<Pixels>, camera: Camera, wy: f64) -> Pixels {
-    bounds.origin.y + px(as_f32((wy - camera.pan_y) * camera.zoom))
+    bounds.origin.y + px(as_f32((wy - camera.pan_y()) * camera.zoom()))
 }
 
 fn world_to_screen(bounds: Bounds<Pixels>, camera: Camera, pt: WorldPoint) -> Point<Pixels> {

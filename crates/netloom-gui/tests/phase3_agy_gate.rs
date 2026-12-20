@@ -131,11 +131,13 @@ impl LiveGuiGateServer {
         thread::spawn(move || {
             let mut session = DocumentSession::open(&board_owned).expect("open DocumentSession");
             let mut camera = Camera::default();
-            camera.fit_world(
-                session.scene.world_bounds,
-                DEFAULT_VIEWPORT_WIDTH_PX,
-                DEFAULT_VIEWPORT_HEIGHT_PX,
-            );
+            camera
+                .fit_world(
+                    session.scene.world_bounds,
+                    DEFAULT_VIEWPORT_WIDTH_PX,
+                    DEFAULT_VIEWPORT_HEIGHT_PX,
+                )
+                .expect("fit_world");
             let mut selection = SelectionState::default();
             let drawers = DrawerState::new(session.circuit());
             let _ = ready_tx.send(());
@@ -272,7 +274,7 @@ impl LiveGuiGateServer {
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("read timeout");
-        let canonical = canonicalize_circuit_path(board_path);
+        let canonical = canonicalize_circuit_path(board_path).expect("canonicalize board");
         let wire = IpcEnvelope {
             circuit: Some(canonical),
             request,
@@ -488,9 +490,9 @@ fn phase3_gui_live_collaborative_loop_verification_gate() {
     assert!(after_hl.mon_tap_illuminated);
     assert!(after_hl.unrelated_unit_dimmed);
     assert!(
-        (after_hl.camera.zoom - before_focus.camera.zoom).abs() > 1e-4
-            || (after_hl.camera.pan_x - before_focus.camera.pan_x).abs() > 1e-4
-            || (after_hl.camera.pan_y - before_focus.camera.pan_y).abs() > 1e-4,
+        (after_hl.camera.zoom() - before_focus.camera.zoom()).abs() > 1e-4
+            || (after_hl.camera.pan_x() - before_focus.camera.pan_x()).abs() > 1e-4
+            || (after_hl.camera.pan_y() - before_focus.camera.pan_y()).abs() > 1e-4,
         "viewport_focus must update camera framing"
     );
 

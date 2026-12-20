@@ -31,6 +31,21 @@ pub fn dispatch_dual_mode(
     request: Request,
     options: &DispatchOptions,
 ) -> Response {
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    let canonical_circuit = match canonicalize_circuit_path(circuit_path) {
+        Ok(path) => path,
+        Err(err) => {
+            return Response::failure(
+                ResponseMeta {
+                    mode: ExecutionMode::Headless,
+                    revision: 0,
+                    dirty: false,
+                },
+                &err,
+            );
+        }
+    };
+
     #[cfg(unix)]
     if !options.force_headless {
         let save_requested = matches!(request, Request::Batch { save: true, .. });
@@ -38,7 +53,7 @@ pub fn dispatch_dual_mode(
             .ipc_socket
             .clone()
             .unwrap_or_else(resolve_ipc_socket_path);
-        match try_dispatch_ipc(&sock_path, circuit_path, &request) {
+        match try_dispatch_ipc(&sock_path, &canonical_circuit, &request) {
             IpcAttempt::Responded(resp) => {
                 if save_requested
                     && resp.ok
@@ -87,7 +102,7 @@ enum IpcAttempt {
 }
 
 #[cfg(unix)]
-fn try_dispatch_ipc(sock_path: &Path, circuit_path: &Path, request: &Request) -> IpcAttempt {
+fn try_dispatch_ipc(sock_path: &Path, canonical_circuit: &Path, request: &Request) -> IpcAttempt {
     use std::io::{self, BufRead as _, BufReader, BufWriter, Write as _};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
@@ -115,7 +130,7 @@ fn try_dispatch_ipc(sock_path: &Path, circuit_path: &Path, request: &Request) ->
     let _ = stream.set_write_timeout(Some(timeout));
 
     let envelope = IpcEnvelope {
-        circuit: Some(canonicalize_circuit_path(circuit_path)),
+        circuit: Some(canonical_circuit.to_path_buf()),
         request: request.clone(),
     };
     let mut payload = match serde_json::to_string(&envelope) {
@@ -391,6 +406,21 @@ mod tests {
         assert_eq!(
             resolve_export_out_dir(None, &bare_store),
             PathBuf::from(".")
+        );
+    }
+
+    #[test]
+    fn dispatch_dual_mode_rejects_invalid_circuit_path_upfront() {
+        let resp = dispatch_dual_mode(
+            Path::new("/tmp/netloom_missing_dir/../demo"),
+            Request::Describe { search: None },
+            &DispatchOptions::default(),
+        );
+        assert!(!resp.ok);
+        assert_eq!(resp.meta.mode, ExecutionMode::Headless);
+        assert_eq!(
+            resp.error.as_ref().map(|e| e.code),
+            Some(ErrorCode::Validation)
         );
     }
 }

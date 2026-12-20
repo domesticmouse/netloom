@@ -143,11 +143,12 @@ impl LiveTestGuiServer {
                     }
                     ForegroundMsg::Snapshot(reply) => {
                         let routed = session.scene.routes.nets.get("IPC_TEST_NET");
-                        let mm = MinimapTransform::new(
+                        let mm = MinimapTransform::try_new(
                             session.scene.world_bounds,
                             f64::from(MINIMAP_WIDTH_PX),
                             f64::from(MINIMAP_HEIGHT_PX),
-                        );
+                        )
+                        .expect("valid minimap");
                         let _ = reply.send(SceneSnapshot {
                             refresh_count: session.scene_refresh_count(),
                             unit_count: session.scene.units.len(),
@@ -213,7 +214,7 @@ impl LiveTestGuiServer {
             .expect("set write timeout");
 
         let envelope = IpcEnvelope {
-            circuit: board_path.map(canonicalize_circuit_path),
+            circuit: board_path.map(|p| canonicalize_circuit_path(p).expect("canonicalize board")),
             request,
         };
         let mut line = serde_json::to_string(&envelope).expect("serialize envelope");

@@ -73,7 +73,7 @@ impl MockLiveGuiState {
         let circuit = store.load_circuit().expect("load circuit");
         let symbols = store.load_symbol_library().expect("load symbols");
         let projection = CircuitProjection::from_circuit(&circuit).expect("init projection");
-        let canonical_circuit = canonicalize_circuit_path(board_path);
+        let canonical_circuit = canonicalize_circuit_path(board_path).expect("canonicalize board");
         Self {
             store,
             canonical_circuit,
@@ -87,7 +87,7 @@ impl MockLiveGuiState {
     fn handle(&mut self, wire: WireRequest) -> Response {
         let env = wire.into_envelope();
         if let Some(target) = &env.circuit
-            && canonicalize_circuit_path(target) != self.canonical_circuit
+            && canonicalize_circuit_path(target).ok().as_ref() != Some(&self.canonical_circuit)
         {
             return Response::failure_payload(
                 ResponseMeta {
