@@ -1162,6 +1162,7 @@ mod tests {
             local_sym_files: vec![],
             custom_symbols: vec![],
             requested_symbols: vec![],
+            skip_malformed: false,
         });
         assert_eq!(session.circuit_generation(), g0);
 

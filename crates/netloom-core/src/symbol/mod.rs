@@ -7,10 +7,11 @@ pub mod sexpr;
 
 pub use custom::{CustomSymbolSpec, CustomUnitSpec, materialize_custom_symbol};
 pub use resolver::{
-    PWR_FLAG_SYMBOL_ID, SymbolRefreshOptions, SymbolRefreshReport, refresh_lockfile,
+    PWR_FLAG_SYMBOL_ID, SymbolRefreshDiagnostic, SymbolRefreshOptions, SymbolRefreshReport,
+    refresh_lockfile,
 };
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -469,6 +470,69 @@ impl Default for SymbolLibrary {
     }
 }
 
+/// Classification of a non-fatal diagnostic emitted while partially parsing a `.kicad_sym` file.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SymbolDiagnosticKind {
+    /// A malformed `(symbol ...)` entry was skipped while partially loading an external library.
+    SkippedMalformed,
+    /// Two or more top-level `(symbol ...)` entries shared the same symbol ID in one file.
+    DuplicateSymbol,
+}
+
+impl SymbolDiagnosticKind {
+    /// Returns the canonical `snake_case` identifier for this diagnostic kind.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SkippedMalformed => "skipped_malformed",
+            Self::DuplicateSymbol => "duplicate_symbol",
+        }
+    }
+}
+
+/// Per-symbol diagnostic recorded by `SymbolLibrary::parse_partial` or
+/// `SymbolLibrary::parse_with_lib_prefix_partial`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SymbolParseDiagnostic {
+    /// Canonical symbol ID (or `"<unnamed #N>"` when a top-level `(symbol)` has no name token).
+    pub symbol_id: String,
+    /// Diagnostic category.
+    pub kind: SymbolDiagnosticKind,
+    /// Human-readable validation or duplicate-name explanation.
+    pub message: String,
+}
+
+/// Result of partially parsing an external `.kicad_sym` library with per-symbol error isolation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartialSymbolLibrary {
+    /// Flattened valid Symbol Definitions loaded from the file.
+    pub library: SymbolLibrary,
+    /// All non-fatal diagnostics recorded while parsing the file.
+    pub diagnostics: Vec<SymbolParseDiagnostic>,
+    /// Final per-symbol parse/validation errors keyed by canonical `symbol_id`.
+    pub(crate) failed_symbols: BTreeMap<String, String>,
+}
+
+impl PartialSymbolLibrary {
+    /// Wraps a strictly parsed `SymbolLibrary` with no diagnostics or failed symbols.
+    pub(crate) fn from_strict(library: SymbolLibrary) -> Self {
+        Self {
+            library,
+            diagnostics: Vec::new(),
+            failed_symbols: BTreeMap::new(),
+        }
+    }
+
+    /// Returns the parse/validation error for `symbol_id` if its final outcome in this file was malformed.
+    #[must_use]
+    pub fn failure_reason(&self, symbol_id: &str) -> Option<&str> {
+        self.failed_symbols.get(symbol_id).map(String::as_str)
+    }
+}
+
 impl SymbolLibrary {
     /// Creates an empty `SymbolLibrary` with KiCad 10 defaults.
     pub fn new() -> Self {
@@ -481,13 +545,28 @@ impl SymbolLibrary {
 
     /// Parses a KiCad 10 `.kicad_sym` file and flattens all `(extends ...)` inheritance chains.
     pub fn parse(input: &str) -> Result<Self, CoreError> {
-        parse_library_internal(input, None)
+        parse_library_internal(input, None, true).map(|partial| partial.library)
     }
 
     /// Parses a KiCad 10 `.kicad_sym` file, flattens all `(extends ...)` chains, and qualifies
     /// bare symbol names as `"{lib_name}:{name}"`.
     pub fn parse_with_lib_prefix(input: &str, lib_name: &str) -> Result<Self, CoreError> {
-        parse_library_internal(input, Some(lib_name))
+        parse_library_internal(input, Some(lib_name), true).map(|partial| partial.library)
+    }
+
+    /// Partially parses a syntactically valid KiCad 10 `.kicad_sym` file, isolating per-symbol
+    /// validation failures and returning loaded symbols alongside structured diagnostics.
+    pub fn parse_partial(input: &str) -> Result<PartialSymbolLibrary, CoreError> {
+        parse_library_internal(input, None, false)
+    }
+
+    /// Partially parses a syntactically valid KiCad 10 `.kicad_sym` file, qualifying bare symbol
+    /// names as `"{lib_name}:{name}"` while isolating per-symbol validation failures.
+    pub fn parse_with_lib_prefix_partial(
+        input: &str,
+        lib_name: &str,
+    ) -> Result<PartialSymbolLibrary, CoreError> {
+        parse_library_internal(input, Some(lib_name), false)
     }
 
     /// Looks up a flattened Symbol Definition by its canonical `symbol_id`.
@@ -553,10 +632,93 @@ struct RawSymbol {
     units: BTreeMap<u32, SymbolUnit>,
 }
 
+fn qualify_symbol_name(name: &str, lib_prefix: Option<&str>) -> String {
+    match lib_prefix {
+        Some(prefix) if !name.contains(':') => format!("{prefix}:{name}"),
+        _ => name.to_owned(),
+    }
+}
+
+struct Phase1State<'a> {
+    lib_prefix: Option<&'a str>,
+    strict: bool,
+    raw_symbols: BTreeMap<String, RawSymbol>,
+    phase1_errors: BTreeMap<String, String>,
+    seen_qualified_names: BTreeSet<String>,
+    diagnostics: Vec<SymbolParseDiagnostic>,
+    symbol_index: usize,
+}
+
+impl Phase1State<'_> {
+    fn ingest_symbol(&mut self, child: &SExpr) -> Result<(), CoreError> {
+        self.symbol_index += 1;
+        let maybe_raw_name = child
+            .as_list()
+            .and_then(|l| l.get(1))
+            .and_then(SExpr::as_str)
+            .map(str::to_owned);
+
+        let Some(raw_name) = maybe_raw_name else {
+            if self.strict {
+                return Err(CoreError::Validation("symbol missing name".into()));
+            }
+            self.diagnostics.push(SymbolParseDiagnostic {
+                symbol_id: format!("<unnamed #{}>", self.symbol_index),
+                kind: SymbolDiagnosticKind::SkippedMalformed,
+                message: "symbol missing name".to_owned(),
+            });
+            return Ok(());
+        };
+
+        let qualified_name = qualify_symbol_name(&raw_name, self.lib_prefix);
+        if !self.strict && !self.seen_qualified_names.insert(qualified_name.clone()) {
+            self.diagnostics.push(SymbolParseDiagnostic {
+                symbol_id: qualified_name.clone(),
+                kind: SymbolDiagnosticKind::DuplicateSymbol,
+                message: "duplicate symbol definition; later definition takes precedence"
+                    .to_owned(),
+            });
+        }
+
+        match parse_raw_symbol(child) {
+            Ok(raw) => {
+                if !self.strict {
+                    let prefix = self.lib_prefix;
+                    self.raw_symbols.retain(|k, _| {
+                        k == &raw_name || qualify_symbol_name(k, prefix) != qualified_name
+                    });
+                    self.phase1_errors
+                        .retain(|k, _| qualify_symbol_name(k, prefix) != qualified_name);
+                }
+                self.raw_symbols.insert(raw.name.clone(), raw);
+            }
+            Err(err) => {
+                if self.strict {
+                    return Err(err);
+                }
+                let msg = err.to_string();
+                let prefix = self.lib_prefix;
+                self.diagnostics.push(SymbolParseDiagnostic {
+                    symbol_id: qualified_name.clone(),
+                    kind: SymbolDiagnosticKind::SkippedMalformed,
+                    message: msg.clone(),
+                });
+                self.raw_symbols
+                    .retain(|k, _| qualify_symbol_name(k, prefix) != qualified_name);
+                self.phase1_errors
+                    .retain(|k, _| qualify_symbol_name(k, prefix) != qualified_name);
+                self.phase1_errors.insert(raw_name, msg);
+            }
+        }
+        Ok(())
+    }
+}
+
 fn parse_library_internal(
     input: &str,
     lib_prefix: Option<&str>,
-) -> Result<SymbolLibrary, CoreError> {
+    strict: bool,
+) -> Result<PartialSymbolLibrary, CoreError> {
     let root = SExpr::parse(input)?;
     let items = root.as_list().ok_or_else(|| {
         CoreError::Validation("expected top-level S-expression list in .kicad_sym".into())
@@ -569,7 +731,15 @@ fn parse_library_internal(
 
     let mut version = KICAD_SYM_VERSION;
     let mut generator = "netloom".to_owned();
-    let mut raw_symbols: BTreeMap<String, RawSymbol> = BTreeMap::new();
+    let mut phase1 = Phase1State {
+        lib_prefix,
+        strict,
+        raw_symbols: BTreeMap::new(),
+        phase1_errors: BTreeMap::new(),
+        seen_qualified_names: BTreeSet::new(),
+        diagnostics: Vec::new(),
+        symbol_index: 0,
+    };
 
     for child in items.get(1..).unwrap_or_default() {
         match child.tag() {
@@ -592,41 +762,64 @@ fn parse_library_internal(
                     g.clone_into(&mut generator);
                 }
             }
-            Some("symbol") => {
-                let raw = parse_raw_symbol(child)?;
-                raw_symbols.insert(raw.name.clone(), raw);
-            }
+            Some("symbol") => phase1.ingest_symbol(child)?,
             _ => {}
         }
     }
 
     let mut resolved: BTreeMap<String, SymbolDefinition> = BTreeMap::new();
     let mut resolved_depth: BTreeMap<String, usize> = BTreeMap::new();
+    let mut failed_symbols: BTreeMap<String, String> = BTreeMap::new();
 
-    for name in raw_symbols.keys() {
-        resolve_symbol(name, &raw_symbols, &mut resolved, &mut resolved_depth)?;
+    for (raw_name, msg) in &phase1.phase1_errors {
+        let qualified = qualify_symbol_name(raw_name, lib_prefix);
+        failed_symbols.insert(qualified, msg.clone());
+    }
+
+    for name in phase1.raw_symbols.keys() {
+        if let Err(err) = resolve_symbol(
+            name,
+            &phase1.raw_symbols,
+            &phase1.phase1_errors,
+            &mut resolved,
+            &mut resolved_depth,
+        ) {
+            if strict {
+                return Err(err);
+            }
+            let qualified = qualify_symbol_name(name, lib_prefix);
+            let msg = err.to_string();
+            phase1.diagnostics.push(SymbolParseDiagnostic {
+                symbol_id: qualified.clone(),
+                kind: SymbolDiagnosticKind::SkippedMalformed,
+                message: msg.clone(),
+            });
+            failed_symbols.insert(qualified, msg);
+        }
     }
 
     let mut final_symbols = BTreeMap::new();
     for (name, mut def) in resolved {
-        let qualified = match lib_prefix {
-            Some(prefix) if !name.contains(':') => format!("{prefix}:{name}"),
-            _ => name,
-        };
+        let qualified = qualify_symbol_name(&name, lib_prefix);
         def.symbol_id.clone_from(&qualified);
         final_symbols.insert(qualified, def);
     }
 
-    Ok(SymbolLibrary {
-        version,
-        generator,
-        symbols: final_symbols,
+    Ok(PartialSymbolLibrary {
+        library: SymbolLibrary {
+            version,
+            generator,
+            symbols: final_symbols,
+        },
+        diagnostics: phase1.diagnostics,
+        failed_symbols,
     })
 }
 
 fn resolve_symbol(
     start_name: &str,
     raw_map: &BTreeMap<String, RawSymbol>,
+    phase1_errors: &BTreeMap<String, String>,
     resolved: &mut BTreeMap<String, SymbolDefinition>,
     resolved_depth: &mut BTreeMap<String, usize>,
 ) -> Result<(), CoreError> {
@@ -644,9 +837,17 @@ fn resolve_symbol(
                 "cyclic symbol extends inheritance involving '{current}'"
             )));
         }
-        let raw = raw_map.get(current).ok_or_else(|| CoreError::NotFound {
-            kind: "symbol",
-            target: current.to_owned(),
+        let raw = raw_map.get(current).ok_or_else(|| {
+            if let Some(parent_err) = phase1_errors.get(current) {
+                CoreError::Validation(format!(
+                    "symbol '{start_name}' extends malformed symbol '{current}': {parent_err}"
+                ))
+            } else {
+                CoreError::NotFound {
+                    kind: "symbol",
+                    target: current.to_owned(),
+                }
+            }
         })?;
         chain.push(current);
         if let Some(parent_name) = raw.extends.as_deref() {
@@ -2077,5 +2278,177 @@ mod tests {
         approx(pin.at.y, 0.0);
         approx(pin.angle, 0.0);
         approx(pin.length, 2.54);
+    }
+
+    #[test]
+    fn parse_partial_skips_malformed_symbols_and_loads_valid_ones() {
+        let src = r#"
+(kicad_symbol_lib
+  (version 20241209)
+  (generator "kicad_symbol_editor")
+  (symbol "GoodPart"
+    (property "Reference" "R" (at 0 0 0))
+    (symbol "GoodPart_1_1"
+      (pin passive line (at 0 0 0) (length 2.54) (name "1") (number "1"))
+    )
+  )
+  (symbol "BadProp"
+    (property "Reference")
+  )
+  (symbol "BadPin"
+    (symbol "BadPin_1_1" (pin passive))
+  )
+  (symbol "BadText"
+    (symbol "BadText_0_1" (text))
+  )
+  (symbol "BadSub"
+    (symbol "BadSub_not_a_unit")
+  )
+)
+"#;
+        // Strict mode still fails.
+        assert!(SymbolLibrary::parse(src).is_err());
+
+        let partial = SymbolLibrary::parse_with_lib_prefix_partial(src, "Vendor").unwrap();
+        assert!(partial.library.get("Vendor:GoodPart").is_some());
+        assert_eq!(partial.library.symbols.len(), 1);
+
+        for broken in [
+            "Vendor:BadProp",
+            "Vendor:BadPin",
+            "Vendor:BadText",
+            "Vendor:BadSub",
+        ] {
+            assert!(
+                partial.failure_reason(broken).is_some(),
+                "expected failure_reason for {broken}"
+            );
+            assert!(partial.diagnostics.iter().any(|d| {
+                d.symbol_id == broken && d.kind == SymbolDiagnosticKind::SkippedMalformed
+            }));
+        }
+        assert_eq!(partial.failure_reason("Vendor:GoodPart"), None);
+        assert_eq!(partial.failure_reason("Vendor:Missing"), None);
+    }
+
+    #[test]
+    fn parse_partial_rejects_raw_sexpr_syntax_errors() {
+        let broken_syntax = r#"(kicad_symbol_lib (symbol "A" (property "Ref" "U"))"#;
+        assert!(SymbolLibrary::parse_partial(broken_syntax).is_err());
+
+        let wrong_root = r#"(not_a_symbol_lib (symbol "A"))"#;
+        assert!(SymbolLibrary::parse_partial(wrong_root).is_err());
+    }
+
+    #[test]
+    fn parse_partial_attributes_transitive_extends_to_malformed_parent() {
+        let src = r#"
+(kicad_symbol_lib
+  (version 20241209)
+  (symbol "AA_GrandChild" (extends "MidChild"))
+  (symbol "MidChild" (extends "BrokenParent"))
+  (symbol "Z_GrandChild" (extends "MidChild"))
+  (symbol "BrokenParent" (property "Reference"))
+)
+"#;
+        let partial = SymbolLibrary::parse_with_lib_prefix_partial(src, "Lib").unwrap();
+        assert!(partial.library.symbols.is_empty());
+
+        for sym in ["Lib:AA_GrandChild", "Lib:MidChild", "Lib:Z_GrandChild"] {
+            let reason = partial
+                .failure_reason(sym)
+                .unwrap_or_else(|| panic!("expected failure for {sym}"));
+            assert!(
+                reason.contains("extends malformed symbol 'BrokenParent'"),
+                "unexpected reason for {sym}: {reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_partial_tags_unnamed_symbol_without_lib_prefix() {
+        let src = r#"
+(kicad_symbol_lib
+  (version 20241209)
+  (symbol "First" (property "Reference" "U" (at 0 0 0)))
+  (symbol (property "Reference" "U" (at 0 0 0)))
+  (symbol)
+)
+"#;
+        let partial = SymbolLibrary::parse_with_lib_prefix_partial(src, "Vendor").unwrap();
+        assert!(partial.library.get("Vendor:First").is_some());
+        assert!(partial.diagnostics.iter().any(|d| {
+            d.symbol_id == "<unnamed #2>"
+                && d.kind == SymbolDiagnosticKind::SkippedMalformed
+                && d.message == "symbol missing name"
+        }));
+        assert!(partial.diagnostics.iter().any(|d| {
+            d.symbol_id == "<unnamed #3>"
+                && d.kind == SymbolDiagnosticKind::SkippedMalformed
+                && d.message == "symbol missing name"
+        }));
+    }
+
+    #[test]
+    fn parse_partial_handles_duplicate_symbol_names_last_write_wins() {
+        // 1. Malformed then valid: loads valid, emits both SkippedMalformed and DuplicateSymbol,
+        //    and failure_reason is None.
+        let malformed_then_valid = r#"
+(kicad_symbol_lib
+  (version 20241209)
+  (symbol "Dup" (property "Reference"))
+  (symbol "Dup" (property "Reference" "R" (at 0 0 0)) (property "Value" "SECOND" (at 0 0 0)))
+)
+"#;
+        let partial = SymbolLibrary::parse_partial(malformed_then_valid).unwrap();
+        let sym = partial
+            .library
+            .get("Dup")
+            .expect("later valid Dup must load");
+        assert_eq!(sym.property_value("Value"), Some("SECOND"));
+        assert_eq!(partial.failure_reason("Dup"), None);
+        assert!(
+            partial.diagnostics.iter().any(|d| {
+                d.symbol_id == "Dup" && d.kind == SymbolDiagnosticKind::SkippedMalformed
+            })
+        );
+        assert!(
+            partial.diagnostics.iter().any(|d| {
+                d.symbol_id == "Dup" && d.kind == SymbolDiagnosticKind::DuplicateSymbol
+            })
+        );
+
+        // 2. Valid then malformed: fails final lookup, emits DuplicateSymbol and SkippedMalformed.
+        let valid_then_malformed = r#"
+(kicad_symbol_lib
+  (version 20241209)
+  (symbol "Dup" (property "Reference" "R" (at 0 0 0)))
+  (symbol "Dup" (property "Reference"))
+)
+"#;
+        let partial = SymbolLibrary::parse_partial(valid_then_malformed).unwrap();
+        assert!(partial.library.get("Dup").is_none());
+        assert!(partial.failure_reason("Dup").is_some());
+        assert!(
+            partial.diagnostics.iter().any(|d| {
+                d.symbol_id == "Dup" && d.kind == SymbolDiagnosticKind::DuplicateSymbol
+            })
+        );
+
+        // 3. Bare vs. pre-qualified collision under lib_prefix.
+        let bare_vs_prefixed = r#"
+(kicad_symbol_lib
+  (version 20241209)
+  (symbol "Part" (property "Reference" "U" (at 0 0 0)))
+  (symbol "Vendor:Part" (property "Reference"))
+)
+"#;
+        let partial =
+            SymbolLibrary::parse_with_lib_prefix_partial(bare_vs_prefixed, "Vendor").unwrap();
+        assert!(partial.library.get("Vendor:Part").is_none());
+        assert!(partial.failure_reason("Vendor:Part").is_some());
+        assert!(partial.diagnostics.iter().any(|d| {
+            d.symbol_id == "Vendor:Part" && d.kind == SymbolDiagnosticKind::DuplicateSymbol
+        }));
     }
 }

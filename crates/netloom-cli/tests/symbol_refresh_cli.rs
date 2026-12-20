@@ -300,3 +300,126 @@ fn assert_offline_loaded_circuit(store: &CircuitStore) {
     assert_eq!(j1.units.len(), 1);
     assert_eq!(j1.units[0].pins.len(), 3);
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn cli_symbol_refresh_skip_malformed_reports_diagnostics_and_fallback_guidance() {
+    let project_dir = TempDir::new().expect("project temp dir");
+    let lib_dir = TempDir::new().expect("lib temp dir");
+    let fallback_dir = TempDir::new().expect("fallback temp dir");
+
+    let board_path = project_dir.path().join("partial_demo.circuit.yaml");
+    let vendor_sym = lib_dir.path().join("Vendor.kicad_sym");
+    fs::write(
+        &vendor_sym,
+        r#"(kicad_symbol_lib
+  (version 20241209)
+  (generator "kicad_symbol_editor")
+  (symbol "GoodPart"
+    (property "Reference" "R" (at 0 0 0))
+    (symbol "GoodPart_1_1"
+      (pin passive line (at 0 0 0) (length 2.54) (name "1") (number "1"))
+    )
+  )
+  (symbol "BrokenPart"
+    (property "Reference")
+  )
+)"#,
+    )
+    .expect("write vendor lib");
+
+    let fallback_vendor = fallback_dir.path().join("Vendor.kicad_sym");
+    fs::write(
+        &fallback_vendor,
+        r#"(kicad_symbol_lib
+  (version 20241209)
+  (symbol "BrokenPart"
+    (property "Reference" "U" (at 0 0 0))
+    (symbol "BrokenPart_1_1"
+      (pin passive line (at 0 0 0) (length 2.54) (name "1") (number "1"))
+    )
+  )
+)"#,
+    )
+    .expect("write fallback vendor lib");
+
+    // 1. Without --skip-malformed, refresh fails strictly.
+    let strict_out = netloom_bin()
+        .args([
+            "--circuit",
+            board_path.to_str().unwrap(),
+            "--output-format",
+            "json",
+            "symbol",
+            "refresh",
+            "--kicad-lib-dir",
+            lib_dir.path().to_str().unwrap(),
+            "--symbol",
+            "Vendor:GoodPart",
+        ])
+        .output()
+        .expect("run strict symbol refresh");
+    assert!(!strict_out.status.success());
+
+    // 2. With --skip-malformed, Human, Agent, and JSONL formats succeed and report BrokenPart.
+    for (preset, format) in [("human", "text"), ("agent", "text"), ("agent", "jsonl")] {
+        let out = netloom_bin()
+            .args([
+                "--circuit",
+                board_path.to_str().unwrap(),
+                "--output-preset",
+                preset,
+                "--output-format",
+                format,
+                "symbol",
+                "refresh",
+                "--kicad-lib-dir",
+                lib_dir.path().to_str().unwrap(),
+                "--symbol",
+                "Vendor:GoodPart",
+                "--skip-malformed",
+            ])
+            .output()
+            .expect("run partial symbol refresh");
+        assert!(
+            out.status.success(),
+            "preset={preset} format={format} failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("Vendor:BrokenPart") && stdout.contains("skipped_malformed"),
+            "missing diagnostic in preset={preset} format={format}: {stdout}"
+        );
+    }
+
+    // 3. Requesting the malformed symbol fails with fallback guidance pointing to fallback_dir.
+    let err_out = netloom_bin()
+        .args([
+            "--circuit",
+            board_path.to_str().unwrap(),
+            "--output-format",
+            "json",
+            "symbol",
+            "refresh",
+            "--kicad-lib-dir",
+            lib_dir.path().to_str().unwrap(),
+            "--kicad-lib-dir",
+            fallback_dir.path().to_str().unwrap(),
+            "--symbol",
+            "Vendor:BrokenPart",
+            "--skip-malformed",
+        ])
+        .output()
+        .expect("run malformed requested symbol refresh");
+    assert!(!err_out.status.success());
+    let err_stdout = String::from_utf8_lossy(&err_out.stdout);
+    assert!(
+        err_stdout.contains(&format!(
+            "a valid fallback is available in {}",
+            fallback_vendor.display()
+        )),
+        "expected fallback guidance in stdout: {err_stdout}"
+    );
+}

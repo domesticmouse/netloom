@@ -308,6 +308,7 @@ fn parse_symbol_refresh_request(args: &SymbolRefreshArgs) -> Result<Request> {
             .collect(),
         custom_symbols,
         requested_symbols: args.symbols.clone(),
+        skip_malformed: args.skip_malformed,
     })
 }
 

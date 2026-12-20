@@ -136,6 +136,11 @@ pub struct SymbolRefreshParams {
     /// Additional `symbol_id`s to lock beyond those already referenced by the Circuit.
     #[serde(default)]
     pub requested_symbols: Vec<String>,
+    /// Opt-in partial loading for external `.kicad_sym` libraries (`local_sym_files` and
+    /// `kicad_lib_dirs`): skip unrelated malformed `(symbol ...)` entries and return structured
+    /// diagnostics. Never weakens `<circuit>.symbols.kicad_sym` lockfile validation.
+    #[serde(default)]
+    pub skip_malformed: bool,
 }
 
 /// Parameters for the `parts_search` tool.
@@ -345,7 +350,7 @@ impl NetloomMcpServer {
     /// Refreshes the flattened `<circuit>.symbols.kicad_sym` lockfile.
     #[tool(
         name = "symbol_refresh",
-        description = "Refresh the flattened <circuit>.symbols.kicad_sym Symbol Definition lockfile from KiCad 10 library directories, local .kicad_sym files, and/or inline custom symbol specs.",
+        description = "Refresh the flattened <circuit>.symbols.kicad_sym Symbol Definition lockfile from KiCad 10 library directories, local .kicad_sym files, and/or inline custom symbol specs. Set skip_malformed=true to opt into skipping unrelated malformed (symbol ...) entries in external .kicad_sym libraries with structured diagnostics; lockfiles remain strictly validated, and malformed requested symbols fail with fallback guidance when a lower-precedence valid copy exists.",
         output_schema = schema_for_output::<Response>(),
         annotations(destructive_hint = false, idempotent_hint = true)
     )]
@@ -360,6 +365,7 @@ impl NetloomMcpServer {
                 local_sym_files: params.local_sym_files,
                 custom_symbols: params.custom_symbols,
                 requested_symbols: params.requested_symbols,
+                skip_malformed: params.skip_malformed,
             },
         )
         .await

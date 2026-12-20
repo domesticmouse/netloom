@@ -366,6 +366,10 @@ pub enum Request {
         /// Additional `symbol_id`s to lock beyond those already referenced by `Circuit`.
         #[serde(default)]
         requested_symbols: Vec<String>,
+        /// Opt-in partial loading for external `.kicad_sym` libraries: skip unrelated malformed
+        /// `(symbol ...)` entries and record structured diagnostics.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        skip_malformed: bool,
     },
     /// Persists dirty in-memory state to disk in Live GUI mode (no-op `already_saved` in headless mode).
     Save,
@@ -1188,5 +1192,31 @@ mod tests {
         assert!(resp_schema.contains("viewport_focus"));
         assert!(resp_schema.contains("viewport_highlight"));
         assert!(resp_schema.contains("export"));
+        assert!(req_schema.contains("skip_malformed"));
+        assert!(resp_schema.contains("diagnostics"));
+    }
+
+    #[test]
+    fn symbol_refresh_request_defaults_and_omits_skip_malformed_when_false() {
+        let req: Request = serde_json::from_str(r#"{"command":"symbol_refresh"}"#).unwrap();
+        assert!(matches!(
+            req,
+            Request::SymbolRefresh {
+                skip_malformed: false,
+                ..
+            }
+        ));
+        let serialized = serde_json::to_value(&req).unwrap();
+        assert!(serialized.get("skip_malformed").is_none());
+
+        let opt_in: Request =
+            serde_json::from_str(r#"{"command":"symbol_refresh","skip_malformed":true}"#).unwrap();
+        assert!(matches!(
+            opt_in,
+            Request::SymbolRefresh {
+                skip_malformed: true,
+                ..
+            }
+        ));
     }
 }
