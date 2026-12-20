@@ -2556,4 +2556,56 @@ mod tests {
             Vec::<WorldPoint>::new()
         );
     }
+
+    #[test]
+    fn bounded_grid_floor_and_ceil_reject_finite_out_of_range_values() {
+        let too_large = f64::from(MAX_GRID_COORD + 1) * ROUTE_GRID_MM;
+        assert_eq!(bounded_grid_floor(too_large), None);
+        assert_eq!(bounded_grid_ceil(too_large), None);
+        assert_eq!(bounded_grid_floor(-too_large), None);
+        assert_eq!(bounded_grid_ceil(-too_large), None);
+    }
+
+    #[test]
+    fn obstacle_map_pads_body_max_bounds_outward_by_tenth_mm() {
+        let body = WorldRect::new(0.0, 0.0, ROUTE_GRID_MM, ROUTE_GRID_MM);
+        let unit = UnitScene {
+            unit_id: "u_pad".into(),
+            component_id: "c_pad".into(),
+            refdes: "U1".into(),
+            display_refdes: "U1".into(),
+            value: "TEST".into(),
+            block_name: None,
+            assembly_bucket: netloom_core::model::AssemblyBucket::BasicSmd,
+            placement: netloom_core::model::UnitPlacement {
+                x: 0.0,
+                y: 0.0,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+            bounds: body,
+            body_bounds: body,
+            graphics: Vec::new(),
+            pins: Vec::new(),
+            missing_symbol: false,
+        };
+        let invalid_world = WorldRect::new(f64::NAN, 0.0, 0.0, 0.0);
+        let map = ObstacleMap::from_units(&[unit], invalid_world);
+        // ceil((1.27 + 0.1) / 1.27) = 2; mutating + to - gives ceil(1.17 / 1.27) = 1.
+        assert_eq!(
+            map.global_max,
+            GridPoint::new(2 + WIDE_WINDOW_MARGIN_CELLS, 2 + WIDE_WINDOW_MARGIN_CELLS)
+        );
+    }
+
+    #[test]
+    fn direct_l_segments_emits_single_segment_for_collinear_endpoints() {
+        let horiz = direct_l_segments(GridPoint::new(0, 0), GridPoint::new(5, 0));
+        assert_eq!(horiz.len(), 1);
+        let vert = direct_l_segments(GridPoint::new(0, 0), GridPoint::new(0, 5));
+        assert_eq!(vert.len(), 1);
+        let diag = direct_l_segments(GridPoint::new(0, 0), GridPoint::new(5, 3));
+        assert_eq!(diag.len(), 2);
+    }
 }

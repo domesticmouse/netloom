@@ -1886,4 +1886,41 @@ mod tests {
             25
         );
     }
+
+    #[test]
+    fn symbol_refresh_formatting_does_not_truncate_at_exact_limit() {
+        use netloom_core::symbol::{
+            SymbolDiagnosticKind, SymbolRefreshDiagnostic, SymbolRefreshReport,
+        };
+
+        let exact_diags: Vec<SymbolRefreshDiagnostic> = (0..MAX_TEXT_SYMBOL_DIAGNOSTICS)
+            .map(|i| SymbolRefreshDiagnostic {
+                source_file: "Vendor.kicad_sym".into(),
+                symbol_id: format!("Vendor:Exact{i:02}"),
+                kind: SymbolDiagnosticKind::SkippedMalformed,
+                message: "truncated property".into(),
+            })
+            .collect();
+        let exact_resp = Response::success(
+            meta(ExecutionMode::Headless),
+            ResponseData::SymbolRefresh(SymbolRefreshReport {
+                refreshed: vec!["Vendor:Good".into()],
+                materialized_custom: Vec::new(),
+                preserved: Vec::new(),
+                total_locked: 1,
+                diagnostics: exact_diags,
+            }),
+        );
+        let last_id = format!("Vendor:Exact{:02}", MAX_TEXT_SYMBOL_DIAGNOSTICS - 1);
+
+        let exact_human =
+            format_response(&exact_resp, ResolvedPreset::Human, OutputFormat::Text).unwrap();
+        assert!(exact_human.contains(&last_id));
+        assert!(!exact_human.contains("more diagnostics"));
+
+        let exact_agent =
+            format_response(&exact_resp, ResolvedPreset::Agent, OutputFormat::Text).unwrap();
+        assert!(exact_agent.contains(&last_id));
+        assert!(!exact_agent.contains("more diagnostics"));
+    }
 }

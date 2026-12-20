@@ -2519,6 +2519,38 @@ mod tests {
         assert!(partial.diagnostics.iter().any(|d| {
             d.symbol_id == "Vendor:Part" && d.kind == SymbolDiagnosticKind::DuplicateSymbol
         }));
+
+        // 4. Valid bare definition supersedes earlier valid pre-qualified definition under lib_prefix.
+        let prefixed_then_bare_valid = r#"
+(kicad_symbol_lib
+  (version 20241209)
+  (symbol "Vendor:Part" (property "Reference" "U" (at 0 0 0)))
+  (symbol "Part" (property "Reference" "IC" (at 0 0 0)))
+)
+"#;
+        let partial =
+            SymbolLibrary::parse_with_lib_prefix_partial(prefixed_then_bare_valid, "Vendor")
+                .unwrap();
+        let winning = partial
+            .library
+            .get("Vendor:Part")
+            .expect("later valid bare definition must win");
+        assert_eq!(winning.property_value("Reference"), Some("IC"));
+        assert!(partial.diagnostics.iter().any(|d| {
+            d.symbol_id == "Vendor:Part" && d.kind == SymbolDiagnosticKind::DuplicateSymbol
+        }));
+    }
+
+    #[test]
+    fn symbol_diagnostic_kind_as_str_returns_snake_case_labels() {
+        assert_eq!(
+            SymbolDiagnosticKind::SkippedMalformed.as_str(),
+            "skipped_malformed"
+        );
+        assert_eq!(
+            SymbolDiagnosticKind::DuplicateSymbol.as_str(),
+            "duplicate_symbol"
+        );
     }
 
     #[test]

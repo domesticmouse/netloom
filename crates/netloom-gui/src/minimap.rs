@@ -518,4 +518,14 @@ mod tests {
         assert!((as_f32(2.5) - 2.5_f32).abs() < f32::EPSILON);
         assert!((as_f32(-3.25) - (-3.25_f32)).abs() < f32::EPSILON);
     }
+
+    #[test]
+    fn try_new_rejects_single_axis_offset_overflow() {
+        // After padded(8.0), world_w = 21.0 and world_h = 20.0.
+        // With f64::MAX dimensions, scale = f64::MAX / 21.0 rounds up so
+        // drawn_w = 21.0 * scale overflows to +inf (offset_x = -inf) while
+        // drawn_h = 20.0 * scale stays finite (offset_y is finite).
+        let bounds = WorldRect::new(0.0, 0.0, 5.0, 4.0);
+        assert!(MinimapTransform::try_new(bounds, f64::MAX, f64::MAX).is_none());
+    }
 }

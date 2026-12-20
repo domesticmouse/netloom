@@ -1408,4 +1408,48 @@ mod tests {
         assert!((effective_stroke_width(-0.5) - 0.254).abs() < 1e-9);
         assert!((effective_stroke_width(0.4) - 0.4).abs() < 1e-9);
     }
+
+    #[test]
+    fn scene_build_excludes_unit_straddling_grid_limit_from_world_and_block_bounds() {
+        let mut circuit = Circuit::new("grid_limit");
+        circuit.components.push(Component {
+            id: "cmp_edge".into(),
+            refdes: "U1".into(),
+            value: "EDGE".into(),
+            symbol_id: "Missing:Part".into(),
+            footprint: None,
+            assembly_bucket: AssemblyBucket::BasicSmd,
+            sourcing: Sourcing::default(),
+            units: vec![Unit {
+                id: "unt_edge".into(),
+                unit_number: 1,
+                name: Some("A".into()),
+                block: Some("EDGE_BLK".into()),
+                pins: Vec::new(),
+            }],
+        });
+
+        // Place right at MAX_GRID_COORD * ROUTE_GRID_MM so fallback box min_x is in-range
+        // while max_x (+3.81 mm) exceeds MAX_GRID_COORD.
+        let edge_x = f64::from(crate::router::MAX_GRID_COORD) * crate::router::ROUTE_GRID_MM;
+        let mut layout = SheetLayout::default();
+        layout.units.insert(
+            "unt_edge".into(),
+            UnitPlacement {
+                x: edge_x,
+                y: 0.0,
+                rotation_deg: 0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+        );
+
+        let scene = SceneCache::build(&circuit, &SymbolLibrary::default(), &layout, 1);
+        assert!(
+            !scene.blocks.iter().any(|b| b.name == "EDGE_BLK"),
+            "out-of-range unit must not poison block_bounds"
+        );
+        // When no in-range units exist, world_bounds falls back to the default origin box.
+        assert!(scene.world_bounds.max_x < 1000.0);
+    }
 }

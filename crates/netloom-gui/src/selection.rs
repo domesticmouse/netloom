@@ -516,6 +516,12 @@ mod tests {
         assert_eq!(s_sel.selected_unit_count(), 1);
         assert!(s_sel.is_unit_selected("unt_1"));
 
+        // select_unit non-additive replaces an existing single-unit selection
+        s_sel.select_unit("unt_1b", "cmp_1", false);
+        assert_eq!(s_sel.selected_unit_count(), 1);
+        assert!(!s_sel.is_unit_selected("unt_1"));
+        assert!(s_sel.is_unit_selected("unt_1b"));
+
         // select_units_marquee non-additive replaces vs additive appends
         s_sel.select_units_marquee(&[("unt_2".into(), "cmp_2".into())], false);
         assert_eq!(s_sel.selected_unit_count(), 1);
@@ -588,5 +594,12 @@ mod tests {
         };
         stale_comp_pin.prune_for_circuit(&circuit);
         assert!(stale_comp_pin.selected_pin.is_none());
+
+        // Valid unit with a stale cached component_id gets its component_id repaired in place
+        let mut stale_comp_unit = SelectionState::default();
+        stale_comp_unit.select_unit("unt_1", "cmp_stale", false);
+        stale_comp_unit.prune_for_circuit(&circuit);
+        assert!(stale_comp_unit.is_unit_selected("unt_1"));
+        assert_eq!(stale_comp_unit.selected_component(), Some("cmp_1"));
     }
 }
