@@ -277,21 +277,37 @@ impl SceneCache {
                     });
                 }
 
-                // Expand overall world bounds (including space for power symbols / labels).
-                let padded_unit = bounds.padded(5.0);
-                match &mut world_bounds {
-                    Some(wb) => wb.expand_rect(padded_unit),
-                    None => world_bounds = Some(padded_unit),
-                }
+                // Expand overall world bounds and block bounds only for valid in-range Units
+                // so one corrupt Unit cannot poison ObstacleMap, MinimapTransform, or block focus.
+                let unit_in_range = bounds.is_valid()
+                    && crate::router::GridPoint::try_from_world(WorldPoint::new(
+                        bounds.min_x,
+                        bounds.min_y,
+                    ))
+                    .is_ok()
+                    && crate::router::GridPoint::try_from_world(WorldPoint::new(
+                        bounds.max_x,
+                        bounds.max_y,
+                    ))
+                    .is_ok();
+                if unit_in_range {
+                    let padded_unit = bounds.padded(5.0);
+                    if padded_unit.is_valid() {
+                        match &mut world_bounds {
+                            Some(wb) => wb.expand_rect(padded_unit),
+                            None => world_bounds = Some(padded_unit),
+                        }
+                    }
 
-                if let Some(ref block_name) = unit.block {
-                    block_bounds
-                        .entry(block_name.clone())
-                        .and_modify(|(rect, count)| {
-                            rect.expand_rect(bounds);
-                            *count += 1;
-                        })
-                        .or_insert((bounds, 1));
+                    if let Some(ref block_name) = unit.block {
+                        block_bounds
+                            .entry(block_name.clone())
+                            .and_modify(|(rect, count)| {
+                                rect.expand_rect(bounds);
+                                *count += 1;
+                            })
+                            .or_insert((bounds, 1));
+                    }
                 }
 
                 let body_bounds = compute_body_bounds(&graphics, &pins, placement);

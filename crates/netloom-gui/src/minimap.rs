@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 use netloom_core::model::PinState;
 
-use crate::camera::Camera;
+use crate::camera::{Camera, CameraError};
 use crate::geometry::{WorldPoint, WorldRect};
 use crate::scene::SceneCache;
 use crate::selection::SelectionState;
@@ -39,28 +39,48 @@ pub struct MinimapTransform {
 
 impl MinimapTransform {
     /// Computes an aspect-preserving fit of `world_bounds` inside `(width_px, height_px)`.
-    pub fn new(world_bounds: WorldRect, width_px: f64, height_px: f64) -> Self {
+    ///
+    /// Returns `None` if `world_bounds` is invalid, dimensions are non-finite or `<= 0.0`,
+    /// or the resulting scale/offsets are non-finite (or `scale <= 0.0`).
+    pub fn try_new(world_bounds: WorldRect, width_px: f64, height_px: f64) -> Option<Self> {
+        if !world_bounds.is_valid()
+            || !width_px.is_finite()
+            || !height_px.is_finite()
+            || width_px <= 0.0
+            || height_px <= 0.0
+        {
+            return None;
+        }
         let padded = world_bounds.padded(8.0);
+        if !padded.is_valid() {
+            return None;
+        }
         let world_w = padded.width().max(20.0);
         let world_h = padded.height().max(20.0);
         let avail_w = (width_px - 2.0 * MINIMAP_PADDING_PX).max(1.0);
         let avail_h = (height_px - 2.0 * MINIMAP_PADDING_PX).max(1.0);
 
         let scale = (avail_w / world_w).min(avail_h / world_h);
+        if !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
         let drawn_w = world_w * scale;
         let drawn_h = world_h * scale;
 
         let offset_x = (width_px - drawn_w) * 0.5;
         let offset_y = (height_px - drawn_h) * 0.5;
+        if !offset_x.is_finite() || !offset_y.is_finite() {
+            return None;
+        }
 
-        Self {
+        Some(Self {
             world_bounds: padded,
             width_px,
             height_px,
             scale,
             offset_x,
             offset_y,
-        }
+        })
     }
 
     /// Projects a world-space point (mm) into minimap-local pixel coordinates `(mx, my)`.
@@ -72,25 +92,35 @@ impl MinimapTransform {
     }
 
     /// Projects a minimap-local pixel coordinate `(mx, my)` into world space (mm).
-    pub fn local_to_world(self, mx: f64, my: f64) -> WorldPoint {
-        WorldPoint::new(
+    ///
+    /// Returns `None` if `(mx, my)` or the projected coordinates are non-finite.
+    pub fn local_to_world(self, mx: f64, my: f64) -> Option<WorldPoint> {
+        if !mx.is_finite() || !my.is_finite() {
+            return None;
+        }
+        let pt = WorldPoint::new(
             self.world_bounds.min_x + (mx - self.offset_x) / self.scale,
             self.world_bounds.min_y + (my - self.offset_y) / self.scale,
-        )
+        );
+        pt.is_finite().then_some(pt)
     }
 
     /// Projects the main canvas's visible camera viewport into a minimap-local rectangle
-    /// `(x, y, width, height)` in pixels.
+    /// `(x, y, width, height)` in pixels, returning `None` when the canvas viewport is invalid.
     pub fn viewport_rect_local(
         self,
         camera: Camera,
         canvas_width: f64,
         canvas_height: f64,
-    ) -> (f64, f64, f64, f64) {
-        let top_left_w = camera.local_to_world(0.0, 0.0);
-        let bot_right_w = camera.local_to_world(canvas_width.max(1.0), canvas_height.max(1.0));
-        let (x0, y0) = self.world_to_local(top_left_w);
-        let (x1, y1) = self.world_to_local(bot_right_w);
+    ) -> Option<(f64, f64, f64, f64)> {
+        let visible = camera
+            .visible_world_rect(canvas_width, canvas_height)
+            .ok()?;
+        let (x0, y0) = self.world_to_local(WorldPoint::new(visible.min_x, visible.min_y));
+        let (x1, y1) = self.world_to_local(WorldPoint::new(visible.max_x, visible.max_y));
+        if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+            return None;
+        }
 
         let rx0 = x0.clamp(1.0, (self.width_px - 2.0).max(1.0));
         let ry0 = y0.clamp(1.0, (self.height_px - 2.0).max(1.0));
@@ -99,7 +129,7 @@ impl MinimapTransform {
 
         let w = (rx1 - rx0).max(8.0).min((self.width_px - rx0).max(1.0));
         let h = (ry1 - ry0).max(6.0).min((self.height_px - ry0).max(1.0));
-        (rx0, ry0, w, h)
+        Some((rx0, ry0, w, h))
     }
 
     /// Centers `camera` so that the world point under minimap-local `(mx, my)` sits at the
@@ -111,10 +141,11 @@ impl MinimapTransform {
         camera: &mut Camera,
         canvas_width: f64,
         canvas_height: f64,
-    ) {
-        let target_world = self.local_to_world(mx, my);
-        camera.pan_x = target_world.x - (canvas_width * 0.5) / camera.zoom;
-        camera.pan_y = target_world.y - (canvas_height * 0.5) / camera.zoom;
+    ) -> Result<(), CameraError> {
+        let target_world = self
+            .local_to_world(mx, my)
+            .ok_or(CameraError::NonFiniteInput("minimap_point"))?;
+        camera.center_on(target_world, canvas_width, canvas_height)
     }
 }
 
@@ -200,7 +231,9 @@ pub fn paint_minimap(
         return;
     }
 
-    let xform = MinimapTransform::new(scene.world_bounds, w, h);
+    let Some(xform) = MinimapTransform::try_new(scene.world_bounds, w, h) else {
+        return;
+    };
 
     // 1. Background.
     window.paint_quad(fill(bounds, palette.bg));
@@ -323,22 +356,24 @@ pub fn paint_minimap(
     }
 
     // 6. Draggable camera viewport rectangle.
-    let (vx, vy, vw, vh) =
-        xform.viewport_rect_local(state.camera, state.canvas_width, state.canvas_height);
-    window.paint_quad(PaintQuad {
-        bounds: Bounds::new(
-            point(
-                bounds.origin.x + px(as_f32(vx)),
-                bounds.origin.y + px(as_f32(vy)),
+    if let Some((vx, vy, vw, vh)) =
+        xform.viewport_rect_local(state.camera, state.canvas_width, state.canvas_height)
+    {
+        window.paint_quad(PaintQuad {
+            bounds: Bounds::new(
+                point(
+                    bounds.origin.x + px(as_f32(vx)),
+                    bounds.origin.y + px(as_f32(vy)),
+                ),
+                size(px(as_f32(vw)), px(as_f32(vh))),
             ),
-            size(px(as_f32(vw)), px(as_f32(vh))),
-        ),
-        corner_radii: Corners::all(px(2.0)),
-        background: palette.viewport_fill.into(),
-        border_widths: Edges::all(px(1.5)),
-        border_color: palette.viewport_border,
-        border_style: BorderStyle::Solid,
-    });
+            corner_radii: Corners::all(px(2.0)),
+            background: palette.viewport_fill.into(),
+            border_widths: Edges::all(px(1.5)),
+            border_color: palette.viewport_border,
+            border_style: BorderStyle::Solid,
+        });
+    }
 }
 
 fn paint_minimap_wire_segments(
@@ -396,17 +431,16 @@ mod tests {
     #[test]
     fn viewport_rect_local_clamps_right_and_bottom_edges_exactly() {
         let bounds = WorldRect::new(0.0, 0.0, 100.0, 60.0);
-        let xform = MinimapTransform::new(bounds, 240.0, 158.0);
+        let xform = MinimapTransform::try_new(bounds, 240.0, 158.0).expect("valid minimap");
 
         // Camera panned completely past the right and bottom edges of the minimap:
         // rx0 clamps to width_px - 2.0, ry0 clamps to height_px - 2.0,
         // and w/h are capped by width_px - rx0 = 2.0 and height_px - ry0 = 2.0.
-        let far_camera = Camera {
-            pan_x: 500.0,
-            pan_y: 400.0,
-            zoom: 1.0,
-        };
-        let (rx0, ry0, w, h) = xform.viewport_rect_local(far_camera, 100.0, 80.0);
+        let far_camera =
+            Camera::try_new(500.0, 400.0, crate::camera::MIN_ZOOM_PX_PER_MM).expect("far camera");
+        let (rx0, ry0, w, h) = xform
+            .viewport_rect_local(far_camera, 100.0, 80.0)
+            .expect("far viewport rect");
         assert!((rx0 - 238.0).abs() < 1e-6, "rx0={rx0}");
         assert!((ry0 - 156.0).abs() < 1e-6, "ry0={ry0}");
         assert!((w - 2.0).abs() < 1e-6, "w={w}");
@@ -414,12 +448,11 @@ mod tests {
 
         // Camera starting inside the minimap and extending far past the right/bottom edges:
         // rx1 clamps to width_px - 1.0 and ry1 clamps to height_px - 1.0.
-        let spanning_camera = Camera {
-            pan_x: 10.0,
-            pan_y: 10.0,
-            zoom: 1.0,
-        };
-        let (sx0, sy0, sw, sh) = xform.viewport_rect_local(spanning_camera, 1000.0, 1000.0);
+        let spanning_camera = Camera::try_new(10.0, 10.0, crate::camera::MIN_ZOOM_PX_PER_MM)
+            .expect("spanning camera");
+        let (sx0, sy0, sw, sh) = xform
+            .viewport_rect_local(spanning_camera, 1000.0, 1000.0)
+            .expect("spanning viewport rect");
         let expected_w = (240.0 - 1.0) - sx0;
         let expected_h = (158.0 - 1.0) - sy0;
         assert!(sx0 > 1.0 && sx0 < 200.0, "sx0={sx0}");
@@ -432,6 +465,30 @@ mod tests {
             (sh - expected_h).abs() < 1e-6,
             "sh={sh}, expected={expected_h}"
         );
+
+        // Guard invalid try_new, local_to_world, viewport_rect_local, and center_camera_at inputs.
+        assert!(
+            MinimapTransform::try_new(WorldRect::new(0.0, f64::NAN, 10.0, 10.0), 240.0, 158.0)
+                .is_none()
+        );
+        assert!(MinimapTransform::try_new(bounds, 0.0, 158.0).is_none());
+        assert!(MinimapTransform::try_new(bounds, 240.0, f64::INFINITY).is_none());
+        assert!(xform.local_to_world(f64::NAN, 10.0).is_none());
+        assert!(
+            xform
+                .viewport_rect_local(spanning_camera, 1.0, 100.0)
+                .is_none()
+        );
+        let mut cam = spanning_camera;
+        assert_eq!(
+            xform.center_camera_at(f64::NAN, 10.0, &mut cam, 800.0, 600.0),
+            Err(CameraError::NonFiniteInput("minimap_point"))
+        );
+        assert_eq!(
+            xform.center_camera_at(10.0, 10.0, &mut cam, 1.0, 600.0),
+            Err(CameraError::ViewportTooSmall)
+        );
+        assert_eq!(cam, spanning_camera);
     }
 
     #[test]

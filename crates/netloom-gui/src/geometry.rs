@@ -43,6 +43,11 @@ impl WorldPoint {
     pub fn distance_to(self, other: Self) -> f64 {
         (self.x - other.x).hypot(self.y - other.y)
     }
+
+    /// Returns `true` if both `x` and `y` are finite numbers.
+    pub const fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
 }
 
 /// An axis-aligned bounding box in Y-down schematic world space (millimeters).
@@ -114,6 +119,18 @@ impl WorldRect {
     /// Width of the rectangle in millimeters.
     pub fn width(self) -> f64 {
         (self.max_x - self.min_x).max(0.0)
+    }
+
+    /// Returns `true` if all four edges are finite and `min_x <= max_x && min_y <= max_y`.
+    ///
+    /// Degenerate zero-width or zero-height rectangles (`min == max`) are valid (e.g., single-Pin focus).
+    pub const fn is_valid(self) -> bool {
+        self.min_x.is_finite()
+            && self.min_y.is_finite()
+            && self.max_x.is_finite()
+            && self.max_y.is_finite()
+            && self.min_x <= self.max_x
+            && self.min_y <= self.max_y
     }
 
     /// Height of the rectangle in millimeters.

@@ -6,6 +6,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Selectable as _, StyledExt};
@@ -27,7 +28,7 @@ use netloom_core::ipc::resolve_ipc_socket_path;
 use netloom_core::model::SheetLayout;
 use netloom_core::protocol::{Response, ResponseData, WireRequest};
 
-use crate::camera::Camera;
+use crate::camera::{Camera, CameraError};
 use crate::canvas::{CanvasPaintState, paint_schematic_canvas};
 use crate::drawers::{ActiveDrawer, DrawerState};
 use crate::focus::{FocusTarget, apply_focus_target};
@@ -37,6 +38,7 @@ use crate::minimap::{
     MINIMAP_HEIGHT_PX, MINIMAP_WIDTH_PX, MinimapPaintState, MinimapTransform, paint_minimap,
 };
 use crate::palette::{PaletteAction, ThemeChoice};
+use crate::router::RoutingDiagnostic;
 use crate::selection::{HitTarget, SelectionState};
 use crate::session::{DocumentSession, ExternalSyncAction};
 use crate::viewport::{
@@ -135,11 +137,15 @@ impl StatusMessageState {
     }
 }
 
+const CAMERA_WARN_INTERVAL: Duration = Duration::from_secs(5);
+
 /// Full-bleed interactive schematic view (ADR-0005: zero `DockArea` split panes).
 pub struct SchematicView {
     pub(crate) session: DocumentSession,
     last_observed_generation: u64,
     camera: Camera,
+    last_camera_warn: Option<Instant>,
+    last_routing_diagnostics: Vec<RoutingDiagnostic>,
     initial_fit_done: bool,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     minimap_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -203,10 +209,12 @@ impl SchematicView {
         );
 
         let last_observed_generation = session.circuit_generation();
-        Self {
+        let mut view = Self {
             session,
             last_observed_generation,
             camera: Camera::default(),
+            last_camera_warn: None,
+            last_routing_diagnostics: Vec::new(),
             initial_fit_done: false,
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             minimap_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -222,6 +230,24 @@ impl SchematicView {
             _subscriptions: vec![sub_waiver, sub_review, sub_reply],
             status: StatusMessageState::default(),
             focus_handle: cx.focus_handle(),
+        };
+        view.log_routing_diagnostics_if_changed();
+        view
+    }
+
+    fn log_routing_diagnostics_if_changed(&mut self) {
+        let current = &self.session.scene.routes.stats.diagnostics;
+        if *current == self.last_routing_diagnostics {
+            return;
+        }
+        self.last_routing_diagnostics.clone_from(current);
+        if !current.is_empty() {
+            let names: Vec<&str> = current.iter().map(|d| d.net_name.as_str()).collect();
+            eprintln!(
+                "netloom-gui: routing diagnostics for {} net(s) ({})",
+                current.len(),
+                names.join(", ")
+            );
         }
     }
 
@@ -270,6 +296,7 @@ impl SchematicView {
     /// and reconciling derived UI state when `circuit_generation` advances.
     pub fn handle_ipc_wire_request(&mut self, wire_request: WireRequest) -> Response {
         self.sync_for_circuit_generation();
+        self.log_routing_diagnostics_if_changed();
         let viewport_wh = self.current_viewport_wh();
         let before_revision = self.session.circuit().revision;
         let resp = handle_live_ipc_wire_request(
@@ -281,6 +308,7 @@ impl SchematicView {
             wire_request,
         );
         self.sync_for_circuit_generation();
+        self.log_routing_diagnostics_if_changed();
         if resp.ok {
             match &resp.data {
                 Some(ResponseData::Batch(batch)) => {
@@ -398,12 +426,26 @@ impl SchematicView {
         }
     }
 
+    fn log_camera_error(&mut self, op: &str, err: CameraError) {
+        if err == CameraError::ViewportTooSmall {
+            return;
+        }
+        let now = Instant::now();
+        let should_log = self
+            .last_camera_warn
+            .is_none_or(|prev| now.duration_since(prev) >= CAMERA_WARN_INTERVAL);
+        if should_log {
+            self.last_camera_warn = Some(now);
+            eprintln!("netloom-gui: ignored invalid camera {op}: {err}");
+        }
+    }
+
     fn pin_hit_tolerance_mm(&self) -> f64 {
-        (8.0 / self.camera.zoom).clamp(1.2, 3.2)
+        (8.0 / self.camera.zoom()).clamp(1.2, 3.2)
     }
 
     fn wire_hit_tolerance_mm(&self) -> f64 {
-        (7.0 / self.camera.zoom).clamp(1.0, 3.0)
+        (7.0 / self.camera.zoom()).clamp(1.0, 3.0)
     }
 
     fn pan_camera_from_minimap(&mut self, position: Point<Pixels>) {
@@ -414,14 +456,19 @@ impl SchematicView {
             return;
         }
         let canvas_bounds = self.canvas_bounds.get();
-        let canvas_w = f64::from(f32::from(canvas_bounds.size.width)).max(1.0);
-        let canvas_h = f64::from(f32::from(canvas_bounds.size.height)).max(1.0);
+        let canvas_w = f64::from(f32::from(canvas_bounds.size.width));
+        let canvas_h = f64::from(f32::from(canvas_bounds.size.height));
 
         let mx = f64::from(f32::from(position.x - mm_bounds.origin.x)).clamp(0.0, mm_w);
         let my = f64::from(f32::from(position.y - mm_bounds.origin.y)).clamp(0.0, mm_h);
 
-        let xform = MinimapTransform::new(self.session.scene.world_bounds, mm_w, mm_h);
-        xform.center_camera_at(mx, my, &mut self.camera, canvas_w, canvas_h);
+        let Some(xform) = MinimapTransform::try_new(self.session.scene.world_bounds, mm_w, mm_h)
+        else {
+            return;
+        };
+        if let Err(err) = xform.center_camera_at(mx, my, &mut self.camera, canvas_w, canvas_h) {
+            self.log_camera_error("minimap pan", err);
+        }
     }
 
     fn event_local_xy(&self, position: Point<Pixels>) -> (f64, f64) {
@@ -451,9 +498,15 @@ impl SchematicView {
         }
     }
 
-    fn fit_view(&mut self, window: &Window) {
+    fn fit_view(&mut self, window: &Window) -> bool {
         let (w, h) = self.viewport_wh(window);
-        self.camera.fit_world(self.session.scene.world_bounds, w, h);
+        match self.camera.fit_world(self.session.scene.world_bounds, w, h) {
+            Ok(()) => true,
+            Err(err) => {
+                self.log_camera_error("fit_world", err);
+                false
+            }
+        }
     }
 
     pub(crate) fn focus_target(
@@ -463,7 +516,7 @@ impl SchematicView {
         cx: &mut Context<Self>,
     ) {
         let (w, h) = self.viewport_wh(window);
-        if apply_focus_target(
+        match apply_focus_target(
             self.session.circuit(),
             &self.session.scene,
             &mut self.selection,
@@ -472,9 +525,13 @@ impl SchematicView {
             h,
             target,
         ) {
-            self.set_status_message(None);
-        } else {
-            self.set_status_message(Some("Target has no placed geometry on canvas".to_owned()));
+            Ok(true) => {
+                self.set_status_message(None);
+            }
+            Ok(false) => {
+                self.set_status_message(Some("Target has no placed geometry on canvas".to_owned()));
+            }
+            Err(err) => self.log_camera_error("focus_target", err),
         }
         cx.notify();
     }
@@ -868,7 +925,9 @@ impl SchematicView {
                     let dy = f64::from(f32::from(event.position.y - last_pos.y));
                     *moved = *moved || dx.hypot(dy) > 2.0;
                     *last_pos = event.position;
-                    self.camera.pan_by_pixels(dx, dy);
+                    if let Err(err) = self.camera.pan_by_pixels(dx, dy) {
+                        self.log_camera_error("pan", err);
+                    }
                     cx.notify();
                 }
                 DragMode::MinimapPan => {}
@@ -967,17 +1026,21 @@ impl SchematicView {
         match event.delta {
             ScrollDelta::Lines(lines) => {
                 let factor = (1.0 + f64::from(lines.y) * 0.12).clamp(0.70, 1.40);
-                self.camera.zoom_at(lx, ly, factor);
+                if let Err(err) = self.camera.zoom_at(lx, ly, factor) {
+                    self.log_camera_error("scroll zoom", err);
+                }
             }
             ScrollDelta::Pixels(delta_px) => {
                 if event.modifiers.platform || event.modifiers.control || event.modifiers.alt {
                     let factor = (1.0 + f64::from(f32::from(delta_px.y)) * 0.008).clamp(0.70, 1.40);
-                    self.camera.zoom_at(lx, ly, factor);
-                } else {
-                    self.camera.pan_by_pixels(
-                        f64::from(f32::from(delta_px.x)),
-                        f64::from(f32::from(delta_px.y)),
-                    );
+                    if let Err(err) = self.camera.zoom_at(lx, ly, factor) {
+                        self.log_camera_error("scroll zoom", err);
+                    }
+                } else if let Err(err) = self.camera.pan_by_pixels(
+                    f64::from(f32::from(delta_px.x)),
+                    f64::from(f32::from(delta_px.y)),
+                ) {
+                    self.log_camera_error("scroll pan", err);
                 }
             }
         }
@@ -988,7 +1051,9 @@ impl SchematicView {
     fn on_pinch(&mut self, event: &PinchEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let (lx, ly) = self.event_local_xy(event.position);
         let factor = (1.0 + f64::from(event.delta)).clamp(0.70, 1.40);
-        self.camera.zoom_at(lx, ly, factor);
+        if let Err(err) = self.camera.zoom_at(lx, ly, factor) {
+            self.log_camera_error("pinch zoom", err);
+        }
         cx.stop_propagation();
         cx.notify();
     }
@@ -1010,14 +1075,18 @@ impl SchematicView {
                     let bounds = self.canvas_bounds.get();
                     let center_x = f64::from(f32::from(bounds.size.width)) * 0.5;
                     let center_y = f64::from(f32::from(bounds.size.height)) * 0.5;
-                    self.camera.zoom_at(center_x, center_y, 1.2);
+                    if let Err(err) = self.camera.zoom_at(center_x, center_y, 1.2) {
+                        self.log_camera_error("key zoom in", err);
+                    }
                     cx.notify();
                 }
                 "-" => {
                     let bounds = self.canvas_bounds.get();
                     let center_x = f64::from(f32::from(bounds.size.width)) * 0.5;
                     let center_y = f64::from(f32::from(bounds.size.height)) * 0.5;
-                    self.camera.zoom_at(center_x, center_y, 1.0 / 1.2);
+                    if let Err(err) = self.camera.zoom_at(center_x, center_y, 1.0 / 1.2) {
+                        self.log_camera_error("key zoom out", err);
+                    }
                     cx.notify();
                 }
                 "escape" => {
@@ -1035,7 +1104,7 @@ impl SchematicView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let dirty = self.session.is_dirty();
-        let zoom_pct = (self.camera.zoom / 6.0 * 100.0).round();
+        let zoom_pct = (self.camera.zoom() / 6.0 * 100.0).round();
         let erc_issues =
             self.drawers.erc_report.error_count + self.drawers.erc_report.warning_count;
         let erc_label = if erc_issues == 0 {
@@ -1361,9 +1430,9 @@ impl Render for SchematicView {
     #[allow(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_for_circuit_generation();
-        if !self.initial_fit_done {
+        self.log_routing_diagnostics_if_changed();
+        if !self.initial_fit_done && self.fit_view(window) {
             self.initial_fit_done = true;
-            self.fit_view(window);
         }
 
         let marquee_rect = match &self.drag_mode {
@@ -1449,20 +1518,24 @@ impl Render for SchematicView {
             })
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
                 let bounds = this.canvas_bounds.get();
-                this.camera.zoom_at(
+                if let Err(err) = this.camera.zoom_at(
                     f64::from(f32::from(bounds.size.width)) * 0.5,
                     f64::from(f32::from(bounds.size.height)) * 0.5,
                     1.2,
-                );
+                ) {
+                    this.log_camera_error("action zoom in", err);
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
                 let bounds = this.canvas_bounds.get();
-                this.camera.zoom_at(
+                if let Err(err) = this.camera.zoom_at(
                     f64::from(f32::from(bounds.size.width)) * 0.5,
                     f64::from(f32::from(bounds.size.height)) * 0.5,
                     1.0 / 1.2,
-                );
+                ) {
+                    this.log_camera_error("action zoom out", err);
+                }
                 cx.notify();
             }))
             .on_key_down(cx.listener(Self::on_key_down))

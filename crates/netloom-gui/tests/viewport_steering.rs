@@ -147,11 +147,13 @@ impl LiveViewportTestServer {
         thread::spawn(move || {
             let mut session = DocumentSession::open(&board_owned).expect("open DocumentSession");
             let mut camera = Camera::default();
-            camera.fit_world(
-                session.scene.world_bounds,
-                DEFAULT_VIEWPORT_WIDTH_PX,
-                DEFAULT_VIEWPORT_HEIGHT_PX,
-            );
+            camera
+                .fit_world(
+                    session.scene.world_bounds,
+                    DEFAULT_VIEWPORT_WIDTH_PX,
+                    DEFAULT_VIEWPORT_HEIGHT_PX,
+                )
+                .expect("fit_world");
             let mut selection = SelectionState::default();
             let mut drawers = DrawerState::new(session.circuit());
             let viewport_wh = (DEFAULT_VIEWPORT_WIDTH_PX, DEFAULT_VIEWPORT_HEIGHT_PX);
@@ -292,7 +294,7 @@ impl LiveViewportTestServer {
             .expect("set write timeout");
 
         let envelope = IpcEnvelope {
-            circuit: board_path.map(canonicalize_circuit_path),
+            circuit: board_path.map(|p| canonicalize_circuit_path(p).expect("canonicalize board")),
             request,
         };
         let mut line = serde_json::to_string(&envelope).expect("serialize envelope");
@@ -642,7 +644,7 @@ fn live_ipc_viewport_state_focus_highlight_and_clear_gate() {
     assert!(snap_hl.pre_net_illuminated);
     assert!(snap_hl.unrelated_unit_dimmed);
     assert!(snap_hl.unrelated_net_dimmed);
-    assert!(snap_hl.camera.zoom > 0.0);
+    assert!(snap_hl.camera.zoom() > 0.0);
 
     // viewport_state reports the 3 highlighted_targets.
     let state_hl = server.send(Some(&board_path), Request::ViewportState);

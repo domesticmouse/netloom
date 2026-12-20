@@ -3,7 +3,7 @@
 use netloom_core::erc::{ErcDiagnostic, ErcRule};
 use netloom_core::model::{Circuit, Component, PinState, ReviewPin, ReviewTarget, Unit};
 
-use crate::camera::Camera;
+use crate::camera::{Camera, CameraError};
 use crate::geometry::WorldRect;
 use crate::scene::SceneCache;
 use crate::selection::{PinRef, SelectionState};
@@ -190,9 +190,12 @@ pub fn focus_target_bounds(scene: &SceneCache, target: &FocusTarget) -> Option<W
     }
 }
 
-/// Applies `target` to `selection` and smoothly frames `camera` on its world bounds.
+/// Applies `target` to `selection` and frames `camera` on its world bounds.
 ///
-/// Returns `true` if `target` resolved to at least one placed element in `scene`.
+/// Validates and updates `camera` before mutating `selection` so failed camera updates leave
+/// `selection` unchanged. Returns `Ok(false)` if `target` has no placed geometry in `scene`,
+/// `Ok(true)` if `camera` framed the target and `selection` was updated, or `Err(CameraError)`
+/// if the camera update failed.
 pub fn apply_focus_target(
     _circuit: &Circuit,
     scene: &SceneCache,
@@ -201,15 +204,15 @@ pub fn apply_focus_target(
     viewport_w: f64,
     viewport_h: f64,
     target: &FocusTarget,
-) -> bool {
+) -> Result<bool, CameraError> {
     let Some(bounds) = focus_target_bounds(scene, target) else {
-        return false;
+        return Ok(false);
     };
 
     match target {
         FocusTarget::Circuit => {
+            camera.fit_world(bounds, viewport_w, viewport_h)?;
             selection.clear();
-            camera.fit_world(bounds, viewport_w, viewport_h);
         }
         FocusTarget::Component(comp_id) => {
             let unit_hits: Vec<(String, String)> = scene
@@ -219,18 +222,18 @@ pub fn apply_focus_target(
                 .map(|u| (u.unit_id.clone(), u.component_id.clone()))
                 .collect();
             if unit_hits.is_empty() {
-                return false;
+                return Ok(false);
             }
+            camera.focus_rect(bounds, viewport_w, viewport_h)?;
             selection.select_units_marquee(&unit_hits, false);
-            camera.focus_rect(bounds, viewport_w, viewport_h);
         }
         FocusTarget::Unit(unit_id) => {
             let Some(&idx) = scene.unit_index.get(unit_id) else {
-                return false;
+                return Ok(false);
             };
             let comp_id = scene.units[idx].component_id.clone();
+            camera.focus_rect(bounds, viewport_w, viewport_h)?;
             selection.select_unit(unit_id, &comp_id, false);
-            camera.focus_rect(bounds, viewport_w, viewport_h);
         }
         FocusTarget::Pin {
             unit_id,
@@ -238,8 +241,9 @@ pub fn apply_focus_target(
             pin_number,
         } => {
             let Some(&idx) = scene.unit_index.get(unit_id) else {
-                return false;
+                return Ok(false);
             };
+            camera.focus_rect(bounds, viewport_w, viewport_h)?;
             let unit = &scene.units[idx];
             if let Some(pin) = unit.pins.iter().find(|p| p.number == *pin_number) {
                 let net_name = match &pin.state {
@@ -258,7 +262,6 @@ pub fn apply_focus_target(
             } else {
                 selection.select_unit(unit_id, component_id, false);
             }
-            camera.focus_rect(bounds, viewport_w, viewport_h);
         }
         FocusTarget::Block(block_name) => {
             let unit_hits: Vec<(String, String)> = scene
@@ -269,18 +272,18 @@ pub fn apply_focus_target(
                 .collect();
             if unit_hits.is_empty() {
                 // Block has no placed units in the scene; avoid mutating selection.
-                return false;
+                return Ok(false);
             }
+            camera.focus_rect(bounds, viewport_w, viewport_h)?;
             selection.select_units_marquee(&unit_hits, false);
-            camera.focus_rect(bounds, viewport_w, viewport_h);
         }
         FocusTarget::Net(net_name) => {
+            camera.focus_rect(bounds, viewport_w, viewport_h)?;
             selection.illuminate_net(net_name.clone());
-            camera.focus_rect(bounds, viewport_w, viewport_h);
         }
     }
 
-    true
+    Ok(true)
 }
 
 fn find_component<'a>(circuit: &'a Circuit, target: &str) -> Option<&'a Component> {
@@ -667,19 +670,45 @@ mod tests {
         // apply_focus_target on Pin selects exact pin number
         let mut selection = SelectionState::default();
         let mut camera = Camera::default();
-        assert!(apply_focus_target(
-            &circuit,
-            &scene,
-            &mut selection,
-            &mut camera,
-            800.0,
-            600.0,
-            &FocusTarget::Pin {
-                unit_id: "unt_1a".into(),
-                component_id: "cmp_1".into(),
-                pin_number: "2".into(),
-            },
-        ));
+        assert_eq!(
+            apply_focus_target(
+                &circuit,
+                &scene,
+                &mut selection,
+                &mut camera,
+                800.0,
+                600.0,
+                &FocusTarget::Pin {
+                    unit_id: "unt_1a".into(),
+                    component_id: "cmp_1".into(),
+                    pin_number: "2".into(),
+                },
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            selection
+                .selected_pin
+                .as_ref()
+                .map(|p| p.pin_number.as_str()),
+            Some("2")
+        );
+
+        // Failed camera focus (collapsed viewport) leaves selection unchanged.
+        let prev_camera = camera;
+        assert_eq!(
+            apply_focus_target(
+                &circuit,
+                &scene,
+                &mut selection,
+                &mut camera,
+                1.0,
+                600.0,
+                &FocusTarget::Block("B2".into()),
+            ),
+            Err(CameraError::ViewportTooSmall)
+        );
+        assert_eq!(camera, prev_camera);
         assert_eq!(
             selection
                 .selected_pin
@@ -689,15 +718,18 @@ mod tests {
         );
 
         // apply_focus_target on Block selects only units in that block
-        assert!(apply_focus_target(
-            &circuit,
-            &scene,
-            &mut selection,
-            &mut camera,
-            800.0,
-            600.0,
-            &FocusTarget::Block("B2".into()),
-        ));
+        assert_eq!(
+            apply_focus_target(
+                &circuit,
+                &scene,
+                &mut selection,
+                &mut camera,
+                800.0,
+                600.0,
+                &FocusTarget::Block("B2".into()),
+            ),
+            Ok(true)
+        );
         assert!(selection.is_unit_selected("unt_2a"));
         assert!(!selection.is_unit_selected("unt_1a"));
     }

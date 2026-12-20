@@ -559,14 +559,14 @@ fn camera_projection_and_focal_zoom_invariants() {
     let anchor_x = 320.0;
     let anchor_y = 240.0;
     let world_before = cam.local_to_world(anchor_x, anchor_y);
-    cam.zoom_at(anchor_x, anchor_y, 1.35);
+    cam.zoom_at(anchor_x, anchor_y, 1.35).expect("zoom_at");
     let world_after = cam.local_to_world(anchor_x, anchor_y);
     assert_approx(world_after.x, world_before.x, 1e-9);
     assert_approx(world_after.y, world_before.y, 1e-9);
 
     // Fit world centers and frames the bounds inside the viewport.
     let bounds = WorldRect::new(0.0, 0.0, 200.0, 120.0);
-    cam.fit_world(bounds, 1440.0, 900.0);
+    cam.fit_world(bounds, 1440.0, 900.0).expect("fit_world");
     let (cx, cy) = cam.world_to_local(bounds.center());
     assert_approx(cx, 720.0, 1e-6);
     assert_approx(cy, 450.0, 1e-6);

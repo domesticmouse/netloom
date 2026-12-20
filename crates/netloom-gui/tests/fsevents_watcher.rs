@@ -293,11 +293,12 @@ fn clean_document_auto_reloads_on_external_circuit_layout_and_symbol_edits() {
     );
     assert!(query_component_exists(&mut session, "R_EXT1"));
     assert!(session.scene.unit_index.contains_key("unt_ext_01"));
-    let minimap = MinimapTransform::new(
+    let minimap = MinimapTransform::try_new(
         session.scene.world_bounds,
         f64::from(MINIMAP_WIDTH_PX),
         f64::from(MINIMAP_HEIGHT_PX),
-    );
+    )
+    .expect("valid minimap");
     assert!(minimap.scale > 0.0);
     drawers.refresh_erc(session.circuit());
     selection.prune_for_circuit(session.circuit());

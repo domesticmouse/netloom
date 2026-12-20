@@ -54,7 +54,7 @@ fn send_ipc(sock_path: &Path, board_path: &Path, request: Request) -> Response {
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("read timeout");
     let envelope = IpcEnvelope {
-        circuit: Some(canonicalize_circuit_path(board_path)),
+        circuit: Some(canonicalize_circuit_path(board_path).expect("canonicalize board")),
         request,
     };
     {
@@ -114,11 +114,13 @@ impl LiveGuiServer {
             assert_eq!(session.scene.units.len(), 88);
 
             let mut camera = Camera::default();
-            camera.fit_world(
-                session.scene.world_bounds,
-                DEFAULT_VIEWPORT_WIDTH_PX,
-                DEFAULT_VIEWPORT_HEIGHT_PX,
-            );
+            camera
+                .fit_world(
+                    session.scene.world_bounds,
+                    DEFAULT_VIEWPORT_WIDTH_PX,
+                    DEFAULT_VIEWPORT_HEIGHT_PX,
+                )
+                .expect("fit_world");
             let mut selection = SelectionState::default();
             let drawers = DrawerState::new(session.circuit());
             let _ = ready_tx.send(());

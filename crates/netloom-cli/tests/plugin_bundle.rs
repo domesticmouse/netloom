@@ -587,7 +587,7 @@ impl LiveGuiHarness {
         let circuit = store.load_circuit().expect("load circuit");
         let symbols = store.load_symbol_library().expect("load symbols");
         let projection = CircuitProjection::from_circuit(&circuit).expect("build projection");
-        let expected_board = canonicalize_circuit_path(board_path);
+        let expected_board = canonicalize_circuit_path(board_path).expect("canonicalize board");
 
         let sock_dir = tempfile::Builder::new()
             .prefix("nl_p3_")
@@ -628,7 +628,10 @@ impl LiveGuiHarness {
                             serde_json::from_str(line.trim()).expect("parse WireRequest");
                         let env = wire.into_envelope();
                         if let Some(target) = &env.circuit {
-                            assert_eq!(canonicalize_circuit_path(target), expected_board);
+                            assert_eq!(
+                                canonicalize_circuit_path(target).expect("canonicalize target"),
+                                expected_board
+                            );
                         }
 
                         let mut guard = state_bg.lock().expect("lock state");

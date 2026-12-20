@@ -120,14 +120,15 @@ fn newly_created_empty_circuit_loads_through_session_scene_and_camera() {
     assert!(bounds.min_y.is_finite() && bounds.max_y.is_finite());
 
     let mut camera = Camera::default();
-    camera.fit_world(bounds, 1280.0, 800.0);
-    assert!(camera.zoom.is_finite() && camera.zoom > 0.0);
-    assert!(camera.pan_x.is_finite() && camera.pan_y.is_finite());
+    camera.fit_world(bounds, 1280.0, 800.0).expect("fit_world");
+    assert!(camera.zoom().is_finite() && camera.zoom() > 0.0);
+    assert!(camera.pan_x().is_finite() && camera.pan_y().is_finite());
 
-    let minimap = MinimapTransform::new(
+    let minimap = MinimapTransform::try_new(
         bounds,
         f64::from(MINIMAP_WIDTH_PX),
         f64::from(MINIMAP_HEIGHT_PX),
-    );
+    )
+    .expect("valid minimap");
     assert!(minimap.scale.is_finite() && minimap.scale > 0.0);
 }
