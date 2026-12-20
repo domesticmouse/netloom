@@ -20,7 +20,7 @@ Netloom grew out of the architecture research and throwaway prototype evaluation
 ## Subdirectories & System Boundaries
 
 - `crates`: [./crates/README.md](./crates/README.md) — Rust workspace crates (`netloom-core`, `netloom-cli`, `netloom-gui`) implementing the electrical domain model, command engine, ERC, KiCad 10 / JLCPCB exporters, dual-mode CLI & 13-tool stdio MCP server, and native macOS GPUI schematic editor.
-- `docs`: [`./docs/spec.md`](./docs/spec.md) — Architecture specification, ADRs (`./docs/adr/`), agent guides (`./docs/agents/`), and background research (`./docs/research/`).
+- `docs`: [`./docs/spec.md`](./docs/spec.md) — Architecture specification, ADRs (`./docs/adr/`), design documents (`./docs/designs/`), agent guides (`./docs/agents/`), and background research (`./docs/research/`).
 - `fixtures`: [./fixtures/envelope-follower/README.md](./fixtures/envelope-follower/README.md), [./fixtures/envelope-follower-u1/README.md](./fixtures/envelope-follower-u1/README.md) — Committed 80-part and 35-part Envelope Follower benchmark circuits, flattened symbol lockfiles, and golden/reference KiCad 10 & JLCPCB BOM artifacts.
 - `plugins`: [./plugins/netloom/README.md](./plugins/netloom/README.md) — Antigravity plugin bundle (`plugin.json`, `.mcp.json`, `mcp_config.json`, `assets/logo.svg`, and `skills/netloom/SKILL.md`).
 - `scripts`: [./scripts/README.md](./scripts/README.md) — Shell gate scripts (`phase3_agy_gate.sh`, `phase4_envelope_follower_gate.sh`) running `--locked` Rust integration tests for `netloom-cli` and (on macOS `Darwin`) `netloom-gui`, plus optional `agy` plugin validation and `kicad-cli` presence checks.
@@ -39,7 +39,7 @@ Netloom grew out of the architecture research and throwaway prototype evaluation
 
 - **Disk Persistence & Exports**: Creates parent directories, acquires OS advisory locks on `.circuit.yaml.lock`, reads/atomically writes `*.circuit.yaml`, `*.layout.yaml`, and `*.symbols.kicad_sym`, writes KiCad `.net`/`.kicad_sch` and JLCPCB BOM CSV artifacts, and caches downloaded datasheet PDFs atomically (`<out_dir>/<lcsc>.pdf`).
 - **IPC & OS File Watching**: Creates/locks/unlinks `AF_UNIX` sockets and `ipc.lock` files; registers debounced OS filesystem watchers (`notify_debouncer_mini`) in `netloom-gui`.
-- **Network & Subprocesses**: `netloom-cli` performs synchronous HTTP(S) queries against JLCPCB/`jlcsearch` APIs and downloads datasheet PDFs (capped at 50 MiB); `netloom-gui` spawns macOS `open` subprocesses for local datasheets and validated `http://`/`https://` URLs; `scripts/` spawns `cargo test` and optionally `agy plugin validate`.
+- **Network & Subprocesses**: `netloom-cli` performs synchronous HTTP(S) queries against JLCPCB/`jlcsearch` APIs and downloads datasheet PDFs (capped at 50 MiB); `netloom-gui` launches local datasheets and validated `http://`/`https://` URLs on a dedicated `"netloom-open"` OS thread via the cross-platform `open` crate (`open::that_detached` on Windows, `open::commands` on Unix); `scripts/` spawns `cargo test` and optionally `agy plugin validate`.
 - **Environment & Process I/O**: Reads `NETLOOM_IPC_SOCKET`, `NETLOOM_JLCPCB_API_URL`, `NETLOOM_JLCSEARCH_API_URL`, `XDG_RUNTIME_DIR`, `HOME`, `USER`, and `RUST_LOG`; writes formatted responses or JSON-RPC to `stdout` and diagnostics/logs to `stderr`.
 
 ## System Verification
