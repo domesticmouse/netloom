@@ -1,5 +1,7 @@
 //! Pure offline domain model, three-file persistence, and typed command engine for Netloom.
 
+#![warn(clippy::missing_errors_doc)]
+
 pub mod engine;
 pub mod erc;
 pub mod error;

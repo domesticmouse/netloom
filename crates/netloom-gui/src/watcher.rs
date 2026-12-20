@@ -265,7 +265,7 @@ fn parse_external_snapshot(
         .ok_or_else(|| format!("{} is missing on disk", paths.circuit_yaml.display()))?;
     let circuit_str = std::str::from_utf8(circuit_raw)
         .map_err(|err| format!("{} is not valid UTF-8: {err}", paths.circuit_yaml.display()))?;
-    let circuit: Circuit = serde_yaml_ng::from_str(circuit_str)
+    let circuit: Circuit = netloom_core::persistence::parse_circuit_yaml(circuit_str)
         .map_err(|err| format!("failed to parse {}: {err}", paths.circuit_yaml.display()))?;
 
     let symbols = match symbols_bytes {
@@ -292,7 +292,7 @@ fn parse_external_snapshot(
                 format!("{} is not valid UTF-8: {err}", paths.layout_yaml.display())
             })?;
             Some(
-                serde_yaml_ng::from_str::<SheetLayout>(layout_str).map_err(|err| {
+                netloom_core::persistence::parse_layout_yaml(layout_str).map_err(|err| {
                     format!("failed to parse {}: {err}", paths.layout_yaml.display())
                 })?,
             )

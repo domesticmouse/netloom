@@ -217,7 +217,10 @@ impl MinimapPalette {
 }
 
 /// Paints the live scaled corner minimap directly from the shared `SceneCache`.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 pub fn paint_minimap(
     bounds: Bounds<Pixels>,
     scene: &SceneCache,
@@ -419,7 +422,10 @@ fn paint_minimap_wire_segments(
     }
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "grid/pixel coordinate values are bounded within target integer range"
+)]
 const fn as_f32(v: f64) -> f32 {
     v as f32
 }

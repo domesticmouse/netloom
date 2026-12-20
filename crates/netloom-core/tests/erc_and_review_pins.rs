@@ -74,7 +74,10 @@ fn seed_circuit() -> Circuit {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn protocol_check_and_waiver_batch_ops_round_trip_yaml_and_sqlite() {
     let mut circuit = seed_circuit();
     let mut symbols = SymbolLibrary::new();
@@ -231,7 +234,10 @@ fn protocol_check_and_waiver_batch_ops_round_trip_yaml_and_sqlite() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn review_pins_add_reply_resolve_orphan_preservation_yaml_and_sqlite() {
     let mut circuit = seed_circuit();
     let mut symbols = SymbolLibrary::new();

@@ -122,6 +122,12 @@ impl AssemblyBucket {
     }
 }
 
+impl std::fmt::Display for AssemblyBucket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Multi-vendor sourcing metadata for a Component (LCSC/JLCPCB SMD or manual THT vendors).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Sourcing {
@@ -302,6 +308,12 @@ impl PinElectricalType {
     }
 }
 
+impl std::fmt::Display for PinElectricalType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Connection state of a Pin.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -349,13 +361,42 @@ impl Pin {
     }
 }
 
+/// How a Power Rail Net is driven electrically.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerRailDrive {
+    /// Driven internally by a `power_out` Pin on the Circuit (e.g., an on-board regulator).
+    #[default]
+    Internal,
+    /// Driven externally (e.g., via a passive power-entry connector), satisfying ERC and
+    /// emitting an isolated `PWR_FLAG` marker on KiCad schematic export.
+    External,
+}
+
+impl PowerRailDrive {
+    /// Returns the canonical `snake_case` drive label.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Internal => "internal",
+            Self::External => "external",
+        }
+    }
+}
+
+impl std::fmt::Display for PowerRailDrive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Power Rail designation metadata on a Net.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PowerRail {
-    /// Whether this Power Rail is driven externally (e.g., via a passive power-entry connector),
-    /// satisfying ERC and emitting an isolated `PWR_FLAG` marker on KiCad export.
+    /// Whether this Power Rail is driven internally by a `power_out` Pin or externally
+    /// (e.g., via a passive power-entry connector).
     #[serde(default)]
-    pub externally_driven: bool,
+    pub drive: PowerRailDrive,
 }
 
 /// A named electrical connection joining Pins across a Circuit.
@@ -388,13 +429,13 @@ impl Net {
     pub fn power_rail(
         name: impl Into<String>,
         net_class: Option<&str>,
-        externally_driven: bool,
+        drive: PowerRailDrive,
     ) -> Self {
         Self {
             id: new_id("net"),
             name: name.into(),
             net_class: net_class.map(str::to_owned),
-            power_rail: Some(PowerRail { externally_driven }),
+            power_rail: Some(PowerRail { drive }),
         }
     }
 }
@@ -545,5 +586,21 @@ mod tests {
         assert_eq!(PinElectricalType::PowerIn.as_str(), "power_in");
         assert_eq!(PinElectricalType::PowerOut.as_str(), "power_out");
         assert_eq!(PinElectricalType::NoConnect.as_str(), "no_connect");
+    }
+
+    #[test]
+    fn power_rail_rejects_legacy_externally_driven_field() {
+        let legacy = "externally_driven: true\n";
+        let err = serde_yaml_ng::from_str::<PowerRail>(legacy)
+            .expect_err("legacy externally_driven field must fail fast");
+        assert!(err.to_string().contains("unknown field"));
+
+        let default_rail: PowerRail = serde_yaml_ng::from_str("{}\n").expect("empty mapping");
+        assert_eq!(default_rail.drive, PowerRailDrive::Internal);
+
+        let ext_rail: PowerRail =
+            serde_yaml_ng::from_str("drive: external\n").expect("external drive");
+        assert_eq!(ext_rail.drive, PowerRailDrive::External);
+        assert_eq!(ext_rail.drive.to_string(), "external");
     }
 }

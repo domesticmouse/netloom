@@ -644,6 +644,12 @@ impl PartsLibraryClass {
     }
 }
 
+impl std::fmt::Display for PartsLibraryClass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A single JLCPCB/LCSC SMD catalog match returned by `parts search`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PartCatalogMatch {
@@ -726,6 +732,12 @@ impl ViewportStatus {
     }
 }
 
+impl std::fmt::Display for ViewportStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Kind of Circuit entity targeted by `viewport_focus` or `viewport_highlight`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -749,6 +761,12 @@ impl ViewportTargetKind {
             Self::Block => "block",
             Self::Net => "net",
         }
+    }
+}
+
+impl std::fmt::Display for ViewportTargetKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -795,6 +813,12 @@ impl ViewportDrawer {
             Self::Erc => "erc",
             Self::ReviewPins => "review_pins",
         }
+    }
+}
+
+impl std::fmt::Display for ViewportDrawer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -987,6 +1011,12 @@ impl ExportArtifactKind {
             Self::Schematic => "schematic",
             Self::JlcpcbBom => "jlcpcb_bom",
         }
+    }
+}
+
+impl std::fmt::Display for ExportArtifactKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 

@@ -170,7 +170,6 @@ pub fn execute_read_only(
 /// - For `Request::Query`: builds a derived `:memory:` SQLite projection from the Circuit and
 ///   executes a read-only SQL query against it.
 /// - For `Request::SymbolRefresh`: resolves and flattens Symbol Definitions into `symbols`.
-#[allow(clippy::too_many_lines)]
 pub fn execute_with_symbols(
     circuit: &mut Circuit,
     symbols: &mut SymbolLibrary,
@@ -773,7 +772,10 @@ fn apply_remove_block(circuit: &mut Circuit, block: &str) -> Result<(), CoreErro
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit rendering/mutation parameters kept flat without wrapper struct"
+)]
 fn apply_add_component(
     circuit: &mut Circuit,
     symbols: &SymbolLibrary,
@@ -997,7 +999,7 @@ fn apply_add_net(
         return Err(CoreError::Validation(format!("duplicate net name: {name}")));
     }
     let net = match power_rail {
-        Some(pr) => Net::power_rail(name, net_class, pr.externally_driven),
+        Some(pr) => Net::power_rail(name, net_class, pr.drive),
         None => Net::new(name, net_class),
     };
     circuit.nets.push(net);
@@ -1496,7 +1498,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn build_describe_counts_pin_states_and_filters_every_field() {
         let mut circuit = Circuit::new("desc-search");
         circuit

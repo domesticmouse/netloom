@@ -53,6 +53,11 @@ pub struct CustomSymbolSpec {
 
 /// Materializes an inline pin-only `CustomSymbolSpec` into a flattened `SymbolDefinition`
 /// with valid KiCad 10 rectangular body geometry and 2.54mm-grid pins.
+///
+/// # Errors
+///
+/// Returns [`CoreError::Validation`] if `symbol_id` is empty, `units` is empty, any unit number
+/// is invalid or duplicated, or any unit has duplicate or empty pin numbers.
 pub fn materialize_custom_symbol(spec: &CustomSymbolSpec) -> Result<SymbolDefinition, CoreError> {
     if spec.symbol_id.trim().is_empty() {
         return Err(CoreError::Validation(
@@ -116,7 +121,10 @@ fn build_custom_unit<'a>(
     let max_side = left_count.max(right_count).max(1);
 
     let body_half_w = 5.08_f64;
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+    )]
     let body_half_h = ((max_side as f64) * 2.54 / 2.0) + 1.27;
     let pin_len = 2.54_f64;
 
@@ -134,12 +142,18 @@ fn build_custom_unit<'a>(
         }
 
         let (x, y, angle) = if idx < left_count {
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+            )]
             let y = ((left_count as f64 - 1.0) / 2.0 - (idx as f64)) * 2.54;
             (-body_half_w - pin_len, y, 0.0)
         } else {
             let r_idx = idx - left_count;
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+            )]
             let y = ((right_count as f64 - 1.0) / 2.0 - (r_idx as f64)) * 2.54;
             (body_half_w + pin_len, y, 180.0)
         };

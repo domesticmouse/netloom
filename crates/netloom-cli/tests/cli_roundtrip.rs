@@ -87,8 +87,8 @@ fn initial_batch_json() -> &'static str {
           ]
         },
         { "op": "add_net", "name": "PRE" },
-        { "op": "add_net", "name": "+12V", "net_class": "Power", "power_rail": { "externally_driven": true } },
-        { "op": "add_net", "name": "GND", "net_class": "Power", "power_rail": { "externally_driven": true } },
+        { "op": "add_net", "name": "+12V", "net_class": "Power", "power_rail": { "drive": "external" } },
+        { "op": "add_net", "name": "GND", "net_class": "Power", "power_rail": { "drive": "external" } },
         { "op": "connect_pin", "pin": "U1.3", "net": "PRE" },
         { "op": "connect_pin", "pin": "J1.T", "net": "PRE" },
         { "op": "connect_pin", "pin": "J1.S", "net": "GND" },

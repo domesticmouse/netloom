@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use anyhow::Result;
 use netloom_core::erc::{ErcReport, ErcSeverity};
+use netloom_core::model::PowerRailDrive;
 use netloom_core::model::{ReviewPin, ReviewTarget};
 use netloom_core::protocol::{
     DescribeResult, ExportResult, InitResult, PartsDatasheetResult, PartsSearchResult, QueryResult,
@@ -53,7 +54,10 @@ fn format_jsonl(response: &Response) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn append_jsonl_data(lines: &mut Vec<String>, data: &ResponseData) -> Result<()> {
     match data {
         ResponseData::Init(init) => {
@@ -213,7 +217,10 @@ fn append_jsonl_describe(lines: &mut Vec<String>, desc: &DescribeResult) -> Resu
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn format_text(response: &Response, preset: ResolvedPreset) -> String {
     if !response.ok {
         let Some(err) = &response.error else {
@@ -415,7 +422,7 @@ fn format_describe_human(desc: &DescribeResult) -> String {
         let _ = writeln!(out, "\nNets ({}):", desc.nets.len());
         for n in &desc.nets {
             let rail = match n.power_rail {
-                Some(pr) if pr.externally_driven => " [power_rail:externally_driven]",
+                Some(pr) if pr.drive == PowerRailDrive::External => " [power_rail:external]",
                 Some(_) => " [power_rail]",
                 None => "",
             };
@@ -516,7 +523,10 @@ fn format_describe_agent(desc: &DescribeResult) -> String {
     for n in &desc.nets {
         let _ = write!(out, "net {} id={}", n.name, n.id);
         if let Some(pr) = n.power_rail {
-            let mode = if pr.externally_driven { "ext" } else { "int" };
+            let mode = match pr.drive {
+                netloom_core::model::PowerRailDrive::External => "ext",
+                netloom_core::model::PowerRailDrive::Internal => "int",
+            };
             let _ = write!(out, " rail={mode}");
         }
         let _ = writeln!(out, " pins=[{}]", n.pins.join(","));
@@ -1269,7 +1279,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn formats_viewport_responses_across_human_agent_and_jsonl() {
         let cam = ViewportCameraBounds {
             min_x: -10.0,
@@ -1520,7 +1533,7 @@ mod tests {
                     name: "VCC".into(),
                     net_class: None,
                     power_rail: Some(PowerRail {
-                        externally_driven: true,
+                        drive: netloom_core::model::PowerRailDrive::External,
                     }),
                     pins: vec!["U1.1".into()],
                 },
@@ -1529,7 +1542,7 @@ mod tests {
                     name: "VREF".into(),
                     net_class: None,
                     power_rail: Some(PowerRail {
-                        externally_driven: false,
+                        drive: netloom_core::model::PowerRailDrive::Internal,
                     }),
                     pins: vec![],
                 },
@@ -1545,7 +1558,7 @@ mod tests {
         };
         let out = format_describe_human(&populated);
         assert!(out.contains("Blocks (1):\n  - PWR [blk_1]: units=U1.1"));
-        assert!(out.contains("  - VCC [power_rail:externally_driven] [net_1]: U1.1"));
+        assert!(out.contains("  - VCC [power_rail:external] [net_1]: U1.1"));
         assert!(out.contains("  - VREF [power_rail] [net_2]: -"));
         assert!(out.contains("  - SIG [net_3]: U1.2"));
         assert!(out.contains("Review Pins (1):\n  - rp_1 [circuit] (open, 1 message(s))"));

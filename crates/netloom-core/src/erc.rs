@@ -11,7 +11,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    AssemblyBucket, Circuit, Component, ErcWaiver, Net, Pin, PinElectricalType, PinState, Unit,
+    AssemblyBucket, Circuit, Component, ErcWaiver, Net, Pin, PinElectricalType, PinState,
+    PowerRailDrive, Unit,
 };
 
 /// Severity of a computed ERC Diagnostic.
@@ -36,6 +37,12 @@ impl ErcSeverity {
     }
 }
 
+impl std::fmt::Display for ErcSeverity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Canonical deterministic ERC rule identifier.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
@@ -44,7 +51,7 @@ impl ErcSeverity {
 pub enum ErcRule {
     /// Pin is unconnected (`PinState::Floating`) and not explicitly marked No-Connect.
     FloatingPin,
-    /// Power Rail has no `power_out` driver and is not marked `externally_driven`.
+    /// Power Rail has no `power_out` driver and is not marked `drive: external`.
     UndrivenPowerRail,
     /// Incompatible Pin electrical types share a Net (or a `no_connect` pin is connected to a Net).
     PinElectricalConflict,
@@ -83,11 +90,26 @@ impl ErcRule {
     }
 }
 
+/// Error returned when parsing an unrecognized [`ErcRule`] identifier.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown ERC rule '{input}'")]
+pub struct ParseErcRuleError {
+    input: String,
+}
+
 impl FromStr for ErcRule {
-    type Err = String;
+    type Err = ParseErcRuleError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::parse(s).ok_or_else(|| format!("unknown ERC rule '{s}'"))
+        Self::parse(s).ok_or_else(|| ParseErcRuleError {
+            input: s.to_owned(),
+        })
+    }
+}
+
+impl std::fmt::Display for ErcRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -364,7 +386,7 @@ fn check_power_rail_drive(
     let Some(power_rail) = net.power_rail else {
         return;
     };
-    if power_rail.externally_driven {
+    if power_rail.drive == PowerRailDrive::External {
         return;
     }
     let has_power_out = connected
@@ -382,7 +404,7 @@ fn check_power_rail_drive(
         ErcSeverity::Error,
         net.name.clone(),
         format!(
-            "Power Rail '{}' has no power_out driver and is not marked externally_driven",
+            "Power Rail '{}' has no power_out driver and is not marked drive: external",
             net.name
         ),
         &aliases,

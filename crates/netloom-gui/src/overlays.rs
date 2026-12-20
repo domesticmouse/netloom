@@ -211,7 +211,10 @@ impl SchematicView {
 
     /// Renders the occluded floating Part Details HUD when a single Component, Unit, or Pin is
     /// selected, or a compact read-only multi-component summary when 2+ Components are selected.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     pub(crate) fn render_part_details_hud(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let board_dir = self.session.store.paths().circuit_yaml.parent();
         let Some(proj) =
@@ -450,7 +453,6 @@ impl SchematicView {
         Some(container)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn render_multi_component_hud(
         summary: &MultiComponentSummary,
         cx: &mut Context<Self>,
@@ -548,7 +550,10 @@ impl SchematicView {
             .child(div().flex().flex_col().gap(px(2.0)).children(rows))
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn render_sourcing_section(
         proj: &PartDetailsProjection,
         board_dir: Option<&Path>,
@@ -723,7 +728,10 @@ impl SchematicView {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn render_erc_drawer(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let bg = cx.theme().popover;
         let border = cx.theme().border;
@@ -1011,7 +1019,10 @@ impl SchematicView {
             )
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn render_review_pins_drawer(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let bg = cx.theme().popover;
         let border = cx.theme().border;

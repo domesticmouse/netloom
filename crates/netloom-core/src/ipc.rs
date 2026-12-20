@@ -97,6 +97,11 @@ pub fn fits_unix_sun_path(path: &Path) -> bool {
 
 /// Validates that `sock_path` contains no interior NUL bytes and fits within
 /// [`MAX_UNIX_SOCKET_PATH_BYTES`] (including trailing NUL).
+///
+/// # Errors
+///
+/// Returns [`CoreError::Validation`] if `sock_path` contains an interior NUL byte or its encoded
+/// byte length is `>= MAX_UNIX_SOCKET_PATH_BYTES`.
 pub fn validate_socket_path_len(sock_path: &Path) -> Result<(), CoreError> {
     let bytes = sock_path.as_os_str().as_encoded_bytes();
     if bytes.contains(&0) {
@@ -126,6 +131,12 @@ pub fn validate_socket_path_len(sock_path: &Path) -> Result<(), CoreError> {
 /// suffix (as well as empty, NUL-containing, or lexically invalid Circuit paths) with
 /// [`CoreError::Validation`]. Propagates `env::current_dir()` and non-`NotFound` filesystem errors
 /// as [`CoreError::Io`].
+///
+/// # Errors
+///
+/// Returns [`CoreError::Validation`] if `path` is lexically invalid or contains `..` in its
+/// non-existent suffix, or [`CoreError::Io`] if resolving the working directory or canonicalizing
+/// an existing ancestor fails.
 pub fn canonicalize_circuit_path(path: &Path) -> Result<PathBuf, CoreError> {
     validate_circuit_path_lexical(path)?;
 
