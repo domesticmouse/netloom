@@ -1113,6 +1113,21 @@ fn mcp_stdio_live_af_unix_ipc_roundtrip() {
     assert!(status.success(), "netloom mcp exited non-zero: {stderr}");
 }
 
+fn custom_res_symbol_spec() -> Value {
+    json!({
+        "symbol_id": "Custom:TestRes",
+        "reference_prefix": "R",
+        "value": "10k",
+        "units": [{
+            "unit_number": 1,
+            "pins": [
+                { "number": "1", "name": "~", "electrical_type": "passive" },
+                { "number": "2", "name": "~", "electrical_type": "passive" }
+            ]
+        }]
+    })
+}
+
 #[test]
 fn mcp_stdio_pure_mcp_init_and_symbol_refresh_auto_init_round_trips() {
     let tmp = TempDir::new().expect("tempdir");
@@ -1126,18 +1141,7 @@ fn mcp_stdio_pure_mcp_init_and_symbol_refresh_auto_init_round_trips() {
     let mut client = McpStdioClient::spawn(&default_circuit, &closed_sock, &[], &["--headless"]);
     client.initialize();
 
-    let custom_sym = json!({
-        "symbol_id": "Custom:TestRes",
-        "reference_prefix": "R",
-        "value": "10k",
-        "units": [{
-            "unit_number": 1,
-            "pins": [
-                { "number": "1", "name": "~", "electrical_type": "passive" },
-                { "number": "2", "name": "~", "electrical_type": "passive" }
-            ]
-        }]
-    });
+    let custom_sym = custom_res_symbol_spec();
 
     // CUJ 1: init -> symbol_refresh -> describe
     let cuj1_stem = tmp.path().join("cuj1_board");
