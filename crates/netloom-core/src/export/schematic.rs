@@ -435,6 +435,10 @@ fn outward_local_dir(pin_angle_deg: f64) -> (f64, f64) {
     }
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "block grid row/column counts fit well within f64 mantissa precision"
+)]
 fn resolve_unit_placements(
     circuit: &Circuit,
     components: &[&Component],
@@ -510,15 +514,7 @@ fn resolve_unit_placements(
 
         let cols = unplaced.len().clamp(1, MAX_COLS_PER_BLOCK);
         let rows = unplaced.len().div_ceil(cols);
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "coordinate/index values fit well within f64/f32 mantissa precision"
-        )]
         let block_width = (cols as f64) * AUTO_COL_PITCH_MM;
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "coordinate/index values fit well within f64/f32 mantissa precision"
-        )]
         let block_height = (rows as f64) * AUTO_ROW_PITCH_MM;
 
         if blocks_in_row >= MAX_BLOCKS_PER_ROW {
@@ -531,15 +527,7 @@ fn resolve_unit_placements(
         for (idx, unit) in unplaced.iter().enumerate() {
             let col = idx % cols;
             let row = idx / cols;
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "coordinate/index values fit well within f64/f32 mantissa precision"
-            )]
             let raw_x = cursor_x + (col as f64) * AUTO_COL_PITCH_MM;
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "coordinate/index values fit well within f64/f32 mantissa precision"
-            )]
             let raw_y = cursor_y + (row as f64) * AUTO_ROW_PITCH_MM;
 
             placements.insert(

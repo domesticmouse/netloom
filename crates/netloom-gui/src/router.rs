@@ -1118,6 +1118,11 @@ impl PartialOrd for HeapNode {
     clippy::too_many_arguments,
     reason = "explicit rendering/mutation parameters kept flat without wrapper struct"
 )]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "bounded A* grid coordinates and state indices (<= 2_000_000) fit in i32/u32"
+)]
 fn astar_orthogonal(
     start: GridPoint,
     start_dir: Dir,
@@ -1151,11 +1156,6 @@ fn astar_orthogonal(
         let cell = state >> 2;
         let ly = cell / width;
         let lx = cell % width;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_possible_wrap,
-            reason = "bounded grid coordinate fits safely in signed integer range"
-        )]
         let pt = GridPoint::new(min_x + lx as i32, min_y + ly as i32);
         (pt, dir)
     };
@@ -1166,10 +1166,6 @@ fn astar_orthogonal(
 
     let start_state = encode(start, start_dir);
     g_scores[start_state] = 0;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "grid/pixel coordinate values are bounded within target integer range"
-    )]
     open.push(HeapNode {
         f_score: start.manhattan(goal).saturating_mul(STEP_COST),
         g_score: 0,
@@ -1226,18 +1222,8 @@ fn astar_orthogonal(
 
             if tentative_g < g_scores[next_state] {
                 g_scores[next_state] = tentative_g;
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "grid/pixel coordinate values are bounded within target integer range"
-                )]
-                {
-                    came_from[next_state] = cur_state as u32;
-                }
+                came_from[next_state] = cur_state as u32;
                 let h = next_pt.manhattan(goal).saturating_mul(STEP_COST);
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "grid/pixel coordinate values are bounded within target integer range"
-                )]
                 open.push(HeapNode {
                     f_score: tentative_g.saturating_add(h),
                     g_score: tentative_g,
