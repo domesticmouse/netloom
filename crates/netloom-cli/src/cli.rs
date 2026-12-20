@@ -86,6 +86,8 @@ pub enum OutputFormat {
 /// Top-level `netloom` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Install or update the project-local Antigravity (AGY) plugin bundle.
+    Agents(AgentsArgs),
     /// Apply an atomic batch of Circuit mutations from JSON (`--file` or `--stdin`).
     Batch(BatchArgs),
     /// Run deterministic Electrical Rules Check (ERC) against the Circuit.
@@ -110,6 +112,29 @@ pub enum Command {
     Symbol(SymbolArgs),
     /// Inspect or steer the live `netloom-gui` schematic viewport (state, focus, highlight, clear).
     Viewport(ViewportArgs),
+}
+
+/// Arguments for `netloom agents`.
+#[derive(Debug, Args)]
+pub struct AgentsArgs {
+    /// Agent plugin management operation to execute.
+    #[command(subcommand)]
+    pub command: AgentsSubcommand,
+}
+
+/// Subcommands under `netloom agents`.
+#[derive(Debug, Subcommand)]
+pub enum AgentsSubcommand {
+    /// Install or update the project-local Antigravity plugin under `<dir>/.agents/plugins/netloom/`.
+    Install(AgentsInstallArgs),
+}
+
+/// Arguments for `netloom agents install`.
+#[derive(Debug, Args)]
+pub struct AgentsInstallArgs {
+    /// Target project root directory (writes to `<dir>/.agents/plugins/netloom/`).
+    #[arg(long, value_name = "PATH", default_value = ".")]
+    pub dir: PathBuf,
 }
 
 /// Arguments for `netloom init`.

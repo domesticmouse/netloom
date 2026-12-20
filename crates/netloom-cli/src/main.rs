@@ -1,5 +1,6 @@
 //! Companion CLI binary (`netloom`) for headless and live-GUI circuit capture.
 
+mod agents;
 mod cli;
 mod dispatch;
 mod format;
@@ -22,9 +23,9 @@ use netloom_core::protocol::{
 use netloom_core::symbol::CustomSymbolSpec;
 
 use crate::cli::{
-    BatchArgs, Cli, Command, DiagnosticFormat, OutputFormat, PartsSubcommand, ReviewPinAddArgs,
-    ReviewPinSubcommand, ReviewTargetKindArg, SymbolRefreshArgs, SymbolSubcommand,
-    ViewportSubcommand,
+    AgentsSubcommand, BatchArgs, Cli, Command, DiagnosticFormat, OutputFormat, PartsSubcommand,
+    ReviewPinAddArgs, ReviewPinSubcommand, ReviewTargetKindArg, SymbolRefreshArgs,
+    SymbolSubcommand, ViewportSubcommand,
 };
 use crate::dispatch::{DispatchOptions, dispatch_dual_mode};
 use crate::format::format_response;
@@ -58,6 +59,10 @@ fn run() -> Result<bool> {
     let mut output_format = args.output_format;
 
     let response = match args.command {
+        Command::Agents(agents_args) => {
+            execute_agents_command(&agents_args.command, preset, output_format)?;
+            return Ok(true);
+        }
         Command::Init(init_args) => execute_init(&args.circuit, init_args.adopt),
         Command::Parts(parts_args) => {
             let client = PartsClient::new(PartsConfig::from_env());
@@ -126,7 +131,9 @@ fn run() -> Result<bool> {
                         clear: true,
                     },
                 },
-                Command::Init(_) | Command::Mcp | Command::Parts(_) => unreachable!(),
+                Command::Agents(_) | Command::Init(_) | Command::Mcp | Command::Parts(_) => {
+                    unreachable!()
+                }
             };
             dispatch_dual_mode(&args.circuit, request, &dispatch_opts)
         }
@@ -140,6 +147,19 @@ fn run() -> Result<bool> {
         _ => response.ok,
     };
     Ok(exit_ok)
+}
+
+fn execute_agents_command(
+    command: &AgentsSubcommand,
+    preset: crate::cli::ResolvedPreset,
+    output_format: OutputFormat,
+) -> Result<()> {
+    let result = match command {
+        AgentsSubcommand::Install(install_args) => agents::install_agy_plugin(&install_args.dir)?,
+    };
+    let rendered = agents::format_install_result(&result, preset, output_format)?;
+    write_stdout_line(&mut io::stdout().lock(), &rendered)?;
+    Ok(())
 }
 
 fn shell_quote_arg(arg: &str) -> String {

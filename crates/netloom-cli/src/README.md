@@ -2,7 +2,7 @@
 
 ## Overview
 
-Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[bin]] name = "netloom"`). This package provides the command-line interface, dual-mode `AF_UNIX` IPC / headless disk dispatcher, stdio Model Context Protocol (MCP) server (`rmcp`), synchronous JLCPCB/LCSC parts search and datasheet downloader (`ureq`), and multi-format response renderers (`text`, `json`, `jsonl`) for `netloom-core`.
+Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[bin]] name = "netloom"`). This package provides the command-line interface, project-local Antigravity plugin installer (`agents.rs`), dual-mode `AF_UNIX` IPC / headless disk dispatcher, stdio Model Context Protocol (MCP) server (`rmcp`), synchronous JLCPCB/LCSC parts search and datasheet downloader (`ureq`), and multi-format response renderers (`text`, `json`, `jsonl`) for `netloom-core`.
 
 ## Interface
 
@@ -12,6 +12,7 @@ Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[
   - `[cli.rs:OutputPreset]`, `[cli.rs:OutputPreset::resolve]`, `[cli.rs:ResolvedPreset]`: Resolves `Auto | Human | Agent` to `Human | Agent`.
   - `[cli.rs:OutputFormat]`: Output serialization format (`Text`, `Json`, `Jsonl`).
   - `[cli.rs:Command]` subcommands and argument structs:
+    - `[cli.rs:Command::Agents]` (`[cli.rs:AgentsArgs]`, `[cli.rs:AgentsSubcommand::Install]`, `[cli.rs:AgentsInstallArgs]`): `agents install [--dir <PATH>]` (installs or updates the embedded 4-file Antigravity plugin bundle under `<dir>/.agents/plugins/netloom/` via `[agents.rs:install_agy_plugin]`).
     - `[cli.rs:Command::Batch]` (`[cli.rs:BatchArgs]`): `batch` (`--file`, `--stdin`, `--expected-revision`, `--save`).
     - `[cli.rs:Command::Check]` (`[cli.rs:CheckArgs]`, `[cli.rs:DiagnosticFormat]`): `check` (`--diagnostic-format <compact|json>`).
     - `[cli.rs:Command::Describe]` (`[cli.rs:DescribeArgs]`): `describe` (`--search`).
@@ -24,6 +25,10 @@ Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[
     - `[cli.rs:Command::Save]`: `save`.
     - `[cli.rs:Command::Symbol]` (`[cli.rs:SymbolArgs]`, `[cli.rs:SymbolSubcommand::Refresh]`, `[cli.rs:SymbolRefreshArgs]`): `symbol refresh [--kicad-lib-dir <DIR>]... [--local-sym <FILE>]... [--custom-symbol-file <FILE>] [--symbol <ID>]... [--skip-malformed]`.
     - `[cli.rs:Command::Viewport]` (`[cli.rs:ViewportArgs]`, `[cli.rs:ViewportSubcommand]`, `[cli.rs:ViewportFocusArgs]`, `[cli.rs:ViewportHighlightArgs]`): `viewport state | focus <target> | highlight <targets>... | clear`.
+- **Project-Local Antigravity Plugin Installer (`agents.rs`)**:
+  - Constants: `[agents.rs:PLUGIN_REL_DIR]` (`.agents/plugins/netloom`), `[agents.rs:EMBEDDED_ASSETS]` (`plugin.json`, `mcp_config.json`, `assets/logo.svg`, `skills/netloom/SKILL.md` embedded via `include_bytes!` from `plugins/netloom/`).
+  - Types: `[agents.rs:EmbeddedAsset]`, `[agents.rs:FileStatus]` (`Created`, `Updated`, `Unchanged`), `[agents.rs:InstalledFile]`, `[agents.rs:AgentsInstallResult]`.
+  - Functions: `[agents.rs:install_agy_plugin]`, `[agents.rs:is_netloom_on_path]`, `[agents.rs:format_install_result]`.
 - **Dual-Mode & Headless Dispatcher (`dispatch.rs`)**:
   - `[dispatch.rs:DispatchOptions]`: `{ force_headless: bool, ipc_socket: Option<PathBuf> }`.
   - `[dispatch.rs:dispatch_dual_mode]`: Routes `Request` over `AF_UNIX` IPC on Unix with headless fallback.
@@ -67,6 +72,9 @@ Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[
   - `[main.rs:parse_review_pin_request]`: For `review-pin resolve`, `ReviewPinAction::Resolve.resolved` is `!resolve_args.reopen`.
   - `[cli.rs:ViewportHighlightArgs]`: `viewport highlight` requires at least one target (`required = true, num_args = 1..`).
   - `[cli.rs:OutputPreset::resolve]`: `OutputPreset::Auto` resolves to `ResolvedPreset::Human` iff `std::io::stdout().is_terminal()`, else `ResolvedPreset::Agent`.
+- **Project-Local Antigravity Plugin Installer (`agents.rs`)**:
+  - `[agents.rs:install_agy_plugin]`: Pre-flight checks `<dir>/.agents/plugins/netloom`, its managed subdirectories (`assets`, `skills`, `skills/netloom`), and all 4 destination paths via `fs::symlink_metadata` before writing; rejects symlinks/non-directories at managed directory paths and directories/special files at destination file paths.
+  - `[agents.rs:sync_embedded_asset]` / `[agents.rs:write_file_atomic]`: Skips disk writes when an existing regular file is byte-identical (`FileStatus::Unchanged`), atomically writes missing/changed/symlinked targets via `NamedTempFile::new_in` + `sync_all()` + Unix `0o644` + `persist` (replacing leaf symlinks without following them), and emits a non-fatal warning when `[agents.rs:is_netloom_on_path]` finds no executable regular `netloom` file on `PATH`.
 - **IPC & Headless Dispatch (`dispatch.rs`)**:
   - `[dispatch.rs:dispatch_dual_mode]`: Validates and canonicalizes the target **Circuit** path upfront via `netloom_core::ipc::canonicalize_circuit_path`, returning `Response::failure` (`ErrorCode::Validation` or `ErrorCode::Io`, `ExecutionMode::Headless`) on invalid paths before attempting IPC or headless dispatch. On Unix when `!options.force_headless`, uses `options.ipc_socket` or `netloom_core::ipc::resolve_ipc_socket_path()`; on non-Unix or when `force_headless` is `true`, bypasses IPC.
   - `[dispatch.rs:try_dispatch_ipc]`: Enforces a 15-second read/write timeout (`Duration::from_secs(15)`) on `UnixStream`, sends a newline-delimited JSON `IpcEnvelope { circuit: Some(canonical_circuit), request }`, and falls back to headless (`IpcAttempt::FallbackHeadless`) only on `NotFound`, `ConnectionRefused`, or `!response.ok` with `ErrorCode::CircuitMismatch`; all other IPC errors return `Response::failure_payload` with `ExecutionMode::Ipc` and `ErrorCode::Ipc` without falling back.
@@ -99,8 +107,8 @@ Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[
 ## Side Effects
 
 - **Process I/O & Tracing**: `[main.rs:run]` writes formatted output to `stdout`; `[main.rs:main]` writes errors (`netloom: {err:#}`) to `stderr`; `[main.rs:parse_batch_request]` reads `stdin` when `--stdin` is set; `[mcp.rs:run_mcp_server]` initializes global `tracing_subscriber` to `stderr`, reads `RUST_LOG`, starts a multi-threaded Tokio runtime, and performs JSON-RPC 2.0 I/O on `stdin`/`stdout`.
-- **Environment Reads**: `[parts.rs:PartsConfig::from_env]` reads `NETLOOM_JLCPCB_API_URL` and `NETLOOM_JLCSEARCH_API_URL`; `[dispatch.rs:dispatch_dual_mode]` delegates to `netloom_core::ipc::resolve_ipc_socket_path()` (reading `NETLOOM_IPC_SOCKET`) when `--ipc-socket` is unset.
-- **IPC & Filesystem Access**: `[dispatch.rs:try_dispatch_ipc]` connects to an `AF_UNIX` `UnixStream` and exchanges NDJSON envelopes; `[dispatch.rs:dispatch_headless]` reads board YAML/symbol/layout files and persists circuit or symbol lockfile updates via `CircuitStore::transact_with_symbols`; `[dispatch.rs:dispatch_headless_export]` writes exported KiCad `.net`, `.kicad_sch`, and BOM CSV artifacts via `netloom_core::export::export_to_dir`; `[main.rs:parse_batch_request]` and `[main.rs:parse_symbol_refresh_request]` read JSON files from disk.
+- **Environment Reads**: `[agents.rs:install_agy_plugin]` reads `PATH` (for non-fatal `netloom` availability warning); `[parts.rs:PartsConfig::from_env]` reads `NETLOOM_JLCPCB_API_URL` and `NETLOOM_JLCSEARCH_API_URL`; `[dispatch.rs:dispatch_dual_mode]` delegates to `netloom_core::ipc::resolve_ipc_socket_path()` (reading `NETLOOM_IPC_SOCKET`) when `--ipc-socket` is unset.
+- **IPC & Filesystem Access**: `[agents.rs:install_agy_plugin]` creates `<dir>/.agents/plugins/netloom/` subdirectories and atomically writes the 4 embedded Antigravity plugin files with Unix mode `0o644`; `[dispatch.rs:try_dispatch_ipc]` connects to an `AF_UNIX` `UnixStream` and exchanges NDJSON envelopes; `[dispatch.rs:dispatch_headless]` reads board YAML/symbol/layout files and persists circuit or symbol lockfile updates via `CircuitStore::transact_with_symbols`; `[dispatch.rs:dispatch_headless_export]` writes exported KiCad `.net`, `.kicad_sch`, and BOM CSV artifacts via `netloom_core::export::export_to_dir`; `[main.rs:parse_batch_request]` and `[main.rs:parse_symbol_refresh_request]` read JSON files from disk.
 - **Network & Datasheet Cache**: `[parts.rs:PartsClient::query_jlcpcb]` sends synchronous HTTPS POST requests; `[parts.rs:PartsClient::query_jlcsearch]` and `[parts.rs:PartsClient::download_pdf]` send synchronous HTTP(S) GET requests; `[parts.rs:is_valid_pdf_file]` reads existing PDF headers; `[parts.rs:write_file_atomically]` creates `out_dir` (`fs::create_dir_all`), creates/syncs a temporary file, and atomically persists `<out_dir>/<lcsc>.pdf`.
 
 ## Verification

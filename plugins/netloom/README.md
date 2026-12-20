@@ -10,6 +10,16 @@ Ensure the `netloom` CLI binary is installed on your `PATH`:
 cargo install --path crates/netloom-cli
 ```
 
+## Installation (Project-Local)
+
+Run `netloom agents install` from the root of any hardware project directory (or pass `--dir <PATH>`):
+
+```bash
+netloom agents install
+```
+
+This writes the 4 Antigravity-native plugin files (`plugin.json`, `mcp_config.json`, `assets/logo.svg`, and `skills/netloom/SKILL.md`) into `.agents/plugins/netloom/` so Antigravity loads `netloom mcp` only in that workspace. Re-running `netloom agents install` after upgrading `netloom` updates changed files in place.
+
 ## Contents
 
 - `plugin.json` — Antigravity plugin manifest.
