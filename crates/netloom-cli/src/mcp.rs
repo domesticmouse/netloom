@@ -489,7 +489,7 @@ impl NetloomMcpServer {
 impl ServerHandler for NetloomMcpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("netloom", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("netloom", env!("NETLOOM_VERSION")))
             .with_instructions(
                 "Netloom bidirectional circuit-capture MCP server. Call `describe` or `query` to ground entity IDs and revision before `batch` edits, `viewport_state` to read live GUI selection, and `viewport_focus`/`viewport_highlight` to steer the GUI canvas.",
             )
@@ -598,6 +598,7 @@ mod tests {
         let info = server.get_info();
         assert!(info.capabilities.tools.is_some());
         assert_eq!(info.server_info.name, "netloom");
+        assert_eq!(info.server_info.version, env!("NETLOOM_VERSION"));
         assert!(info.instructions.as_deref().is_some_and(|s| !s.is_empty()));
 
         let tools = server.tool_router.list_all();

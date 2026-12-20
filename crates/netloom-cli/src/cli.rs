@@ -8,7 +8,7 @@ use netloom_core::persistence::DEFAULT_CIRCUIT_FILE;
 
 /// Netloom CLI — layout-free circuit capture and KiCad 10 handoff toolkit.
 #[derive(Debug, Parser)]
-#[command(name = "netloom", version, about)]
+#[command(name = "netloom", version = env!("NETLOOM_VERSION"), about)]
 pub struct Cli {
     /// Path to `<circuit>.circuit.yaml` or `<circuit>` stem.
     #[arg(long, global = true, default_value = DEFAULT_CIRCUIT_FILE)]
