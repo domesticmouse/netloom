@@ -219,7 +219,7 @@ impl CircuitStore {
     /// # Errors
     ///
     /// Returns [`CreateCircuitError::CircuitAlreadyExists`] if `<circuit>.circuit.yaml` already
-    /// exists, [`CreateCircuitError::OrphanedSiblings`] if sibling files exist and `adopt_siblings`
+    /// exists, [`CreateCircuitError::ExistingSiblings`] if sibling files exist and `adopt_siblings`
     /// is `false`, or [`CreateCircuitError::Core`] on filesystem or serialization failures.
     pub fn create_circuit(
         &self,
