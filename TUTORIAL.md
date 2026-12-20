@@ -17,9 +17,7 @@ Netloom splits circuit capture into a tight collaborative loop between you and A
 
 Before creating your new project, make sure you have:
 
-1. **The Netloom Antigravity Plugin installed and enabled.**  
-   This registers the `netloom` stdio MCP server (`netloom mcp`) and loads the `netloom` collaborative circuit-capture skill.
-2. **`netloom` and `netloom-gui` binaries on your `PATH`.**  
+1. **`netloom` and `netloom-gui` binaries on your `PATH`.**  
    Verify in a terminal:
    ```bash
    which netloom netloom-gui
@@ -29,6 +27,8 @@ Before creating your new project, make sure you have:
    cargo install --path crates/netloom-cli
    cargo install --path crates/netloom-gui
    ```
+2. **Project-local Netloom Antigravity Plugin (installed in Step 1 via `netloom agents install`).**  
+   This writes `.agents/plugins/netloom/` into your hardware project so Antigravity registers the `netloom` stdio MCP server (`netloom mcp`) and loads the `netloom` circuit-capture skill only for that workspace. Re-run `netloom agents install` anytime after upgrading `netloom` to refresh the plugin files.
 3. **KiCad 10 installed on macOS** (`/Applications/KiCad/KiCad.app`).  
    Netloom uses KiCad 10's standard `.kicad_sym` libraries (`/Applications/KiCad/KiCad.app/Contents/SharedSupport/symbols`) once when locking **Symbol Definitions** into your project's `.symbols.kicad_sym` lockfile. After symbols are locked, your Netloom project opens, renders, runs **ERC**, and exports 100% offline. KiCad 10 is also used downstream for PCB layout and optional independent `kicad-cli` verification.
 4. **Your circuit diagram** (PNG, JPG, PDF, or clear photo of a hand-drawn schematic).
@@ -42,6 +42,7 @@ Create an empty directory for your new module and drop your reference circuit di
 ```bash
 mkdir my-module && cd my-module
 git init
+netloom agents install
 mkdir -p reference
 cp /path/to/your-circuit-diagram.png reference/circuit-diagram.png
 ```
@@ -280,6 +281,9 @@ When you finish, your clean project directory looks like this:
 
 ```text
 my-module/
+├── .agents/
+│   └── plugins/
+│       └── netloom/            # Project-local Antigravity plugin (`netloom agents install`)
 ├── .gitignore
 ├── main.circuit.yaml          # Source of truth (commit to Git)
 ├── main.symbols.kicad_sym     # Flattened KiCad 10 symbol lockfile (commit to Git)

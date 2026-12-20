@@ -240,10 +240,10 @@ fn plugin_manifest_and_mcp_configs_are_valid_and_pass_security_audit() {
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty())
     );
-    assert!(
-        obj.get("version")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
+    assert_eq!(
+        obj.get("version").and_then(Value::as_str),
+        Some(env!("CARGO_PKG_VERSION")),
+        "plugin.json version must stay aligned with CARGO_PKG_VERSION"
     );
 
     let logo_rel = obj
@@ -1032,4 +1032,264 @@ fn phase3_live_agy_verification_gate_over_mcp_stdio() {
     );
 
     client.shutdown();
+}
+
+fn collect_relative_files(root: &Path, current: &Path, out: &mut Vec<String>) {
+    let mut entries: Vec<_> = fs::read_dir(current)
+        .expect("read dir")
+        .map(|e| e.expect("dir entry"))
+        .collect();
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_relative_files(root, &path, out);
+        } else {
+            let rel = path
+                .strip_prefix(root)
+                .expect("strip prefix")
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(rel);
+        }
+    }
+}
+
+fn run_agents_install_json(project_dir: &Path, path_override: Option<&str>) -> Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_netloom"));
+    cmd.args([
+        "agents",
+        "install",
+        "--dir",
+        project_dir.to_str().unwrap(),
+        "--output-format",
+        "json",
+    ]);
+    if let Some(p) = path_override {
+        cmd.env("PATH", p);
+    }
+    let output = cmd.output().expect("run netloom agents install");
+    assert!(
+        output.status.success(),
+        "netloom agents install failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("valid JSON output")
+}
+
+#[test]
+fn agents_install_writes_identical_bundle_and_is_idempotent() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let project_dir = TempDir::new().expect("temp project dir");
+
+    // 1. First install -> all 4 Antigravity-native files created.
+    let parsed = run_agents_install_json(project_dir.path(), Some(""));
+    assert_eq!(parsed["plugin_name"], "netloom");
+    assert_eq!(parsed["plugin_version"], env!("CARGO_PKG_VERSION"));
+    assert!(
+        parsed["warnings"].as_array().is_some_and(|w| !w.is_empty()),
+        "expected PATH warning when PATH is empty: {parsed}"
+    );
+
+    // Recursive set-equality against plugins/netloom/ excluding repo-only README.md and Claude's .mcp.json.
+    let excluded: HashSet<&str> = ["README.md", ".mcp.json"].into_iter().collect();
+    let mut expected_files = Vec::new();
+    collect_relative_files(&plugin_dir(), &plugin_dir(), &mut expected_files);
+    expected_files.retain(|rel| !excluded.contains(rel.as_str()));
+    expected_files.sort();
+
+    let installed_root = project_dir.path().join(".agents/plugins/netloom");
+    let mut installed_files = Vec::new();
+    collect_relative_files(&installed_root, &installed_root, &mut installed_files);
+    installed_files.sort();
+    assert_eq!(installed_files, expected_files);
+
+    let reported_files = parsed["files"].as_array().expect("files array");
+    assert_eq!(reported_files.len(), expected_files.len());
+    for entry in reported_files {
+        let rel = entry["path"].as_str().expect("file path");
+        assert_eq!(entry["status"], "created", "expected created for {rel}");
+        let installed_path = installed_root.join(rel);
+        assert_eq!(
+            fs::read(&installed_path).expect("read installed asset"),
+            fs::read(plugin_dir().join(rel)).expect("read source asset"),
+            "byte-for-byte parity failed for {rel}"
+        );
+        let mode = fs::metadata(&installed_path)
+            .expect("installed metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o644, "expected 0o644 permissions for {rel}");
+    }
+    assert_mcp_config_passes_security_audit(&installed_root.join("mcp_config.json"));
+
+    // 2. Second install -> all files unchanged.
+    let rerun_json = run_agents_install_json(project_dir.path(), None);
+    for entry in rerun_json["files"].as_array().expect("files array") {
+        assert_eq!(entry["status"], "unchanged");
+    }
+
+    // 3. Modify SKILL.md -> only SKILL.md is updated and restored to match plugins/netloom/.
+    let skill_dest = installed_root.join("skills/netloom/SKILL.md");
+    fs::write(&skill_dest, b"stale skill content\n").expect("mutate SKILL.md");
+    let update_json = run_agents_install_json(project_dir.path(), None);
+    for entry in update_json["files"].as_array().expect("files array") {
+        let rel = entry["path"].as_str().expect("path");
+        let expected_status = if rel == "skills/netloom/SKILL.md" {
+            "updated"
+        } else {
+            "unchanged"
+        };
+        assert_eq!(entry["status"], expected_status);
+    }
+    assert_eq!(
+        fs::read(&skill_dest).expect("read restored SKILL.md"),
+        fs::read(plugin_dir().join("skills/netloom/SKILL.md")).expect("read source SKILL.md")
+    );
+}
+
+#[test]
+fn agents_install_replaces_symlink_without_following_target() {
+    use std::os::unix::fs::symlink;
+
+    let project_dir = TempDir::new().expect("temp project dir");
+    let outside_dir = TempDir::new().expect("outside dir");
+    let sentinel = outside_dir.path().join("sentinel.json");
+    fs::write(&sentinel, b"DO NOT TOUCH").expect("write sentinel");
+
+    let installed_root = project_dir.path().join(".agents/plugins/netloom");
+    fs::create_dir_all(&installed_root).expect("create installed root");
+    symlink(&sentinel, installed_root.join("plugin.json")).expect("create leaf symlink");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_netloom"))
+        .args([
+            "agents",
+            "install",
+            "--dir",
+            project_dir.path().to_str().unwrap(),
+            "--output-format",
+            "json",
+        ])
+        .output()
+        .expect("run netloom agents install");
+    assert!(
+        output.status.success(),
+        "expected success replacing leaf symlink: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read(&sentinel).expect("read sentinel"),
+        b"DO NOT TOUCH",
+        "sentinel target outside project must remain untouched"
+    );
+    let dest = installed_root.join("plugin.json");
+    assert!(
+        !fs::symlink_metadata(&dest)
+            .expect("symlink metadata")
+            .file_type()
+            .is_symlink(),
+        "plugin.json must now be a regular file"
+    );
+    assert_eq!(
+        fs::read(&dest).expect("read installed plugin.json"),
+        fs::read(plugin_dir().join("plugin.json")).expect("read source plugin.json")
+    );
+
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    let plugin_entry = parsed["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .find(|f| f["path"] == "plugin.json")
+        .expect("plugin.json entry");
+    assert_eq!(plugin_entry["status"], "updated");
+
+    // Symlinking the managed plugin root itself must fail with zero writes to target.
+    let project_dir2 = TempDir::new().expect("temp project dir 2");
+    let external_root = TempDir::new().expect("external root");
+    let plugins_dir = project_dir2.path().join(".agents/plugins");
+    fs::create_dir_all(&plugins_dir).expect("create .agents/plugins");
+    symlink(external_root.path(), plugins_dir.join("netloom")).expect("symlink plugin root");
+
+    let root_fail = Command::new(env!("CARGO_BIN_EXE_netloom"))
+        .args([
+            "agents",
+            "install",
+            "--dir",
+            project_dir2.path().to_str().unwrap(),
+        ])
+        .output()
+        .expect("run agents install on symlinked root");
+    assert!(!root_fail.status.success());
+    assert!(!external_root.path().join("plugin.json").exists());
+}
+
+#[test]
+fn agents_install_errors_and_output_formats() {
+    let temp = TempDir::new().expect("tempdir");
+
+    // Missing directory fails with stderr diagnostic.
+    let missing = temp.path().join("does_not_exist");
+    let fail_missing = Command::new(env!("CARGO_BIN_EXE_netloom"))
+        .args(["agents", "install", "--dir", missing.to_str().unwrap()])
+        .output()
+        .expect("run on missing dir");
+    assert!(!fail_missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&fail_missing.stderr).contains("does not exist"),
+        "expected missing dir error on stderr"
+    );
+
+    // Regular file passed to --dir fails with stderr diagnostic.
+    let file_path = temp.path().join("not_a_dir");
+    fs::write(&file_path, b"hello").expect("write file");
+    let fail_file = Command::new(env!("CARGO_BIN_EXE_netloom"))
+        .args(["agents", "install", "--dir", file_path.to_str().unwrap()])
+        .output()
+        .expect("run on file");
+    assert!(!fail_file.status.success());
+    assert!(
+        String::from_utf8_lossy(&fail_file.stderr).contains("not a directory"),
+        "expected not-a-directory error on stderr"
+    );
+
+    // JSONL emits a single parseable JSON line.
+    let proj = TempDir::new().expect("temp project");
+    let jsonl_out = Command::new(env!("CARGO_BIN_EXE_netloom"))
+        .args([
+            "agents",
+            "install",
+            "--dir",
+            proj.path().to_str().unwrap(),
+            "--output-format",
+            "jsonl",
+        ])
+        .output()
+        .expect("run jsonl");
+    assert!(jsonl_out.status.success());
+    let jsonl_str = String::from_utf8(jsonl_out.stdout).expect("utf8 jsonl");
+    let lines: Vec<&str> = jsonl_str.lines().collect();
+    assert_eq!(lines.len(), 1, "jsonl must emit exactly one line");
+    let line_json: Value = serde_json::from_str(lines[0]).expect("valid jsonl line");
+    assert!(line_json["install_dir"].is_string());
+    assert_eq!(line_json["files"].as_array().map(Vec::len), Some(4));
+
+    // Text output prints destination path and reload hint.
+    let text_out = Command::new(env!("CARGO_BIN_EXE_netloom"))
+        .args([
+            "agents",
+            "install",
+            "--dir",
+            proj.path().to_str().unwrap(),
+            "--output-format",
+            "text",
+        ])
+        .output()
+        .expect("run text");
+    assert!(text_out.status.success());
+    let text_str = String::from_utf8(text_out.stdout).expect("utf8 text");
+    assert!(text_str.contains(".agents/plugins/netloom"));
+    assert!(text_str.contains("Reload or reopen"));
 }
