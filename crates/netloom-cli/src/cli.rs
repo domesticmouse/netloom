@@ -8,7 +8,7 @@ use netloom_core::persistence::DEFAULT_CIRCUIT_FILE;
 
 /// Netloom CLI — layout-free circuit capture and KiCad 10 handoff toolkit.
 #[derive(Debug, Parser)]
-#[command(name = "netloom", version, about)]
+#[command(name = "netloom", version = netloom_build_info::DISPLAY_VERSION, about)]
 pub struct Cli {
     /// Path to `<circuit>.circuit.yaml` or `<circuit>` stem.
     #[arg(long, global = true, default_value = DEFAULT_CIRCUIT_FILE)]
@@ -96,7 +96,7 @@ pub enum Command {
     Export(ExportArgs),
     /// Initialize a new `<circuit>.circuit.yaml` and `<circuit>.symbols.kicad_sym` without overwriting existing files.
     Init(InitArgs),
-    /// Start the stdio MCP server (`rmcp`) exposing all 13 dual-mode Netloom tools.
+    /// Start the stdio MCP server (`rmcp`) exposing the Netloom MCP tools.
     Mcp,
     /// Search the JLCPCB/LCSC SMD parts catalog and cache datasheets locally.
     Parts(PartsArgs),

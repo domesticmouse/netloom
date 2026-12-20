@@ -2,8 +2,8 @@
 //!
 //! Spawns the real `netloom mcp` binary over `stdin`/`stdout`/`stderr` pipes to verify:
 //! - Strict `stdout` purity (every stdout line is a valid JSON-RPC 2.0 frame; all `tracing` logs go to `stderr`).
-//! - `tools/list` schema completeness for all 13 tools (`inputSchema` and `outputSchema`).
-//! - Headless round-trips for all 13 tools (including non-fatal `gui_not_running` on viewport tools
+//! - `tools/list` schema completeness for all MCP tools (`inputSchema` and `outputSchema`).
+//! - Headless round-trips for all MCP tools (including non-fatal `gui_not_running` on viewport tools
 //!   and `isError: true` structured domain errors for `CONFLICT`, `NOT_FOUND`, `QUERY`, `VALIDATION`,
 //!   and not-yet-implemented `export`).
 //! - Live `AF_UNIX` IPC GUI round-trips (`mode: "ipc"`, `batch` + `save`, `viewport_state`,
@@ -41,6 +41,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const EXPECTED_TOOLS: &[&str] = &[
+    "init",
     "describe",
     "query",
     "check",
@@ -635,18 +636,33 @@ fn mcp_stdio_tools_list_stdout_purity_and_headless_roundtrips() {
         &[],
     );
 
-    // 1. Handshake
+    // 1. Handshake & version parity with `netloom --version`
     let init = client.initialize();
     assert_eq!(init["serverInfo"]["name"], "netloom");
+    let server_version = init["serverInfo"]["version"]
+        .as_str()
+        .expect("serverInfo.version");
+    assert!(server_version.starts_with(env!("CARGO_PKG_VERSION")));
+    let cli_version_out = Command::new(env!("CARGO_BIN_EXE_netloom"))
+        .arg("--version")
+        .output()
+        .expect("run netloom --version");
+    assert!(cli_version_out.status.success());
+    let cli_version = String::from_utf8_lossy(&cli_version_out.stdout);
+    assert_eq!(format!("netloom {server_version}"), cli_version.trim());
     assert!(init["capabilities"]["tools"].is_object());
 
-    // 2. tools/list schema completeness for all 13 tools
+    // 2. tools/list schema completeness for all MCP tools
     let list_resp = client.request("tools/list", json!({}));
     assert!(list_resp.get("error").is_none());
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 13, "must expose exactly 13 MCP tools");
+    assert_eq!(
+        tools.len(),
+        EXPECTED_TOOLS.len(),
+        "must expose all expected MCP tools"
+    );
     for expected in EXPECTED_TOOLS {
         let tool = tools
             .iter()
@@ -1092,6 +1108,134 @@ fn mcp_stdio_live_af_unix_ipc_roundtrip() {
     let vp_clear = client.call_tool("viewport_highlight", json!({ "clear": true }));
     assert_eq!(vp_clear["isError"], false);
     assert_eq!(vp_clear["structuredContent"]["data"]["cleared"], true);
+
+    let (status, stderr) = client.close_and_collect_stderr();
+    assert!(status.success(), "netloom mcp exited non-zero: {stderr}");
+}
+
+#[test]
+fn mcp_stdio_pure_mcp_init_and_symbol_refresh_auto_init_round_trips() {
+    let tmp = TempDir::new().expect("tempdir");
+    let sock_dir = tempfile::Builder::new()
+        .prefix("nl-mcp-init-")
+        .tempdir_in("/tmp")
+        .expect("short tmp socket dir");
+    let closed_sock = sock_dir.path().join("no-gui.sock");
+    let default_circuit = tmp.path().join("default.circuit.yaml");
+
+    let mut client = McpStdioClient::spawn(&default_circuit, &closed_sock, &[], &["--headless"]);
+    client.initialize();
+
+    let custom_sym = json!({
+        "symbol_id": "Custom:TestRes",
+        "reference_prefix": "R",
+        "value": "10k",
+        "units": [{
+            "unit_number": 1,
+            "pins": [
+                { "number": "1", "name": "~", "electrical_type": "passive" },
+                { "number": "2", "name": "~", "electrical_type": "passive" }
+            ]
+        }]
+    });
+
+    // CUJ 1: init -> symbol_refresh -> describe
+    let cuj1_stem = tmp.path().join("cuj1_board");
+    let init_res = client.call_tool(
+        "init",
+        json!({ "circuit": cuj1_stem.display().to_string() }),
+    );
+    assert_eq!(init_res["isError"], false);
+    assert_eq!(init_res["structuredContent"]["ok"], true);
+    assert_eq!(init_res["structuredContent"]["data"]["name"], "cuj1_board");
+
+    let refresh_res = client.call_tool(
+        "symbol_refresh",
+        json!({
+            "circuit": cuj1_stem.display().to_string(),
+            "custom_symbols": [custom_sym.clone()]
+        }),
+    );
+    assert_eq!(refresh_res["isError"], false);
+
+    let desc_res = client.call_tool(
+        "describe",
+        json!({ "circuit": cuj1_stem.display().to_string() }),
+    );
+    assert_eq!(desc_res["isError"], false);
+    assert_eq!(desc_res["structuredContent"]["meta"]["revision"], 0);
+
+    // CUJ 2: symbol_refresh before init on a new path auto-initializes .circuit.yaml
+    let cuj2_stem = tmp.path().join("cuj2_auto");
+    let auto_res = client.call_tool(
+        "symbol_refresh",
+        json!({
+            "circuit": cuj2_stem.display().to_string(),
+            "custom_symbols": [custom_sym]
+        }),
+    );
+    assert_eq!(auto_res["isError"], false);
+    assert!(tmp.path().join("cuj2_auto.circuit.yaml").exists());
+    assert!(tmp.path().join("cuj2_auto.symbols.kicad_sym").exists());
+
+    let auto_desc = client.call_tool(
+        "describe",
+        json!({ "circuit": cuj2_stem.display().to_string() }),
+    );
+    assert_eq!(auto_desc["isError"], false);
+    assert_eq!(auto_desc["structuredContent"]["meta"]["revision"], 0);
+
+    // CUJ 2 failure guard: failing symbol_refresh writes neither file
+    let fail_stem = tmp.path().join("cuj2_fail");
+    let fail_res = client.call_tool(
+        "symbol_refresh",
+        json!({
+            "circuit": fail_stem.display().to_string(),
+            "requested_symbols": ["MissingLib:NoSuchPart"]
+        }),
+    );
+    assert_eq!(fail_res["isError"], true);
+    assert!(!tmp.path().join("cuj2_fail.circuit.yaml").exists());
+    assert!(!tmp.path().join("cuj2_fail.symbols.kicad_sym").exists());
+
+    // CUJ 3: pre-existing sibling -> CONFLICT with MCP adopt: true hint -> retry with adopt: true
+    let cuj3_stem = tmp.path().join("cuj3_adopt");
+    fs::write(
+        tmp.path().join("cuj3_adopt.symbols.kicad_sym"),
+        "(kicad_symbol_lib)\n",
+    )
+    .expect("seed orphan lockfile");
+    let conflict = client.call_tool(
+        "init",
+        json!({ "circuit": cuj3_stem.display().to_string() }),
+    );
+    assert_eq!(conflict["isError"], true);
+    assert_eq!(conflict["structuredContent"]["error"]["code"], "CONFLICT");
+    let msg = conflict["structuredContent"]["error"]["message"]
+        .as_str()
+        .expect("conflict message");
+    assert!(
+        msg.contains("adopt: true"),
+        "expected MCP adopt hint: {msg}"
+    );
+    assert!(!msg.contains("netloom "), "unexpected CLI hint: {msg}");
+
+    let adopted = client.call_tool(
+        "init",
+        json!({ "circuit": cuj3_stem.display().to_string(), "adopt": true }),
+    );
+    assert_eq!(adopted["isError"], false);
+    assert_eq!(
+        adopted["structuredContent"]["data"]["created_symbols"],
+        false
+    );
+    assert_eq!(
+        adopted["structuredContent"]["data"]["adopted_siblings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     let (status, stderr) = client.close_and_collect_stderr();
     assert!(status.success(), "netloom mcp exited non-zero: {stderr}");

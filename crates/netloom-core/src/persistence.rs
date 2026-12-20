@@ -380,25 +380,28 @@ impl CircuitStore {
         F: FnOnce(&mut Circuit, &mut SymbolLibrary) -> Result<(T, PersistCircuit), CoreError>,
     {
         let _guard = self.acquire_exclusive_lock()?;
-        let mut circuit = match self.load_circuit_unlocked() {
-            Ok(c) => c,
+        let (mut circuit, circuit_was_missing) = match self.load_circuit_unlocked() {
+            Ok(c) => (c, false),
             Err(CoreError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
-                Circuit::new(self.paths.circuit_name())
+                (Circuit::new(self.paths.circuit_name()), true)
             }
             Err(err) => return Err(err),
         };
         let mut symbols = self.load_symbol_library_unlocked()?;
 
         let (result, persist) = f(&mut circuit, &mut symbols)?;
+        if persist.symbols {
+            let content = symbols.to_kicad_sym();
+            atomic_write(&self.paths.symbols_kicad_sym, content.as_bytes())?;
+            if circuit_was_missing && !persist.circuit {
+                self.save_circuit_unlocked(&circuit)?;
+            }
+        }
         if persist.circuit {
             self.save_circuit_unlocked(&circuit)?;
             if !persist.symbols && !self.paths.symbols_kicad_sym.exists() {
                 atomic_write(&self.paths.symbols_kicad_sym, EMPTY_SYMBOL_LIB.as_bytes())?;
             }
-        }
-        if persist.symbols {
-            let content = symbols.to_kicad_sym();
-            atomic_write(&self.paths.symbols_kicad_sym, content.as_bytes())?;
         }
         Ok(result)
     }
@@ -631,6 +634,67 @@ mod tests {
             bad_store.transact_with_symbols(|_, _| Ok(((), PersistCircuit::default()))),
             Err(CoreError::Io(_))
         ));
+    }
+
+    #[test]
+    fn transact_with_symbols_auto_inits_missing_circuit_only_when_persisting_symbols() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Failing / non-persisting symbols transaction on a missing circuit writes neither file.
+        let noop_store = CircuitStore::new(dir.path().join("noop_tx/envelope"));
+        noop_store
+            .transact_with_symbols(|_circuit, _syms| Ok(((), PersistCircuit::default())))
+            .unwrap();
+        assert!(!noop_store.paths().circuit_yaml.exists());
+        assert!(!noop_store.paths().symbols_kicad_sym.exists());
+
+        // 2. Persisting symbols on a missing circuit writes both .symbols.kicad_sym and .circuit.yaml.
+        let sym_store = CircuitStore::new(dir.path().join("sym_tx/envelope"));
+        sym_store
+            .transact_with_symbols(|_circuit, syms| {
+                *syms = sample_library();
+                Ok((
+                    (),
+                    PersistCircuit {
+                        circuit: false,
+                        symbols: true,
+                    },
+                ))
+            })
+            .unwrap();
+        assert!(sym_store.paths().symbols_kicad_sym.exists());
+        assert!(sym_store.paths().circuit_yaml.exists());
+        let loaded = sym_store.load_circuit().unwrap();
+        assert_eq!(loaded.name, "envelope");
+        assert_eq!(loaded.revision, 0);
+        assert!(
+            sym_store
+                .load_symbol_library()
+                .unwrap()
+                .symbols
+                .contains_key("Custom:TestPart")
+        );
+
+        // 3. When .circuit.yaml already exists, persist.symbols=true with persist.circuit=false
+        //    must NOT overwrite .circuit.yaml.
+        let original_yaml = fs::read_to_string(&sym_store.paths().circuit_yaml).unwrap();
+        sym_store
+            .transact_with_symbols(|circuit, syms| {
+                circuit.revision = 99;
+                *syms = sample_library();
+                Ok((
+                    (),
+                    PersistCircuit {
+                        circuit: false,
+                        symbols: true,
+                    },
+                ))
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&sym_store.paths().circuit_yaml).unwrap(),
+            original_yaml
+        );
     }
 
     #[test]

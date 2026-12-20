@@ -26,13 +26,15 @@ Implementation sources for the `netloom` binary crate (`crates/netloom-cli`, `[[
     - `[cli.rs:Command::Viewport]` (`[cli.rs:ViewportArgs]`, `[cli.rs:ViewportSubcommand]`, `[cli.rs:ViewportFocusArgs]`, `[cli.rs:ViewportHighlightArgs]`): `viewport state | focus <target> | highlight <targets>... | clear`.
 - **Dual-Mode & Headless Dispatcher (`dispatch.rs`)**:
   - `[dispatch.rs:DispatchOptions]`: `{ force_headless: bool, ipc_socket: Option<PathBuf> }`.
+  - `[dispatch.rs:InitHintMode]`, `[dispatch.rs:execute_init]`: Shared headless initialization helper used by CLI `netloom init` and MCP `init` with transport-specific sibling-conflict hints.
   - `[dispatch.rs:dispatch_dual_mode]`: Routes `Request` over `AF_UNIX` IPC on Unix with headless fallback.
-  - `[dispatch.rs:dispatch_headless]`: Executes `Request` directly against `netloom_core::CircuitStore` on disk.
+  - `[dispatch.rs:dispatch_headless]`: Validates paths via `CircuitStore::try_new` and executes `Request` directly against `netloom_core::CircuitStore` on disk.
 - **MCP Server (`mcp.rs`)**:
-  - `[mcp.rs:NetloomMcpServer]`, `[mcp.rs:NetloomMcpServer::new]`, `[mcp.rs:NetloomMcpServer::get_info]`: `rmcp::ServerHandler` advertising tools capability and `Implementation::new("netloom", env!("CARGO_PKG_VERSION"))`.
+  - `[mcp.rs:NetloomMcpServer]`, `[mcp.rs:NetloomMcpServer::new]`, `[mcp.rs:NetloomMcpServer::get_info]`: `rmcp::ServerHandler` advertising tools capability and `Implementation::new("netloom", netloom_build_info::DISPLAY_VERSION)`.
   - `[mcp.rs:run_mcp_server]`: Runs `NetloomMcpServer` over `rmcp::transport::stdio()` on a multi-threaded Tokio runtime.
   - `[mcp.rs:response_to_call_tool_result]`: Converts `&Response` to `CallToolResult`.
-  - Registered MCP tools (13 total, all declaring `output_schema = schema_for_output::<Response>()`):
+  - Registered MCP tools (14 total, all declaring `output_schema = schema_for_output::<Response>()`):
+    - `init` (`[mcp.rs:NetloomMcpServer::init]`, `[mcp.rs:InitParams]`)
     - `describe` (`[mcp.rs:NetloomMcpServer::describe]`, `[mcp.rs:DescribeParams]`)
     - `query` (`[mcp.rs:NetloomMcpServer::query]`, `[mcp.rs:QueryParams]`)
     - `check` (`[mcp.rs:NetloomMcpServer::check]`, `[mcp.rs:CircuitOnlyParams]`)
