@@ -12,6 +12,16 @@ description: >-
 
 Drive `netloom mcp` alongside a live `netloom-gui` window (or seamlessly headless when the GUI is closed) so the human directs, arranges **Sheet Layout**, and inspects while you construct, source, validate, and explain the **Circuit**.
 
+## 0. Bootstrap a New Circuit (When Starting from Scratch)
+
+When creating a new **Circuit** that does not yet exist on disk:
+
+1. Call `init` with an absolute `circuit` path (in shared long-lived MCP sessions, omitting `circuit` targets the server's startup CWD) to create `<circuit>.circuit.yaml` and `<circuit>.symbols.kicad_sym` locally.
+2. If `init` returns `CONFLICT` due to pre-existing sibling files (`.symbols.kicad_sym` or `.layout.yaml`), re-run `init` with `adopt: true` to preserve them.
+3. Calling `symbol_refresh` before `init` on a new path also auto-initializes `<circuit>.circuit.yaml` once symbol resolution succeeds.
+
+**Done when:** `<circuit>.circuit.yaml` and `<circuit>.symbols.kicad_sym` exist on disk and `describe` succeeds.
+
 ## 1. Inspect Live Context First
 
 When the human asks about *"this"*, *"the selected component"*, *"the highlighted component/net"*, or anything currently visible in `netloom-gui`:
@@ -96,6 +106,7 @@ Use canonical Netloom domain terms in all prose, **Review Pins**, and **ERC Waiv
 
 | Tool | Role |
 | --- | --- |
+| `init` | Initialize a new **Circuit** and symbol lockfile on disk (supports `adopt: true`) |
 | `describe`, `query` | Read **Circuit** summary or run read-only SQL on `:memory:` projection |
 | `batch`, `save` | Atomic multi-op mutation (with `expected_revision`) and disk persistence |
 | `check`, `export` | Deterministic **ERC** verification and KiCad 10 / JLCPCB BOM handoff |

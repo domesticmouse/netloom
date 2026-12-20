@@ -13,7 +13,7 @@ use netloom_gui::session::DocumentSession;
 #[derive(Debug, Parser)]
 #[command(
     name = "netloom-gui",
-    version,
+    version = netloom_build_info::DISPLAY_VERSION,
     about = "Native macOS RTS interactive schematic viewer and Sheet Layout editor for Netloom"
 )]
 struct Cli {

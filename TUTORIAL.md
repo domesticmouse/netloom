@@ -75,7 +75,7 @@ Because `netloom-gui` requires `<circuit>.circuit.yaml` to exist before opening 
   netloom init
   ```
   *(Or pass a custom stem such as `netloom --circuit my_module.circuit.yaml init`. `netloom init` never overwrites an existing `.circuit.yaml`; if pre-existing sibling files like `.symbols.kicad_sym` or `.layout.yaml` are present, pass `--adopt` to preserve them.)*
-- **Option B — Start headless, open the GUI later:** Skip `netloom init`. Antigravity's first `batch` call automatically initializes `main.circuit.yaml` and `main.symbols.kicad_sym` on disk, and you can launch `netloom-gui` right after. (Note: `symbol_refresh` alone writes only `main.symbols.kicad_sym`; if you run `symbol_refresh` before `batch` and want to open `netloom-gui` first, run `netloom init --adopt`.)
+- **Option B — Start purely via MCP, open the GUI later:** Skip `netloom init` in the shell. Antigravity can call MCP `init` directly (or start with `symbol_refresh` or `batch`, both of which auto-initialize `main.circuit.yaml` and `main.symbols.kicad_sym` on disk once they succeed), and you can launch `netloom-gui` right after.
 
 ---
 

@@ -4382,11 +4382,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "netloom-build-info"
+version = "0.1.0"
+
+[[package]]
 name = "netloom-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "netloom-build-info",
  "netloom-core",
  "rmcp",
  "schemars",
@@ -4428,6 +4433,7 @@ dependencies = [
  "futures-channel",
  "futures-lite",
  "gpui-kit",
+ "netloom-build-info",
  "netloom-core",
  "notify-debouncer-mini",
  "open",

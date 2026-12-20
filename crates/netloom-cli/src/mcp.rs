@@ -1,11 +1,11 @@
 //! Bidirectional stdio MCP server (`netloom mcp`) built on the official `rmcp` SDK.
 //!
-//! Isolates `rmcp` and `tokio` strictly to `netloom-cli`. All 13 tools route through
-//! `dispatch_dual_mode()` (or `PartsClient` for network-optional parts lookup), enforce
-//! strict `stdout` purity (newline-delimited JSON-RPC 2.0 on `stdout`; `tracing_subscriber`
-//! exclusively on `stderr`), and return structured `CallToolResult` values with concise
-//! LLM-readable `content` text, `schemars`-backed `structuredContent`, and `isError: true`
-//! for domain/validation failures.
+//! Isolates `rmcp` and `tokio` strictly to `netloom-cli`. Dual-mode tools route through
+//! `dispatch_dual_mode()` (with local headless `init` and `PartsClient` for network-optional
+//! parts lookup), enforce strict `stdout` purity (newline-delimited JSON-RPC 2.0 on `stdout`;
+//! `tracing_subscriber` exclusively on `stderr`), and return structured `CallToolResult` values
+//! with concise LLM-readable `content` text, `schemars`-backed `structuredContent`, and
+//! `isError: true` for domain/validation failures.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -28,7 +28,7 @@ use serde_json::json;
 use tracing_subscriber::EnvFilter;
 
 use crate::cli::{OutputFormat, ResolvedPreset};
-use crate::dispatch::{DispatchOptions, dispatch_dual_mode};
+use crate::dispatch::{DispatchOptions, InitHintMode, dispatch_dual_mode, execute_init};
 use crate::format::format_response;
 use crate::parts::{DEFAULT_SEARCH_LIMIT, PartsClient, PartsConfig, into_response};
 
@@ -40,6 +40,19 @@ const fn default_search_limit() -> usize {
 
 fn default_datasheets_dir() -> String {
     DEFAULT_DATASHEETS_DIR.to_owned()
+}
+
+/// Parameters for the `init` tool.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct InitParams {
+    /// Optional path to `<circuit>.circuit.yaml` or `<circuit>` stem (defaults to server `--circuit`;
+    /// pass an absolute path in shared long-lived MCP sessions).
+    #[serde(default)]
+    pub circuit: Option<String>,
+    /// When `true`, preserve pre-existing sibling files (`.symbols.kicad_sym`, `.layout.yaml`)
+    /// if `<circuit>.circuit.yaml` is missing.
+    #[serde(default)]
+    pub adopt: bool,
 }
 
 /// Parameters for tools that only accept an optional board path override (`check`, `save`, `viewport_state`).
@@ -190,7 +203,7 @@ pub struct ViewportHighlightParams {
     pub clear: bool,
 }
 
-/// MCP server handler exposing all 13 dual-mode Netloom tools over `stdio`.
+/// MCP server handler exposing the Netloom MCP tools over `stdio`.
 #[derive(Clone)]
 pub struct NetloomMcpServer {
     default_circuit: PathBuf,
@@ -234,6 +247,31 @@ impl NetloomMcpServer {
 
 #[tool_router]
 impl NetloomMcpServer {
+    /// Initializes a new `<circuit>.circuit.yaml` and `<circuit>.symbols.kicad_sym` locally on disk.
+    #[tool(
+        name = "init",
+        description = "Initialize a new <circuit>.circuit.yaml and <circuit>.symbols.kicad_sym locally on disk (always headless; does not open or switch an already-running netloom-gui window). Pass an absolute circuit path in shared long-lived MCP sessions, and set adopt=true to preserve pre-existing sibling files.",
+        output_schema = schema_for_output::<Response>(),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    async fn init(&self, Parameters(params): Parameters<InitParams>) -> CallToolResult {
+        let circuit_path = self.resolve_circuit(params.circuit.as_deref());
+        let adopt = params.adopt;
+        let response = match tokio::task::spawn_blocking(move || {
+            execute_init(&circuit_path, adopt, InitHintMode::Mcp)
+        })
+        .await
+        {
+            Ok(resp) => resp,
+            Err(err) => internal_join_error(&err),
+        };
+        response_to_call_tool_result(&response)
+    }
+
     /// Progressive-discovery summary of the Circuit (Blocks, Components, Sourcing, Nets, Review Pins).
     #[tool(
         name = "describe",
@@ -489,9 +527,12 @@ impl NetloomMcpServer {
 impl ServerHandler for NetloomMcpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("netloom", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new(
+                "netloom",
+                netloom_build_info::DISPLAY_VERSION,
+            ))
             .with_instructions(
-                "Netloom bidirectional circuit-capture MCP server. Call `describe` or `query` to ground entity IDs and revision before `batch` edits, `viewport_state` to read live GUI selection, and `viewport_focus`/`viewport_highlight` to steer the GUI canvas.",
+                "Netloom bidirectional circuit-capture MCP server. Call `init` to create a new Circuit on disk, `describe` or `query` to ground entity IDs and revision before `batch` edits, `viewport_state` to read live GUI selection, and `viewport_focus`/`viewport_highlight` to steer the GUI canvas.",
             )
     }
 }
@@ -573,6 +614,7 @@ mod tests {
     use serde_json::Value;
 
     const EXPECTED_TOOL_NAMES: &[&str] = &[
+        "init",
         "describe",
         "query",
         "check",
@@ -589,7 +631,7 @@ mod tests {
     ];
 
     #[test]
-    fn server_info_and_tool_router_expose_all_13_tools_with_schemas() {
+    fn server_info_and_tool_router_expose_all_tools_with_schemas() {
         let server = NetloomMcpServer::new(
             PathBuf::from("main.circuit.yaml"),
             DispatchOptions::default(),
@@ -598,10 +640,14 @@ mod tests {
         let info = server.get_info();
         assert!(info.capabilities.tools.is_some());
         assert_eq!(info.server_info.name, "netloom");
+        assert_eq!(
+            info.server_info.version,
+            netloom_build_info::DISPLAY_VERSION
+        );
         assert!(info.instructions.as_deref().is_some_and(|s| !s.is_empty()));
 
         let tools = server.tool_router.list_all();
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), EXPECTED_TOOL_NAMES.len());
 
         for expected in EXPECTED_TOOL_NAMES {
             let tool = tools
@@ -733,5 +779,64 @@ mod tests {
         assert_eq!(res2.is_error, Some(true));
         let second_ptr = std::ptr::from_ref(server.parts_client.get().unwrap());
         assert_eq!(first_ptr, second_ptr, "PartsClient instance must be reused");
+    }
+
+    #[test]
+    fn mcp_init_creates_circuit_and_handles_sibling_adoption() {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = NetloomMcpServer::new(
+            dir.path().join("default.circuit.yaml"),
+            DispatchOptions::default(),
+        );
+
+        // 1. Fresh creation
+        let fresh_stem = dir.path().join("envelope-follower");
+        let created = rt.block_on(server.init(Parameters(InitParams {
+            circuit: Some(fresh_stem.display().to_string()),
+            adopt: false,
+        })));
+        assert_eq!(created.is_error, Some(false));
+        let structured = created.structured_content.as_ref().unwrap();
+        assert_eq!(structured["ok"], true);
+        assert_eq!(structured["data"]["name"], "envelope-follower");
+        assert_eq!(structured["data"]["created_symbols"], true);
+        assert!(dir.path().join("envelope-follower.circuit.yaml").exists());
+        assert!(
+            dir.path()
+                .join("envelope-follower.symbols.kicad_sym")
+                .exists()
+        );
+
+        // 2. Pre-existing sibling returns CONFLICT with MCP-native adopt: true hint
+        let orphan_stem = dir.path().join("orphan");
+        std::fs::write(
+            dir.path().join("orphan.symbols.kicad_sym"),
+            "(kicad_symbol_lib)\n",
+        )
+        .unwrap();
+        let conflict = rt.block_on(server.init(Parameters(InitParams {
+            circuit: Some(orphan_stem.display().to_string()),
+            adopt: false,
+        })));
+        assert_eq!(conflict.is_error, Some(true));
+        let err = &conflict.structured_content.as_ref().unwrap()["error"];
+        assert_eq!(err["code"], "CONFLICT");
+        let msg = err["message"].as_str().unwrap();
+        assert!(msg.contains("adopt: true"), "expected MCP hint: {msg}");
+        assert!(!msg.contains("netloom "), "unexpected CLI hint: {msg}");
+
+        // 3. Retry with adopt=true succeeds
+        let adopted = rt.block_on(server.init(Parameters(InitParams {
+            circuit: Some(orphan_stem.display().to_string()),
+            adopt: true,
+        })));
+        assert_eq!(adopted.is_error, Some(false));
+        let adopted_data = &adopted.structured_content.as_ref().unwrap()["data"];
+        assert_eq!(adopted_data["created_symbols"], false);
+        assert_eq!(
+            adopted_data["adopted_siblings"].as_array().unwrap().len(),
+            1
+        );
     }
 }

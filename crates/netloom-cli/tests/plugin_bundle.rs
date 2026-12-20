@@ -7,7 +7,7 @@
 //!    no shell injection patterns, no unpinned mutable package runners).
 //! 3. `plugins/netloom/skills/netloom/SKILL.md` frontmatter, §5.3 collaborative workflow rules,
 //!    and canonical `GLOSSARY.md` terminology.
-//! 4. All 13 MCP tools discoverable when spawning `netloom` with the exact args from `.mcp.json`.
+//! 4. All MCP tools discoverable when spawning `netloom` with the exact args from `.mcp.json`.
 //! 5. End-to-end Phase 3 verification gate (4-step collaborative loop) through `netloom mcp`
 //!    stdio JSON-RPC 2.0 + offline `parts_search`/`parts_datasheet` mock + live `AF_UNIX` IPC.
 
@@ -43,6 +43,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const EXPECTED_TOOLS: &[&str] = &[
+    "init",
     "describe",
     "query",
     "check",
@@ -834,12 +835,12 @@ fn phase3_live_agy_verification_gate_over_mcp_stdio() {
     );
     client.initialize();
 
-    // Verify all 13 tools are discoverable via plugins/netloom/.mcp.json args.
+    // Verify all expected tools are discoverable via plugins/netloom/.mcp.json args.
     let list_resp = client.request("tools/list", json!({}));
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), EXPECTED_TOOLS.len());
     for expected in EXPECTED_TOOLS {
         assert!(
             tools.iter().any(|t| t["name"].as_str() == Some(*expected)),

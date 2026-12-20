@@ -8,17 +8,11 @@ mod parts;
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use netloom_core::error::ErrorCode;
-use netloom_core::persistence::{CircuitStore, CreateCircuitError, DEFAULT_CIRCUIT_FILE};
-use netloom_core::protocol::{
-    BatchOp, ErrorPayload, ExecutionMode, InitResult, Request, Response, ResponseData,
-    ResponseMeta, ReviewPinAction, ReviewTargetSpec,
-};
+use netloom_core::protocol::{BatchOp, Request, ResponseData, ReviewPinAction, ReviewTargetSpec};
 use netloom_core::symbol::CustomSymbolSpec;
 
 use crate::cli::{
@@ -26,7 +20,7 @@ use crate::cli::{
     ReviewPinSubcommand, ReviewTargetKindArg, SymbolRefreshArgs, SymbolSubcommand,
     ViewportSubcommand,
 };
-use crate::dispatch::{DispatchOptions, dispatch_dual_mode};
+use crate::dispatch::{DispatchOptions, InitHintMode, dispatch_dual_mode, execute_init};
 use crate::format::format_response;
 use crate::parts::{PartsClient, PartsConfig, into_response};
 
@@ -58,7 +52,7 @@ fn run() -> Result<bool> {
     let mut output_format = args.output_format;
 
     let response = match args.command {
-        Command::Init(init_args) => execute_init(&args.circuit, init_args.adopt),
+        Command::Init(init_args) => execute_init(&args.circuit, init_args.adopt, InitHintMode::Cli),
         Command::Parts(parts_args) => {
             let client = PartsClient::new(PartsConfig::from_env());
             match parts_args.command {
@@ -140,93 +134,6 @@ fn run() -> Result<bool> {
         _ => response.ok,
     };
     Ok(exit_ok)
-}
-
-fn shell_quote_arg(arg: &str) -> String {
-    if !arg.is_empty()
-        && arg
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b':' | b'-'))
-    {
-        arg.to_owned()
-    } else {
-        format!("'{}'", arg.replace('\'', "'\\''"))
-    }
-}
-
-fn execute_init(circuit_arg: &Path, adopt: bool) -> Response {
-    let headless_meta = ResponseMeta {
-        revision: 0,
-        dirty: false,
-        mode: ExecutionMode::Headless,
-    };
-    let store = match CircuitStore::try_new(circuit_arg) {
-        Ok(store) => store,
-        Err(err) => return Response::failure(headless_meta, &err),
-    };
-
-    match store.create_circuit(adopt) {
-        Ok(created) => {
-            let paths = store.paths();
-            Response::success(
-                ResponseMeta {
-                    revision: created.circuit.revision,
-                    dirty: false,
-                    mode: ExecutionMode::Headless,
-                },
-                ResponseData::Init(InitResult {
-                    name: created.circuit.name,
-                    circuit_yaml: paths.circuit_yaml.display().to_string(),
-                    symbols_kicad_sym: paths.symbols_kicad_sym.display().to_string(),
-                    created_symbols: created.created_symbols,
-                    adopted_siblings: created
-                        .adopted_siblings
-                        .iter()
-                        .map(|p| p.display().to_string())
-                        .collect(),
-                }),
-            )
-        }
-        Err(CreateCircuitError::CircuitAlreadyExists { path }) => Response::failure_payload(
-            headless_meta,
-            ErrorPayload {
-                code: ErrorCode::Conflict,
-                message: format!("circuit already exists: {}", path.display()),
-                expected_revision: None,
-                actual_revision: None,
-            },
-        ),
-        Err(CreateCircuitError::ExistingSiblings {
-            circuit_yaml,
-            siblings,
-        }) => {
-            let sibling_list: Vec<String> =
-                siblings.iter().map(|p| p.display().to_string()).collect();
-            let adopt_cmd = if circuit_arg == Path::new(DEFAULT_CIRCUIT_FILE) {
-                "netloom init --adopt".to_owned()
-            } else {
-                format!(
-                    "netloom --circuit {} init --adopt",
-                    shell_quote_arg(&circuit_arg.to_string_lossy())
-                )
-            };
-            Response::failure_payload(
-                headless_meta,
-                ErrorPayload {
-                    code: ErrorCode::Conflict,
-                    message: format!(
-                        "sibling file(s) already exist for {}: {}; run '{}' to adopt them",
-                        circuit_yaml.display(),
-                        sibling_list.join(", "),
-                        adopt_cmd
-                    ),
-                    expected_revision: None,
-                    actual_revision: None,
-                },
-            )
-        }
-        Err(CreateCircuitError::Core(err)) => Response::failure(headless_meta, &err),
-    }
 }
 
 #[derive(serde::Deserialize)]
