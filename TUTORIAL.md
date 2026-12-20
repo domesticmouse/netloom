@@ -104,7 +104,7 @@ In Antigravity chat, point Antigravity at your circuit diagram (or attach the im
 
 Key things to specify upfront:
 1. **Board filename** (e.g., `main.circuit.yaml` or `my_module.circuit.yaml`).
-2. **Power Rails**: What supply rails the module uses (e.g., Eurorack `+12V` / `-12V` / `GND`, `+9V` guitar pedal, `+5V` / `+3.3V`), and which rails enter passively via a power header (so Netloom marks them `externally_driven` and emits `PWR_FLAG` on KiCad export).
+2. **Power Rails**: What supply rails the module uses (e.g., Eurorack `+12V` / `-12V` / `GND`, `+9V` guitar pedal, `+5V` / `+3.3V`), and which rails enter passively via a power header (so Netloom marks them `drive: external` and emits `PWR_FLAG` on KiCad export).
 3. **Fabrication & Assembly Buckets**:
    - **`basic_smd`** — Prefer JLCPCB Basic SMD parts (e.g., 0603 resistors/capacitors) to avoid extended-part reel fees.
    - **`extended_smd`** — JLCPCB Extended SMD parts for specialty ICs, op-amps, or diodes.
@@ -164,7 +164,7 @@ Build your module **one functional Block at a time** rather than dumping the ent
 
 > Let's build the `power_supply` **Block** in `main.circuit.yaml` in one atomic `batch`:
 > - Add the `power_supply` **Block**, instantiate the power header, protection diodes/ferrites, decoupling capacitors, and any IC power **Units** assigned to `power_supply`.
-> - Create the `+12V`, `-12V`, and `GND` **Power Rails** (marking the header-fed rails `externally_driven`).
+> - Create the `+12V`, `-12V`, and `GND` **Power Rails** (marking the header-fed rails `drive: external`).
 > - Connect all **Pins** according to `reference/circuit-diagram.png`, include the sourced footprints and `sourcing` metadata, and mark any intentionally unused **Pins** as **No-Connect**.
 > - Focus and highlight the `power_supply` **Block** in `netloom-gui` when done so I can inspect it.
 
@@ -233,7 +233,7 @@ Before exporting, gate your design on a clean Electrical Rules Check (**ERC**). 
 
 Netloom's deterministic **ERC** checks for:
 - Floating **Pins** (unconnected pins not explicitly marked **No-Connect**)
-- Undriven **Power Rails** (missing power output or `externally_driven` flag)
+- Undriven **Power Rails** (missing power output or `drive: external` flag)
 - **Pin** electrical type conflicts (e.g., two outputs driving the same **Net**)
 - Missing `lcsc` part numbers or `footprint`s on `basic_smd` / `extended_smd` **Components**
 - Unused **Units** on multi-unit ICs

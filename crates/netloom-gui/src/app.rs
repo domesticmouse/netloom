@@ -1097,7 +1097,10 @@ impl SchematicView {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn render_top_hud(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let bg = cx.theme().popover;
         let border = cx.theme().border;
@@ -1427,7 +1430,10 @@ impl SchematicView {
 }
 
 impl Render for SchematicView {
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_for_circuit_generation();
         self.log_routing_diagnostics_if_changed();

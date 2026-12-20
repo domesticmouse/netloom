@@ -48,12 +48,16 @@ fn clean_minimal_circuit() -> Circuit {
     circuit
         .blocks
         .push(Block::new("input_preamp", None, Some("Input stage")));
-    circuit
-        .nets
-        .push(Net::power_rail("+12V", Some("Power"), true));
-    circuit
-        .nets
-        .push(Net::power_rail("GND", Some("Power"), true));
+    circuit.nets.push(Net::power_rail(
+        "+12V",
+        Some("Power"),
+        netloom_core::model::PowerRailDrive::External,
+    ));
+    circuit.nets.push(Net::power_rail(
+        "GND",
+        Some("Power"),
+        netloom_core::model::PowerRailDrive::External,
+    ));
     circuit.nets.push(Net::new("SIG", None));
 
     circuit.components.push(Component::new(
@@ -139,9 +143,11 @@ fn floating_pin_rule_detects_unconnected_pins_respects_no_connect_and_supports_w
 fn undriven_power_rail_rule_checks_external_or_power_out_drive_and_waiver() {
     let mut circuit = clean_minimal_circuit();
     // Add an undriven power rail.
-    circuit
-        .nets
-        .push(Net::power_rail("+5V", Some("Power"), false));
+    circuit.nets.push(Net::power_rail(
+        "+5V",
+        Some("Power"),
+        netloom_core::model::PowerRailDrive::Internal,
+    ));
 
     let fail_report = run_erc(&circuit);
     assert!(!fail_report.passed);

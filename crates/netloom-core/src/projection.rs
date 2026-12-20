@@ -8,7 +8,7 @@
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Transaction, params};
 
-use crate::error::CoreError;
+use crate::error::{CoreError, QueryError};
 use crate::model::{Circuit, PinState, ReviewTarget};
 use crate::protocol::{QueryResult, QueryValue};
 
@@ -69,8 +69,7 @@ CREATE TABLE nets (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
     net_class TEXT,
-    is_power_rail INTEGER NOT NULL,
-    externally_driven INTEGER NOT NULL
+    power_rail_drive TEXT
 );
 
 CREATE TABLE erc_waivers (
@@ -118,11 +117,16 @@ impl std::fmt::Debug for CircuitProjection {
 impl CircuitProjection {
     /// Creates an empty `:memory:` SQLite projection with the canonical 8-table schema
     /// and enables `PRAGMA query_only = ON`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Query`] if opening the in-memory SQLite database or applying the
+    /// schema/pragma statements fails.
     pub fn new() -> Result<Self, CoreError> {
-        let conn = Connection::open_in_memory().map_err(sqlite_err)?;
-        conn.execute_batch(SCHEMA_SQL).map_err(sqlite_err)?;
+        let conn = Connection::open_in_memory().map_err(QueryError::sqlite)?;
+        conn.execute_batch(SCHEMA_SQL).map_err(QueryError::sqlite)?;
         conn.execute_batch("PRAGMA query_only = ON;")
-            .map_err(sqlite_err)?;
+            .map_err(QueryError::sqlite)?;
         Ok(Self {
             conn,
             synced_revision: None,
@@ -130,6 +134,10 @@ impl CircuitProjection {
     }
 
     /// Creates a `:memory:` SQLite projection and atomically syncs it from `circuit`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Query`] if initializing SQLite or synchronizing `circuit` fails.
     pub fn from_circuit(circuit: &Circuit) -> Result<Self, CoreError> {
         let mut proj = Self::new()?;
         proj.sync(circuit)?;
@@ -143,15 +151,20 @@ impl CircuitProjection {
 
     /// Atomically synchronizes all 8 projection tables from `circuit` inside a single
     /// SQLite transaction, restoring `PRAGMA query_only = ON` before returning.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Query`] if toggling `query_only`, serializing review pin messages, or
+    /// executing the SQLite transaction fails.
     pub fn sync(&mut self, circuit: &Circuit) -> Result<(), CoreError> {
         self.conn
             .execute_batch("PRAGMA query_only = OFF;")
-            .map_err(sqlite_err)?;
+            .map_err(QueryError::sqlite)?;
 
         let sync_result = (|| -> Result<(), CoreError> {
-            let tx = self.conn.transaction().map_err(sqlite_err)?;
+            let tx = self.conn.transaction().map_err(QueryError::sqlite)?;
             sync_transaction(&tx, circuit)?;
-            tx.commit().map_err(sqlite_err)?;
+            tx.commit().map_err(QueryError::sqlite)?;
             Ok(())
         })();
 
@@ -159,7 +172,7 @@ impl CircuitProjection {
         let restore_result = self
             .conn
             .execute_batch("PRAGMA query_only = ON;")
-            .map_err(sqlite_err);
+            .map_err(|err| CoreError::from(QueryError::sqlite(err)));
 
         sync_result?;
         restore_result?;
@@ -169,12 +182,15 @@ impl CircuitProjection {
 
     /// Executes a strictly read-only SQL query against the derived projection.
     ///
-    /// Rejects empty SQL, multi-statement SQL, non-read-only statements (DML/DDL/PRAGMA/ATTACH/
-    /// transaction control), and CTE-wrapped mutations with `CoreError::ReadOnly`.
+    /// # Errors
+    ///
+    /// Returns [`CoreError::ReadOnly`] for multi-statement SQL or non-read-only statements
+    /// (DML/DDL/PRAGMA/ATTACH/transaction control/CTE mutations), and [`CoreError::Query`] for
+    /// empty SQL, syntax errors, or SQLite execution failures.
     pub fn query(&self, sql: &str) -> Result<QueryResult, CoreError> {
         let trimmed = sql.trim();
         if trimmed.is_empty() {
-            return Err(CoreError::Query("SQL query cannot be empty".into()));
+            return Err(QueryError::invalid_sql("SQL query cannot be empty").into());
         }
 
         validate_leading_keyword(trimmed)?;
@@ -183,7 +199,7 @@ impl CircuitProjection {
             rusqlite::Error::MultipleStatement => CoreError::ReadOnly(
                 "multiple SQL statements are not permitted in read-only queries".into(),
             ),
-            other => CoreError::Query(other.to_string()),
+            other => CoreError::from(QueryError::sqlite(other)),
         })?;
 
         if !stmt.readonly() {
@@ -196,11 +212,11 @@ impl CircuitProjection {
         let col_count = columns.len();
 
         let mut rows = Vec::new();
-        let mut cursor = stmt.query([]).map_err(sqlite_err)?;
-        while let Some(row) = cursor.next().map_err(sqlite_err)? {
+        let mut cursor = stmt.query([]).map_err(QueryError::sqlite)?;
+        while let Some(row) = cursor.next().map_err(QueryError::sqlite)? {
             let mut values = Vec::with_capacity(col_count);
             for idx in 0..col_count {
-                let raw = row.get_ref(idx).map_err(sqlite_err)?;
+                let raw = row.get_ref(idx).map_err(QueryError::sqlite)?;
                 values.push(convert_value(raw));
             }
             rows.push(values);
@@ -226,7 +242,7 @@ fn sync_transaction(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreE
          DELETE FROM erc_waivers;
          DELETE FROM review_pins;",
     )
-    .map_err(sqlite_err)?;
+    .map_err(QueryError::sqlite)?;
 
     sync_blocks(tx, circuit)?;
     sync_components(tx, circuit)?;
@@ -239,10 +255,10 @@ fn sync_transaction(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreE
 fn sync_blocks(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreError> {
     let mut stmt = tx
         .prepare("INSERT INTO blocks (id, name, parent_block, description) VALUES (?1, ?2, ?3, ?4)")
-        .map_err(sqlite_err)?;
+        .map_err(QueryError::sqlite)?;
     for b in &circuit.blocks {
         stmt.execute(params![b.id, b.name, b.parent_block, b.description])
-            .map_err(sqlite_err)?;
+            .map_err(QueryError::sqlite)?;
     }
     Ok(())
 }
@@ -253,7 +269,7 @@ fn sync_components(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreEr
             "INSERT INTO components (id, refdes, symbol_id, value, footprint, assembly_bucket)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )
-        .map_err(sqlite_err)?;
+        .map_err(QueryError::sqlite)?;
     let mut src_stmt = tx
         .prepare(
             "INSERT INTO sourcing (
@@ -261,13 +277,13 @@ fn sync_components(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreEr
                 product_url, datasheet_url, datasheet_path, notes
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )
-        .map_err(sqlite_err)?;
+        .map_err(QueryError::sqlite)?;
     let mut unit_stmt = tx
         .prepare(
             "INSERT INTO units (id, component_id, refdes, unit_number, name, block)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )
-        .map_err(sqlite_err)?;
+        .map_err(QueryError::sqlite)?;
     let mut pin_stmt = tx
         .prepare(
             "INSERT INTO pins (
@@ -275,7 +291,7 @@ fn sync_components(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreEr
                 electrical_type, state, net
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )
-        .map_err(sqlite_err)?;
+        .map_err(QueryError::sqlite)?;
 
     for comp in &circuit.components {
         comp_stmt
@@ -287,7 +303,7 @@ fn sync_components(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreEr
                 comp.footprint,
                 comp.assembly_bucket.as_str(),
             ])
-            .map_err(sqlite_err)?;
+            .map_err(QueryError::sqlite)?;
 
         let s = &comp.sourcing;
         src_stmt
@@ -304,7 +320,7 @@ fn sync_components(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreEr
                 s.datasheet_path,
                 s.notes,
             ])
-            .map_err(sqlite_err)?;
+            .map_err(QueryError::sqlite)?;
 
         for unit in &comp.units {
             unit_stmt
@@ -316,7 +332,7 @@ fn sync_components(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreEr
                     unit.name,
                     unit.block,
                 ])
-                .map_err(sqlite_err)?;
+                .map_err(QueryError::sqlite)?;
 
             for pin in &unit.pins {
                 let (state_str, net_name) = match &pin.state {
@@ -336,7 +352,7 @@ fn sync_components(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreEr
                         state_str,
                         net_name,
                     ])
-                    .map_err(sqlite_err)?;
+                    .map_err(QueryError::sqlite)?;
             }
         }
     }
@@ -346,23 +362,14 @@ fn sync_components(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreEr
 fn sync_nets(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreError> {
     let mut stmt = tx
         .prepare(
-            "INSERT INTO nets (id, name, net_class, is_power_rail, externally_driven)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO nets (id, name, net_class, power_rail_drive)
+             VALUES (?1, ?2, ?3, ?4)",
         )
-        .map_err(sqlite_err)?;
+        .map_err(QueryError::sqlite)?;
     for net in &circuit.nets {
-        let (is_power_rail, externally_driven) = match net.power_rail {
-            Some(pr) => (1_i64, i64::from(pr.externally_driven)),
-            None => (0_i64, 0_i64),
-        };
-        stmt.execute(params![
-            net.id,
-            net.name,
-            net.net_class,
-            is_power_rail,
-            externally_driven,
-        ])
-        .map_err(sqlite_err)?;
+        let power_rail_drive = net.power_rail.map(|pr| pr.drive.as_str());
+        stmt.execute(params![net.id, net.name, net.net_class, power_rail_drive])
+            .map_err(QueryError::sqlite)?;
     }
     Ok(())
 }
@@ -373,10 +380,10 @@ fn sync_erc_waivers(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreE
             "INSERT INTO erc_waivers (id, rule, target, rationale, author)
              VALUES (?1, ?2, ?3, ?4, ?5)",
         )
-        .map_err(sqlite_err)?;
+        .map_err(QueryError::sqlite)?;
     for w in &circuit.erc_waivers {
         stmt.execute(params![w.id, w.rule, w.target, w.rationale, w.author])
-            .map_err(sqlite_err)?;
+            .map_err(QueryError::sqlite)?;
     }
     Ok(())
 }
@@ -389,7 +396,7 @@ fn sync_review_pins(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreE
                 resolved, orphaned, message_count, messages_json
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )
-        .map_err(sqlite_err)?;
+        .map_err(QueryError::sqlite)?;
     for rp in &circuit.review_pins {
         let (target_kind, target_id, target_pin_number) = match &rp.target {
             ReviewTarget::Circuit => ("circuit", None, None),
@@ -406,10 +413,8 @@ fn sync_review_pins(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreE
             ),
             ReviewTarget::Net { id } => ("net", Some(id.as_str()), None),
         };
-        let messages_json =
-            serde_json::to_string(&rp.messages).map_err(|e| CoreError::Query(e.to_string()))?;
-        let message_count =
-            i64::try_from(rp.messages.len()).map_err(|e| CoreError::Query(e.to_string()))?;
+        let messages_json = serde_json::to_string(&rp.messages).map_err(QueryError::json)?;
+        let message_count = i64::try_from(rp.messages.len()).map_err(QueryError::int_overflow)?;
         stmt.execute(params![
             rp.id,
             target_kind,
@@ -421,7 +426,7 @@ fn sync_review_pins(tx: &Transaction<'_>, circuit: &Circuit) -> Result<(), CoreE
             message_count,
             messages_json,
         ])
-        .map_err(sqlite_err)?;
+        .map_err(QueryError::sqlite)?;
     }
     Ok(())
 }
@@ -433,10 +438,10 @@ fn validate_leading_keyword(sql: &str) -> Result<(), CoreError> {
         .take_while(|c| c.is_ascii_alphabetic() || *c == '_')
         .collect();
     if keyword.is_empty() {
-        return Err(CoreError::Query(
-            "SQL query must start with a read-only SELECT, WITH, VALUES, or EXPLAIN statement"
-                .into(),
-        ));
+        return Err(QueryError::invalid_sql(
+            "SQL query must start with a read-only SELECT, WITH, VALUES, or EXPLAIN statement",
+        )
+        .into());
     }
 
     let upper = keyword.to_ascii_uppercase();
@@ -476,14 +481,6 @@ fn convert_value(raw: ValueRef<'_>) -> QueryValue {
         ValueRef::Text(bytes) => QueryValue::Text(String::from_utf8_lossy(bytes).into_owned()),
         ValueRef::Blob(bytes) => QueryValue::Blob(bytes.to_vec()),
     }
-}
-
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "used directly as Result::map_err callback"
-)]
-fn sqlite_err(err: rusqlite::Error) -> CoreError {
-    CoreError::Query(err.to_string())
 }
 
 #[cfg(test)]

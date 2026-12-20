@@ -41,6 +41,11 @@ impl SExpr {
     }
 
     /// Parses a single top-level S-expression from `input`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if `input` is empty, contains syntax errors or trailing
+    /// tokens, or exceeds [`MAX_SEXPR_DEPTH`].
     pub fn parse(input: &str) -> Result<Self, CoreError> {
         let mut parser = Parser::new(input);
         parser.skip_ws_and_comments();
@@ -55,35 +60,31 @@ impl SExpr {
         Ok(expr)
     }
 
-    /// Formats this S-expression deterministically in KiCad 10 tab-indented style.
+    /// Formats this S-expression deterministically in KiCad 10 tab-indented style with a trailing newline.
     pub fn to_kicad_string(&self) -> String {
-        let mut out = String::new();
-        self.fmt_indented(&mut out, 0);
-        out.push('\n');
-        out
+        format!("{self}\n")
     }
 
-    fn fmt_indented(&self, out: &mut String, depth: usize) {
+    fn fmt_indented(&self, out: &mut std::fmt::Formatter<'_>, depth: usize) -> std::fmt::Result {
         match self {
-            Self::Atom(s) => out.push_str(s),
+            Self::Atom(s) => out.write_str(s),
             Self::Quoted(s) => {
-                out.push('"');
+                out.write_str("\"")?;
                 for ch in s.chars() {
                     match ch {
-                        '\\' => out.push_str("\\\\"),
-                        '"' => out.push_str("\\\""),
-                        '\n' => out.push_str("\\n"),
-                        '\r' => out.push_str("\\r"),
-                        '\t' => out.push_str("\\t"),
-                        other => out.push(other),
+                        '\\' => out.write_str("\\\\")?,
+                        '"' => out.write_str("\\\"")?,
+                        '\n' => out.write_str("\\n")?,
+                        '\r' => out.write_str("\\r")?,
+                        '\t' => out.write_str("\\t")?,
+                        other => write!(out, "{other}")?,
                     }
                 }
-                out.push('"');
+                out.write_str("\"")
             }
             Self::List(items) => {
                 if items.is_empty() {
-                    out.push_str("()");
-                    return;
+                    return out.write_str("()");
                 }
                 let has_nested_list = items.iter().skip(1).any(|child| {
                     matches!(child, Self::List(grand) if grand.iter().any(|g| matches!(g, Self::List(_))))
@@ -124,18 +125,17 @@ impl SExpr {
                     );
 
                 if !multiline {
-                    out.push('(');
+                    out.write_str("(")?;
                     for (idx, item) in items.iter().enumerate() {
                         if idx > 0 {
-                            out.push(' ');
+                            out.write_str(" ")?;
                         }
-                        item.fmt_indented(out, depth);
+                        item.fmt_indented(out, depth)?;
                     }
-                    out.push(')');
-                    return;
+                    return out.write_str(")");
                 }
 
-                out.push('(');
+                out.write_str("(")?;
                 // Print head and any immediate scalar arguments on the opening line.
                 let mut idx = 0;
                 while idx < items.len() {
@@ -143,29 +143,35 @@ impl SExpr {
                         break;
                     }
                     if idx > 0 {
-                        out.push(' ');
+                        out.write_str(" ")?;
                     }
-                    items[idx].fmt_indented(out, depth);
+                    items[idx].fmt_indented(out, depth)?;
                     idx += 1;
                 }
 
                 for child in &items[idx..] {
-                    out.push('\n');
+                    out.write_str("\n")?;
                     for _ in 0..=depth {
-                        out.push('\t');
+                        out.write_str("\t")?;
                     }
-                    child.fmt_indented(out, depth + 1);
+                    child.fmt_indented(out, depth + 1)?;
                 }
 
                 if idx < items.len() {
-                    out.push('\n');
+                    out.write_str("\n")?;
                     for _ in 0..depth {
-                        out.push('\t');
+                        out.write_str("\t")?;
                     }
                 }
-                out.push(')');
+                out.write_str(")")
             }
         }
+    }
+}
+
+impl std::fmt::Display for SExpr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.fmt_indented(f, 0)
     }
 }
 
@@ -329,6 +335,7 @@ mod tests {
     fn to_kicad_string_formats_single_line_multiline_and_nested_indentation() {
         // Single-line list with multiple items
         let single = SExpr::parse("(at 1 2 0)").unwrap();
+        assert_eq!(single.to_string(), "(at 1 2 0)");
         assert_eq!(single.to_kicad_string(), "(at 1 2 0)\n");
 
         // Multiline keyword with scalar args only (no trailing newline before ')')

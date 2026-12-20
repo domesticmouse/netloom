@@ -189,15 +189,21 @@ fn try_dispatch_ipc(sock_path: &Path, canonical_circuit: &Path, request: &Reques
 }
 
 /// Dispatches a `Request` in headless mode against the three-file board at `board_path`.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 pub fn dispatch_headless(circuit_path: &Path, request: Request) -> Response {
     let store = CircuitStore::new(circuit_path);
     match request {
         Request::Batch { .. } | Request::ReviewPin { .. } => {
             let outcome = store.transact_with_symbols(|circuit, symbols| {
                 let resp = execute_with_symbols(circuit, symbols, request, ExecutionMode::Headless);
-                let save_circuit = resp.ok;
-                Ok((resp, save_circuit, false))
+                let persist = netloom_core::persistence::PersistCircuit {
+                    circuit: resp.ok,
+                    ..Default::default()
+                };
+                Ok((resp, persist))
             });
             match outcome {
                 Ok(resp) => resp,
@@ -214,8 +220,11 @@ pub fn dispatch_headless(circuit_path: &Path, request: Request) -> Response {
         Request::SymbolRefresh { .. } => {
             let outcome = store.transact_with_symbols(|circuit, symbols| {
                 let resp = execute_with_symbols(circuit, symbols, request, ExecutionMode::Headless);
-                let save_symbols = resp.ok;
-                Ok((resp, false, save_symbols))
+                let persist = netloom_core::persistence::PersistCircuit {
+                    symbols: resp.ok,
+                    ..Default::default()
+                };
+                Ok((resp, persist))
             });
             match outcome {
                 Ok(resp) => resp,

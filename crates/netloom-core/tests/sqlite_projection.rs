@@ -134,14 +134,14 @@ fn build_initial_ops() -> Vec<BatchOp> {
             name: "+12V".into(),
             net_class: Some("Power".into()),
             power_rail: Some(PowerRail {
-                externally_driven: true,
+                drive: netloom_core::model::PowerRailDrive::External,
             }),
         },
         BatchOp::AddNet {
             name: "GND".into(),
             net_class: Some("Power".into()),
             power_rail: Some(PowerRail {
-                externally_driven: true,
+                drive: netloom_core::model::PowerRailDrive::External,
             }),
         },
         BatchOp::ConnectPin {
@@ -314,7 +314,10 @@ fn assert_initial_joins(projection: &CircuitProjection) {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn projection_maintains_parity_across_add_rename_update_and_delete_batch_mutations() {
     let mut circuit = Circuit::new("parity_test");
     let mut symbols = SymbolLibrary::new();
@@ -629,6 +632,44 @@ fn projection_supports_cte_aggregates_scalar_types_and_reports_syntax_errors() {
         .query("SELECT name FROM nets WHERE name = 'SHOULD_ROLL_BACK'")
         .expect("verify rollback");
     assert_eq!(nets.row_count, 0);
+}
+
+#[test]
+fn projection_nets_power_rail_drive_stores_null_internal_and_external() {
+    let mut circuit = Circuit::new("power_rail_drive_test");
+    circuit
+        .nets
+        .push(netloom_core::model::Net::new("SIG", None));
+    circuit.nets.push(netloom_core::model::Net::power_rail(
+        "+5V",
+        Some("Power"),
+        netloom_core::model::PowerRailDrive::Internal,
+    ));
+    circuit.nets.push(netloom_core::model::Net::power_rail(
+        "+12V",
+        Some("Power"),
+        netloom_core::model::PowerRailDrive::External,
+    ));
+
+    let projection = CircuitProjection::from_circuit(&circuit).expect("init projection");
+    let rows = projection
+        .query("SELECT name, power_rail_drive FROM nets ORDER BY name")
+        .expect("query nets.power_rail_drive")
+        .rows;
+    assert_eq!(
+        rows,
+        vec![
+            vec![
+                QueryValue::Text("+12V".into()),
+                QueryValue::Text("external".into()),
+            ],
+            vec![
+                QueryValue::Text("+5V".into()),
+                QueryValue::Text("internal".into()),
+            ],
+            vec![QueryValue::Text("SIG".into()), QueryValue::Null],
+        ]
+    );
 }
 
 #[test]

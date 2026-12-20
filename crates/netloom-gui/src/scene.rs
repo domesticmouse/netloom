@@ -185,7 +185,10 @@ impl SceneCache {
         Self::build_internal(Some(prev), circuit, symbols, layout, layout_version)
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn build_internal(
         prev: Option<&Self>,
         circuit: &Circuit,
@@ -590,7 +593,10 @@ fn point_to_segment_distance(pt: WorldPoint, a: WorldPoint, b: WorldPoint) -> f6
     pt.distance_to(proj)
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn append_symbol_graphics(
     src: &[SymbolGraphic],
     placement: UnitPlacement,
@@ -1011,7 +1017,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn hit_test_pin_covers_power_rail_stubs_and_tie_breaking() {
         let placement = UnitPlacement {
             x: 0.0,
@@ -1267,7 +1276,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn append_symbol_graphics_covers_polyline_closure_and_bezier_thresholds() {
         let placement = UnitPlacement {
             x: 0.0,

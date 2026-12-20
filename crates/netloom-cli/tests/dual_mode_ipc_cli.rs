@@ -248,7 +248,10 @@ fn run_cli_json(board_path: &Path, sock_path: &Path, extra_args: &[&str]) -> (bo
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn cli_dual_mode_routes_live_ipc_and_falls_back_to_headless() {
     let sock_dir = tempfile::Builder::new()
         .prefix("nl-cli-")
@@ -479,7 +482,10 @@ fn cli_dual_mode_routes_live_ipc_and_falls_back_to_headless() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn batch_save_sends_single_ipc_request_and_fails_fast_on_socket_drop_or_dirty_gui() {
     let board_dir = TempDir::new().expect("board tempdir");
     let board_path = copy_u1_fixture_to(board_dir.path());

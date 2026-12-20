@@ -233,7 +233,10 @@ pub enum PowerScope {
 }
 
 /// Immutable, flattened KiCad 10 Symbol Definition stored in `<board>.symbols.kicad_sym`.
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent UI/domain state flags modeled directly as booleans"
+)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SymbolDefinition {
     /// Canonical KiCad library ID (e.g., `"Amplifier_Operational:TL074"`).
@@ -290,11 +293,7 @@ impl SymbolDefinition {
         self.units
             .values()
             .map(|su| {
-                let label = if multi_unit {
-                    unit_number_to_label(su.unit_number)
-                } else {
-                    None
-                };
+                let label = multi_unit.then(|| unit_number_to_label(su.unit_number));
                 let pins = self
                     .unit_pins(su.unit_number)
                     .map(|sp| Pin::new(sp.number.clone(), sp.name.clone(), sp.electrical_type))
@@ -315,7 +314,10 @@ impl SymbolDefinition {
     ///
     /// When `strip_lib_prefix_for_subsymbols` is `true` (as required inside `.kicad_sch`
     /// `(lib_symbols ...)`), child sub-symbol names strip the leading `<Lib>:` prefix.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     pub fn to_sexpr_with_lib_id(
         &self,
         lib_id: &str,
@@ -480,12 +482,22 @@ impl SymbolLibrary {
     }
 
     /// Parses a KiCad 10 `.kicad_sym` file and flattens all `(extends ...)` inheritance chains.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if `input` is not a valid KiCad S-expression symbol
+    /// library or contains cyclic or unresolvable `(extends ...)` chains.
     pub fn parse(input: &str) -> Result<Self, CoreError> {
         parse_library_internal(input, None)
     }
 
     /// Parses a KiCad 10 `.kicad_sym` file, flattens all `(extends ...)` chains, and qualifies
     /// bare symbol names as `"{lib_name}:{name}"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if `input` is not a valid KiCad S-expression symbol
+    /// library or contains cyclic or unresolvable `(extends ...)` chains.
     pub fn parse_with_lib_prefix(input: &str, lib_name: &str) -> Result<Self, CoreError> {
         parse_library_internal(input, Some(lib_name))
     }
@@ -526,13 +538,17 @@ impl SymbolLibrary {
     }
 }
 
-/// Converts a 1-based KiCad unit number into its conventional alphabetic label (`1 -> "A"`).
-pub fn unit_number_to_label(unit_number: u32) -> Option<String> {
-    if (1..=26).contains(&unit_number) {
-        let ch = char::from(b'A' + u8::try_from(unit_number - 1).ok()?);
-        Some(ch.to_string())
+/// Converts a 1-based KiCad unit number into its conventional alphabetic label (`1 -> "A"`..`26 -> "Z"`),
+/// falling back to the decimal string for out-of-range values (`0` or `>= 27`).
+pub fn unit_number_to_label(unit_number: u32) -> String {
+    if let Some(offset) = unit_number
+        .checked_sub(1)
+        .and_then(|n| u8::try_from(n).ok())
+        && offset < 26
+    {
+        char::from(b'A' + offset).to_string()
     } else {
-        Some(unit_number.to_string())
+        unit_number.to_string()
     }
 }
 
@@ -1626,7 +1642,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn parse_library_flags_prefix_inheritance_and_to_sexpr_roundtrip() {
         let src = r##"
 (kicad_symbol_lib
@@ -2077,5 +2096,13 @@ mod tests {
         approx(pin.at.y, 0.0);
         approx(pin.angle, 0.0);
         approx(pin.length, 2.54);
+    }
+
+    #[test]
+    fn unit_number_to_label_maps_alphabet_and_numeric_fallbacks() {
+        assert_eq!(unit_number_to_label(0), "0");
+        assert_eq!(unit_number_to_label(1), "A");
+        assert_eq!(unit_number_to_label(26), "Z");
+        assert_eq!(unit_number_to_label(27), "27");
     }
 }

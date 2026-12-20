@@ -234,7 +234,10 @@ impl LiveTestGuiServer {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn phase2_envelope_follower_u1_live_ipc_roundtrip_gate() {
     // Use a short `/tmp` directory for the socket so macOS `sun_path[104]` is always satisfied.
     let sock_dir = tempfile::Builder::new()

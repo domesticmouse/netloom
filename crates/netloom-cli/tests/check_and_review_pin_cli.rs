@@ -21,7 +21,7 @@ fn failing_board_batch() -> &'static str {
       "ops": [
         { "op": "add_block", "name": "input_preamp" },
         { "op": "add_net", "name": "SIG" },
-        { "op": "add_net", "name": "+5V", "net_class": "Power", "power_rail": { "externally_driven": false } },
+        { "op": "add_net", "name": "+5V", "net_class": "Power", "power_rail": { "drive": "internal" } },
         {
           "op": "add_component",
           "refdes": "R1",
@@ -47,7 +47,10 @@ fn failing_board_batch() -> &'static str {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn cli_check_exit_codes_diagnostic_formats_and_waiver_roundtrip() {
     let dir = TempDir::new().expect("temp dir");
     let board = dir.path().join("test_erc.circuit.yaml");
@@ -214,7 +217,10 @@ fn cli_check_exit_codes_diagnostic_formats_and_waiver_roundtrip() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn cli_review_pin_add_reply_resolve_orphan_and_sqlite_query() {
     let dir = TempDir::new().expect("temp dir");
     let board = dir.path().join("review_cli.circuit.yaml");

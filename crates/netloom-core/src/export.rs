@@ -74,6 +74,11 @@ pub struct BomStats {
 ///   lockfile metadata for `.net` `libparts`).
 /// - `.kicad_sch` embeds flattened `lib_symbols` from `symbols` and places Units using `layout`
 ///   when present, falling back to a deterministic grid/block auto-layout when absent or incomplete.
+///
+/// # Errors
+///
+/// Returns [`CoreError::Validation`] if `board_stem` is not a safe path segment, or
+/// [`CoreError::Io`] if creating `out_dir` or atomically writing any artifact fails.
 pub fn export_to_dir(
     circuit: &Circuit,
     symbols: &SymbolLibrary,
@@ -938,12 +943,17 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn netlist_and_bom_exporters_handle_buckets_virtual_symbols_and_review_pins() {
         let mut circuit = Circuit::new("mini_board");
-        circuit
-            .nets
-            .push(Net::power_rail("+12V", Some("Power"), true));
+        circuit.nets.push(Net::power_rail(
+            "+12V",
+            Some("Power"),
+            crate::model::PowerRailDrive::External,
+        ));
         circuit.nets.push(Net::new("SIG", None));
 
         let mut p1 = Pin::new("1", "IN", PinElectricalType::Input);

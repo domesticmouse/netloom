@@ -476,6 +476,8 @@ impl NetloomMcpServer {
     }
 }
 
+// `rmcp`'s `#[tool_handler]` macro expands to an async trait impl without `.await`.
+// Keep `#[allow]` rather than `#[expect]` because `unknown_lints` guards older toolchains.
 #[allow(unknown_lints, clippy::unused_async_trait_impl)]
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for NetloomMcpServer {

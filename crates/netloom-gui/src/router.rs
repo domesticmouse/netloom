@@ -65,7 +65,10 @@ impl GridPoint {
     }
 
     /// Converts a world-space point (mm) to the nearest bounded routing grid cell.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "grid/pixel coordinate values are bounded within target integer range"
+    )]
     pub fn try_from_world(pt: WorldPoint) -> Result<Self, GridCoordError> {
         if !pt.is_finite() {
             return Err(GridCoordError::NonFinite);
@@ -596,7 +599,10 @@ struct ObstacleMap {
     global_max: GridPoint,
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "grid/pixel coordinate values are bounded within target integer range"
+)]
 fn bounded_grid_floor(mm: f64) -> Option<i32> {
     if !mm.is_finite() {
         return None;
@@ -606,7 +612,10 @@ fn bounded_grid_floor(mm: f64) -> Option<i32> {
     (val.is_finite() && val.abs() <= max).then_some(val as i32)
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "grid/pixel coordinate values are bounded within target integer range"
+)]
 fn bounded_grid_ceil(mm: f64) -> Option<i32> {
     if !mm.is_finite() {
         return None;
@@ -617,7 +626,10 @@ fn bounded_grid_ceil(mm: f64) -> Option<i32> {
 }
 
 impl ObstacleMap {
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn from_units(units: &[UnitScene], world_bounds: WorldRect) -> Self {
         let mut blocked_cells = HashSet::new();
         let mut pin_tips: HashMap<GridPoint, Option<String>> = HashMap::new();
@@ -891,14 +903,26 @@ fn rasterize_orthogonal_or_line(a: GridPoint, b: GridPoint) -> Vec<GridPoint> {
     if steps > MAX_FALLBACK_MANHATTAN_CELLS {
         return Vec::new();
     }
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "grid/pixel coordinate values are bounded within target integer range"
+    )]
     let mut pts = Vec::with_capacity((steps as usize) + 1);
-    #[allow(clippy::cast_possible_wrap)]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "bounded non-negative grid coordinate fits within signed integer range"
+    )]
     let steps_i64 = steps as i64;
     for i in 0..=steps_i64 {
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "grid/pixel coordinate values are bounded within target integer range"
+        )]
         let x = (i64::from(a.x) + dx * i / steps_i64) as i32;
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "grid/pixel coordinate values are bounded within target integer range"
+        )]
         let y = (i64::from(a.y) + dy * i / steps_i64) as i32;
         pts.push(GridPoint::new(x, y));
     }
@@ -1090,7 +1114,15 @@ impl PartialOrd for HeapNode {
 }
 
 /// Fast flat-array orthogonal A* search between `start` and `goal` within `[win_min, win_max]`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit rendering/mutation parameters kept flat without wrapper struct"
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "bounded A* grid coordinates and state indices (<= 2_000_000) fit in i32/u32"
+)]
 fn astar_orthogonal(
     start: GridPoint,
     start_dir: Dir,
@@ -1124,7 +1156,6 @@ fn astar_orthogonal(
         let cell = state >> 2;
         let ly = cell / width;
         let lx = cell % width;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         let pt = GridPoint::new(min_x + lx as i32, min_y + ly as i32);
         (pt, dir)
     };
@@ -1135,7 +1166,6 @@ fn astar_orthogonal(
 
     let start_state = encode(start, start_dir);
     g_scores[start_state] = 0;
-    #[allow(clippy::cast_possible_truncation)]
     open.push(HeapNode {
         f_score: start.manhattan(goal).saturating_mul(STEP_COST),
         g_score: 0,
@@ -1192,12 +1222,8 @@ fn astar_orthogonal(
 
             if tentative_g < g_scores[next_state] {
                 g_scores[next_state] = tentative_g;
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    came_from[next_state] = cur_state as u32;
-                }
+                came_from[next_state] = cur_state as u32;
                 let h = next_pt.manhattan(goal).saturating_mul(STEP_COST);
-                #[allow(clippy::cast_possible_truncation)]
                 open.push(HeapNode {
                     f_score: tentative_g.saturating_add(h),
                     g_score: tentative_g,
@@ -1217,7 +1243,10 @@ fn fallback_l_path(start: GridPoint, goal: GridPoint) -> Option<Vec<GridPoint>> 
     if span > MAX_FALLBACK_MANHATTAN_CELLS {
         return None;
     }
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "grid/pixel coordinate values are bounded within target integer range"
+    )]
     let mut path = Vec::with_capacity((span as usize) + 1);
     path.push(start);
     let mut x = start.x;
@@ -2273,7 +2302,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn router_boundary_guards_prevent_overflow_poisoning_and_preserve_degraded_diagnostics() {
         // 1. GridPoint::try_from_world exact boundaries & non-finite rejection.
         let max_mm = f64::from(MAX_GRID_COORD) * ROUTE_GRID_MM;

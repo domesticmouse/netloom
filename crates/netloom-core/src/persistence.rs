@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 use thiserror::Error;
 
-use crate::error::CoreError;
+use crate::error::{CoreError, YamlError};
 use crate::model::{Circuit, SheetLayout};
 use crate::path_safety::validate_circuit_path_lexical;
 use crate::symbol::SymbolLibrary;
@@ -26,6 +26,24 @@ pub(crate) const CIRCUIT_SUFFIXES: &[&str] = &[
 
 /// Minimal valid KiCad 10 symbol library lockfile header for newly initialized Circuits.
 pub const EMPTY_SYMBOL_LIB: &str = "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"netloom\")\n\t(generator_version \"0.1\")\n)\n";
+
+/// Persistence flags returned by [`CircuitStore::transact_with_symbols`] closures.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PersistCircuit {
+    /// Persist `<circuit>.circuit.yaml` (and initialize `<circuit>.symbols.kicad_sym` if absent).
+    pub circuit: bool,
+    /// Persist `<circuit>.symbols.kicad_sym`.
+    pub symbols: bool,
+}
+
+/// Persistence decision returned by [`CircuitStore::transact_circuit`] closures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersistAction {
+    /// Persist the mutated `<circuit>.circuit.yaml` atomically.
+    Save,
+    /// Leave `<circuit>.circuit.yaml` untouched on disk.
+    Discard,
+}
 
 /// Canonical sibling file paths for a single Circuit workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +157,11 @@ impl CircuitStore {
     }
 
     /// Validates `path` lexically and against existing directories before constructing a `CircuitStore`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if `path` is lexically invalid or resolves to an existing
+    /// directory.
     pub fn try_new(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         let raw = path.as_ref();
         validate_circuit_path_lexical(raw)?;
@@ -165,9 +188,14 @@ impl CircuitStore {
         &self.paths
     }
 
-    /// Loads `<board>.circuit.yaml` under a shared advisory lock (`File::lock_shared`).
+    /// Loads `<circuit>.circuit.yaml` under a shared advisory lock (`File::lock_shared`).
     ///
     /// Checks existence before acquiring the lock so missing-file reads perform zero disk writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Io`] if the file does not exist or cannot be read/locked, or
+    /// [`CoreError::Yaml`] if the YAML content is malformed.
     pub fn load_circuit(&self) -> Result<Circuit, CoreError> {
         if !self.paths.circuit_yaml.try_exists()? {
             return Err(CoreError::Io(io::Error::new(
@@ -187,6 +215,12 @@ impl CircuitStore {
     ///
     /// Performs a read-only pre-flight check before locking so rejections perform zero disk writes,
     /// then re-checks inside the exclusive lock to prevent TOCTOU races.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CreateCircuitError::CircuitAlreadyExists`] if `<circuit>.circuit.yaml` already
+    /// exists, [`CreateCircuitError::ExistingSiblings`] if sibling files exist and `adopt_siblings`
+    /// is `false`, or [`CreateCircuitError::Core`] on filesystem or serialization failures.
     pub fn create_circuit(
         &self,
         adopt_siblings: bool,
@@ -247,30 +281,49 @@ impl CircuitStore {
         Ok((symbols_exists, siblings))
     }
 
-    /// Saves `<board>.circuit.yaml` atomically under an exclusive advisory lock (`File::lock`).
+    /// Saves `<circuit>.circuit.yaml` atomically under an exclusive advisory lock (`File::lock`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Yaml`] if serialization fails, or [`CoreError::Io`] on lock or
+    /// atomic write failures.
     pub fn save_circuit(&self, circuit: &Circuit) -> Result<(), CoreError> {
         let _guard = self.acquire_exclusive_lock()?;
         self.save_circuit_unlocked(circuit)
     }
 
-    /// Loads `<board>.layout.yaml` under a shared lock, returning `Ok(None)` if absent.
+    /// Loads `<circuit>.layout.yaml` under a shared lock, returning `Ok(None)` if absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Io`] on lock or non-`NotFound` read failures, or [`CoreError::Yaml`]
+    /// if the layout YAML is malformed.
     pub fn load_layout(&self) -> Result<Option<SheetLayout>, CoreError> {
         let _guard = self.acquire_shared_lock()?;
         match fs::read_to_string(&self.paths.layout_yaml) {
-            Ok(content) => Ok(Some(serde_yaml_ng::from_str(&content)?)),
+            Ok(content) => Ok(Some(parse_layout_yaml(&content)?)),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(CoreError::Io(err)),
         }
     }
 
-    /// Saves `<board>.layout.yaml` atomically under an exclusive lock without touching `.circuit.yaml`.
+    /// Saves `<circuit>.layout.yaml` atomically under an exclusive lock without touching `.circuit.yaml`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Yaml`] if serialization fails, or [`CoreError::Io`] on lock or
+    /// atomic write failures.
     pub fn save_layout(&self, layout: &SheetLayout) -> Result<(), CoreError> {
         let _guard = self.acquire_exclusive_lock()?;
-        let yaml = serde_yaml_ng::to_string(layout)?;
+        let yaml = serde_yaml_ng::to_string(layout).map_err(YamlError::new)?;
         atomic_write(&self.paths.layout_yaml, yaml.as_bytes())
     }
 
-    /// Loads `<board>.symbols.kicad_sym` under a shared lock, returning `Ok(None)` if absent.
+    /// Loads `<circuit>.symbols.kicad_sym` under a shared lock, returning `Ok(None)` if absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Io`] on lock or non-`NotFound` read failures.
     pub fn load_symbols(&self) -> Result<Option<String>, CoreError> {
         let _guard = self.acquire_shared_lock()?;
         match fs::read_to_string(&self.paths.symbols_kicad_sym) {
@@ -280,20 +333,33 @@ impl CircuitStore {
         }
     }
 
-    /// Saves `<board>.symbols.kicad_sym` atomically under an exclusive lock.
+    /// Saves `<circuit>.symbols.kicad_sym` atomically under an exclusive lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Io`] on lock or atomic write failures.
     pub fn save_symbols(&self, content: &str) -> Result<(), CoreError> {
         let _guard = self.acquire_exclusive_lock()?;
         atomic_write(&self.paths.symbols_kicad_sym, content.as_bytes())
     }
 
-    /// Loads and parses `<board>.symbols.kicad_sym` under a shared lock, returning an empty
+    /// Loads and parses `<circuit>.symbols.kicad_sym` under a shared lock, returning an empty
     /// `SymbolLibrary` if the lockfile does not yet exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Io`] on lock or non-`NotFound` read failures, or
+    /// [`CoreError::Validation`] if the lockfile S-expression is malformed.
     pub fn load_symbol_library(&self) -> Result<SymbolLibrary, CoreError> {
         let _guard = self.acquire_shared_lock()?;
         self.load_symbol_library_unlocked()
     }
 
-    /// Serializes and saves `<board>.symbols.kicad_sym` atomically under an exclusive lock.
+    /// Serializes and saves `<circuit>.symbols.kicad_sym` atomically under an exclusive lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Io`] on lock or atomic write failures.
     pub fn save_symbol_library(&self, library: &SymbolLibrary) -> Result<(), CoreError> {
         let _guard = self.acquire_exclusive_lock()?;
         let content = library.to_kicad_sym();
@@ -303,10 +369,15 @@ impl CircuitStore {
     /// Runs a read-modify-write closure with both `Circuit` and `SymbolLibrary` while holding
     /// a single exclusive lock on `<circuit>.circuit.yaml.lock`.
     ///
-    /// Returns `(value, save_circuit, save_symbols)`.
+    /// The closure returns `(value, persist)` specifying whether to save the circuit and/or symbols.
+    ///
+    /// # Errors
+    ///
+    /// Returns errors from acquiring the lock, loading/parsing existing files, running `f`, or
+    /// atomically persisting the updated files.
     pub fn transact_with_symbols<F, T>(&self, f: F) -> Result<T, CoreError>
     where
-        F: FnOnce(&mut Circuit, &mut SymbolLibrary) -> Result<(T, bool, bool), CoreError>,
+        F: FnOnce(&mut Circuit, &mut SymbolLibrary) -> Result<(T, PersistCircuit), CoreError>,
     {
         let _guard = self.acquire_exclusive_lock()?;
         let mut circuit = match self.load_circuit_unlocked() {
@@ -318,14 +389,14 @@ impl CircuitStore {
         };
         let mut symbols = self.load_symbol_library_unlocked()?;
 
-        let (result, should_save_circuit, should_save_symbols) = f(&mut circuit, &mut symbols)?;
-        if should_save_circuit {
+        let (result, persist) = f(&mut circuit, &mut symbols)?;
+        if persist.circuit {
             self.save_circuit_unlocked(&circuit)?;
-            if !should_save_symbols && !self.paths.symbols_kicad_sym.exists() {
+            if !persist.symbols && !self.paths.symbols_kicad_sym.exists() {
                 atomic_write(&self.paths.symbols_kicad_sym, EMPTY_SYMBOL_LIB.as_bytes())?;
             }
         }
-        if should_save_symbols {
+        if persist.symbols {
             let content = symbols.to_kicad_sym();
             atomic_write(&self.paths.symbols_kicad_sym, content.as_bytes())?;
         }
@@ -335,11 +406,16 @@ impl CircuitStore {
     /// Runs a read-modify-write closure while holding a single exclusive lock on `<circuit>.circuit.yaml.lock`.
     ///
     /// If `<circuit>.circuit.yaml` does not yet exist, initializes an empty `Circuit` named after the stem.
-    /// If the closure returns `Ok((value, true))`, the mutated `Circuit` is persisted atomically
+    /// If the closure returns `Ok((value, PersistAction::Save))`, the mutated `Circuit` is persisted atomically
     /// (and `<circuit>.symbols.kicad_sym` is initialized if missing).
+    ///
+    /// # Errors
+    ///
+    /// Returns errors from acquiring the lock, loading/parsing `<circuit>.circuit.yaml`, running
+    /// `f`, or atomically persisting the updated files.
     pub fn transact_circuit<F, T>(&self, f: F) -> Result<T, CoreError>
     where
-        F: FnOnce(&mut Circuit) -> Result<(T, bool), CoreError>,
+        F: FnOnce(&mut Circuit) -> Result<(T, PersistAction), CoreError>,
     {
         let _guard = self.acquire_exclusive_lock()?;
         let mut circuit = match self.load_circuit_unlocked() {
@@ -350,8 +426,8 @@ impl CircuitStore {
             Err(err) => return Err(err),
         };
 
-        let (result, should_save) = f(&mut circuit)?;
-        if should_save {
+        let (result, action) = f(&mut circuit)?;
+        if action == PersistAction::Save {
             self.save_circuit_unlocked(&circuit)?;
             if !self.paths.symbols_kicad_sym.exists() {
                 atomic_write(&self.paths.symbols_kicad_sym, EMPTY_SYMBOL_LIB.as_bytes())?;
@@ -362,7 +438,7 @@ impl CircuitStore {
 
     fn load_circuit_unlocked(&self) -> Result<Circuit, CoreError> {
         let content = fs::read_to_string(&self.paths.circuit_yaml)?;
-        Ok(serde_yaml_ng::from_str(&content)?)
+        parse_circuit_yaml(&content)
     }
 
     fn load_symbol_library_unlocked(&self) -> Result<SymbolLibrary, CoreError> {
@@ -374,7 +450,7 @@ impl CircuitStore {
     }
 
     fn save_circuit_unlocked(&self, circuit: &Circuit) -> Result<(), CoreError> {
-        let yaml = serde_yaml_ng::to_string(circuit)?;
+        let yaml = serde_yaml_ng::to_string(circuit).map_err(YamlError::new)?;
         atomic_write(&self.paths.circuit_yaml, yaml.as_bytes())
     }
 
@@ -404,6 +480,24 @@ impl CircuitStore {
         file.lock()?;
         Ok(file)
     }
+}
+
+/// Parses a serialized `<circuit>.circuit.yaml` string into a [`Circuit`].
+///
+/// # Errors
+///
+/// Returns [`CoreError::Yaml`] if `yaml` cannot be deserialized into a [`Circuit`].
+pub fn parse_circuit_yaml(yaml: &str) -> Result<Circuit, CoreError> {
+    serde_yaml_ng::from_str(yaml).map_err(|err| CoreError::from(YamlError::new(err)))
+}
+
+/// Parses a serialized `<circuit>.layout.yaml` string into a [`SheetLayout`].
+///
+/// # Errors
+///
+/// Returns [`CoreError::Yaml`] if `yaml` cannot be deserialized into a [`SheetLayout`].
+pub fn parse_layout_yaml(yaml: &str) -> Result<SheetLayout, CoreError> {
+    serde_yaml_ng::from_str(yaml).map_err(|err| CoreError::from(YamlError::new(err)))
 }
 
 /// Writes `bytes` atomically to `target` via `NamedTempFile::new_in` + `sync_all` (`F_FULLFSYNC`
@@ -491,7 +585,15 @@ mod tests {
 
         // 1. Missing circuit initializes empty circuit + EMPTY_SYMBOL_LIB when saving circuit only
         let name = store
-            .transact_with_symbols(|circuit, _syms| Ok((circuit.name.clone(), true, false)))
+            .transact_with_symbols(|circuit, _syms| {
+                Ok((
+                    circuit.name.clone(),
+                    PersistCircuit {
+                        circuit: true,
+                        ..Default::default()
+                    },
+                ))
+            })
             .unwrap();
         assert_eq!(name, "main");
         assert_eq!(
@@ -499,13 +601,19 @@ mod tests {
             Some(EMPTY_SYMBOL_LIB)
         );
 
-        // 2. Save a real symbol library, then transact_with_symbols(save_circuit=true, save_symbols=false)
+        // 2. Save a real symbol library, then transact_with_symbols(circuit=true, symbols=false)
         //    must NOT clobber the existing symbol library with EMPTY_SYMBOL_LIB.
         store.save_symbol_library(&sample_library()).unwrap();
         store
             .transact_with_symbols(|circuit, _syms| {
                 circuit.revision += 1;
-                Ok(((), true, false))
+                Ok((
+                    (),
+                    PersistCircuit {
+                        circuit: true,
+                        ..Default::default()
+                    },
+                ))
             })
             .unwrap();
         assert!(
@@ -520,7 +628,7 @@ mod tests {
         let bad_store = CircuitStore::new(dir.path().join("bad_circuit"));
         fs::create_dir(&bad_store.paths().circuit_yaml).unwrap();
         assert!(matches!(
-            bad_store.transact_with_symbols(|_, _| Ok(((), false, false))),
+            bad_store.transact_with_symbols(|_, _| Ok(((), PersistCircuit::default()))),
             Err(CoreError::Io(_))
         ));
     }
@@ -534,7 +642,7 @@ mod tests {
         store
             .transact_circuit(|circuit| {
                 circuit.revision = 1;
-                Ok(((), true))
+                Ok(((), PersistAction::Save))
             })
             .unwrap();
         assert_eq!(
@@ -547,7 +655,7 @@ mod tests {
         store
             .transact_circuit(|circuit| {
                 circuit.revision = 2;
-                Ok(((), true))
+                Ok(((), PersistAction::Save))
             })
             .unwrap();
         assert!(
@@ -562,7 +670,7 @@ mod tests {
         let bad_store = CircuitStore::new(dir.path().join("bad_tx_circuit"));
         fs::create_dir(&bad_store.paths().circuit_yaml).unwrap();
         assert!(matches!(
-            bad_store.transact_circuit(|_| Ok(((), false))),
+            bad_store.transact_circuit(|_| Ok(((), PersistAction::Discard))),
             Err(CoreError::Io(_))
         ));
     }

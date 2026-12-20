@@ -232,7 +232,10 @@ fn u1_jlcpcb_bom_groups_smd_and_excludes_tht_and_dnp() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn review_pins_and_layout_mutations_produce_byte_identical_exports() {
     let fixture_dir = u1_fixture_dir();
     let work = tempfile::tempdir().expect("tempdir");
@@ -612,7 +615,6 @@ fn verify_with_kicad_cli(sch_path: &Path, direct_net_text: &str) {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn u1_schematic_structure_layout_fallback_pwr_flags_and_kicad_cli_parity() {
     let (_store, circuit, symbols) = load_u1_board();
     let (direct_net, _) =
@@ -659,7 +661,10 @@ fn u1_schematic_structure_layout_fallback_pwr_flags_and_kicad_cli_parity() {
         for unit in &comp.units {
             let col = unit_idx % 6;
             let row = unit_idx / 6;
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+            )]
             let pl = UnitPlacement {
                 x: 38.1 + (col as f64) * 50.8,
                 y: 38.1 + (row as f64) * 40.64,
@@ -716,6 +721,10 @@ fn u1_schematic_structure_layout_fallback_pwr_flags_and_kicad_cli_parity() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step test covering lockfile, fallback, deduplication, and export isolation"
+)]
 fn schematic_pwr_flag_uses_lockfile_first_falls_back_cleanly_guards_duplicates_and_isolates_exports()
  {
     use netloom_core::model::{
@@ -724,9 +733,11 @@ fn schematic_pwr_flag_uses_lockfile_first_falls_back_cleanly_guards_duplicates_a
     use netloom_core::symbol::{PWR_FLAG_SYMBOL_ID, SymbolLibrary};
 
     let mut circuit = Circuit::new("pwr_flag_modes");
-    circuit
-        .nets
-        .push(Net::power_rail("GND", Some("Power"), true));
+    circuit.nets.push(Net::power_rail(
+        "GND",
+        Some("Power"),
+        netloom_core::model::PowerRailDrive::External,
+    ));
     let mut p1 = Pin::new("1", "1", PinElectricalType::Passive);
     p1.state = PinState::Connected {
         net: "GND".to_owned(),

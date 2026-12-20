@@ -51,7 +51,10 @@ fn copy_u1_fixture_to(dir: &Path) -> PathBuf {
     dir.join("envelope_follower_u1.circuit.yaml")
 }
 
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent UI/domain state flags modeled directly as booleans"
+)]
 struct GateVisualSnapshot {
     dirty: bool,
     revision: u64,
@@ -86,7 +89,10 @@ struct LiveGuiGateServer {
 }
 
 impl LiveGuiGateServer {
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn start(board_path: &Path, sock_path: PathBuf) -> Self {
         let bound = bind_single_instance_listener(sock_path.clone()).expect("bind IPC listener");
         let (cmd_tx, cmd_rx) = async_channel::bounded::<IpcCommand>(64);
@@ -330,7 +336,10 @@ impl LiveGuiGateServer {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn phase3_gui_live_collaborative_loop_verification_gate() {
     let tmp = TempDir::new().expect("tempdir");
     let board_path = copy_u1_fixture_to(tmp.path());

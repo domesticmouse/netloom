@@ -164,7 +164,10 @@ fn dim_color(color: Hsla, dim: bool) -> Hsla {
 }
 
 /// Paints the entire schematic scene into `bounds` using GPUI primitives.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 pub fn paint_schematic_canvas(
     bounds: Bounds<Pixels>,
     scene: &SceneCache,
@@ -309,7 +312,10 @@ pub fn paint_schematic_canvas(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit rendering/mutation parameters kept flat without wrapper struct"
+)]
 fn paint_routed_net(
     bounds: Bounds<Pixels>,
     camera: Camera,
@@ -511,7 +517,10 @@ fn paint_grid(
 }
 
 #[derive(Clone, Copy)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent UI/domain state flags modeled directly as booleans"
+)]
 struct UnitPaintFlags {
     is_selected: bool,
     is_highlighted: bool,
@@ -521,7 +530,10 @@ struct UnitPaintFlags {
 }
 
 #[derive(Clone, Copy)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent UI/domain state flags modeled directly as booleans"
+)]
 struct PinPaintFlags {
     is_selected: bool,
     is_hovered: bool,
@@ -529,7 +541,11 @@ struct PinPaintFlags {
     is_dimmed: bool,
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "canvas paint helper keeps all layout parameters and drawing steps together"
+)]
 fn paint_unit(
     bounds: Bounds<Pixels>,
     camera: Camera,
@@ -720,7 +736,11 @@ fn paint_unit(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "canvas paint helper keeps all layout parameters and drawing steps together"
+)]
 fn paint_pin(
     bounds: Bounds<Pixels>,
     camera: Camera,
@@ -934,7 +954,11 @@ fn paint_pin(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "canvas paint helper keeps all layout parameters and drawing steps together"
+)]
 fn paint_power_rail_symbol(
     bounds: Bounds<Pixels>,
     camera: Camera,
@@ -1087,7 +1111,10 @@ fn paint_no_connect_marker(
     paint_segment(tr, bl, stroke_px, color, window);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit rendering/mutation parameters kept flat without wrapper struct"
+)]
 fn paint_signal_net_stub(
     bounds: Bounds<Pixels>,
     camera: Camera,
@@ -1277,7 +1304,10 @@ fn world_rect_to_screen(bounds: Bounds<Pixels>, camera: Camera, rect: WorldRect)
     )
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "grid/pixel coordinate values are bounded within target integer range"
+)]
 const fn as_f32(v: f64) -> f32 {
     v as f32
 }

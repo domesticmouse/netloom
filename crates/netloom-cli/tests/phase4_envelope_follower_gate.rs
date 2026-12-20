@@ -423,7 +423,10 @@ fn verify_domain_invariants(board: &Path) {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn phase4_committed_fixture_erc_export_and_full_reference_parity() {
     let dir = TempDir::new().expect("tempdir");
     let board = copy_fixture_to(dir.path());
@@ -540,7 +543,10 @@ fn phase4_committed_fixture_erc_export_and_full_reference_parity() {
         for unit in &comp.units {
             let col = idx % 10;
             let row = idx / 10;
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+            )]
             let pl = UnitPlacement {
                 x: 25.4 + (col as f64) * 38.1,
                 y: 25.4 + (row as f64) * 30.48,
