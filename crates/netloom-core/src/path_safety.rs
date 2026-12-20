@@ -166,4 +166,85 @@ mod tests {
             );
         }
     }
+
+    mod proptests {
+        use std::path::{Component, Path};
+
+        use proptest::prelude::*;
+
+        use super::*;
+        use crate::proptest_support::{adversarial_path_string, arb_utf8_string, proptest_config};
+
+        fn assert_safe_segment(input: &str, result: &Result<&str, CoreError>) {
+            if let Ok(v) = *result {
+                assert_eq!(v, input);
+                assert_ne!(v, "");
+                assert_eq!(v, v.trim());
+                assert!(
+                    !v.chars()
+                        .any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
+                );
+                let mut components = Path::new(v).components();
+                assert!(matches!(
+                    (components.next(), components.next()),
+                    (Some(Component::Normal(_)), None)
+                ));
+            }
+        }
+
+        fn assert_valid_circuit_path(input: &str, result: &Result<(), CoreError>) {
+            if result.is_ok() {
+                let path = Path::new(input);
+                let raw = path.as_os_str().as_encoded_bytes();
+                assert_ne!(raw, b"");
+                assert!(!raw.contains(&0));
+                assert!(!raw.ends_with(b"/") && !raw.ends_with(b"\\"));
+                let file_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .expect("accepted path must have valid UTF-8 filename");
+                let stem = CIRCUIT_SUFFIXES
+                    .iter()
+                    .find_map(|suffix| file_name.strip_suffix(suffix))
+                    .unwrap_or(file_name);
+                assert!(validate_path_segment(stem, "circuit stem").is_ok());
+            }
+        }
+
+        proptest! {
+            #![proptest_config(proptest_config())]
+
+            #[test]
+            fn validate_path_segment_arbitrary_postconditions(input in arb_utf8_string()) {
+                assert_safe_segment(&input, &validate_path_segment(&input, "segment"));
+            }
+
+            #[test]
+            fn validate_path_segment_adversarial_postconditions(input in adversarial_path_string()) {
+                assert_safe_segment(&input, &validate_path_segment(&input, "segment"));
+            }
+
+            #[test]
+            fn sanitize_fallback_stem_always_valid_arbitrary(input in arb_utf8_string()) {
+                let stem = sanitize_fallback_stem(&input);
+                prop_assert!(validate_path_segment(&stem, "board_stem").is_ok());
+            }
+
+            #[test]
+            fn sanitize_fallback_stem_always_valid_adversarial(input in adversarial_path_string()) {
+                let stem = sanitize_fallback_stem(&input);
+                prop_assert!(validate_path_segment(&stem, "board_stem").is_ok());
+            }
+
+            #[test]
+            fn validate_circuit_path_lexical_arbitrary_postconditions(input in arb_utf8_string()) {
+                assert_valid_circuit_path(&input, &validate_circuit_path_lexical(Path::new(&input)));
+            }
+
+            #[test]
+            fn validate_circuit_path_lexical_adversarial_postconditions(input in adversarial_path_string()) {
+                assert_valid_circuit_path(&input, &validate_circuit_path_lexical(Path::new(&input)));
+            }
+        }
+    }
 }

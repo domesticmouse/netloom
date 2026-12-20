@@ -17,6 +17,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
+  PROPTEST_CASES: "32"
+  PROPTEST_MAX_SHRINK_ITERS: "0"
 
 jobs:
   mutants-daily:

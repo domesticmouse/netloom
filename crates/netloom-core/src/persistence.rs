@@ -862,4 +862,203 @@ mod tests {
             layout_content
         );
     }
+
+    #[test]
+    fn yaml_syntax_edge_case_fixtures_never_panic() {
+        let fixtures = [
+            // Duplicate keys
+            "schema_version: 1\nschema_version: 2\nrevision: 0\nname: dup\n",
+            // Merge key
+            "base: &b\n  schema_version: 1\n<<: *b\n",
+            // Explicit YAML tags
+            "schema_version: !!str 1\nname: !!binary R0lGODlh\n",
+            // Non-finite floats in layout coordinates
+            "schema_version: 1\nunits:\n  u1:\n    x: .nan\n    y: .inf\n    rotation_deg: 0\n",
+            "schema_version: 1\nunits:\n  u1:\n    x: -.inf\n    y: NaN\n    rotation_deg: 0\n",
+            // Empty / null / document markers
+            "",
+            "---\n...\n",
+            "null",
+        ];
+
+        for fixture in fixtures {
+            let _ = parse_circuit_yaml(fixture);
+            let _ = parse_layout_yaml(fixture);
+        }
+    }
+
+    #[test]
+    fn yaml_deep_nesting_and_alias_bombs_do_not_overflow_on_2mib_stack() {
+        crate::proptest_support::run_with_2mib_stack(|| {
+            for depth in [256usize, 2_000] {
+                let flow_seq = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+                assert!(parse_circuit_yaml(&flow_seq).is_err());
+                assert!(parse_layout_yaml(&flow_seq).is_err());
+
+                let flow_map = format!("{}{}", "{a: ".repeat(depth), "}".repeat(depth));
+                assert!(parse_circuit_yaml(&flow_map).is_err());
+                let _ = parse_layout_yaml(&flow_map);
+                let layout_flow_map = format!("units: {flow_map}");
+                assert!(parse_layout_yaml(&layout_flow_map).is_err());
+
+                let mut block_map = String::with_capacity(depth * 6);
+                for level in 0..depth {
+                    for _ in 0..level {
+                        block_map.push_str("  ");
+                    }
+                    block_map.push_str("a:\n");
+                }
+                assert!(parse_circuit_yaml(&block_map).is_err());
+                let _ = parse_layout_yaml(&block_map);
+            }
+
+            // Self-referential anchor (top-level and inside a known layout key)
+            let self_anchor = "a: &a [*a]\n";
+            assert!(parse_circuit_yaml(self_anchor).is_err());
+            let _ = parse_layout_yaml(self_anchor);
+            assert!(parse_layout_yaml("units: &a [*a]\n").is_err());
+
+            // 20-level 2-way exponential anchor chain
+            let mut bomb = String::from("a0: &a0 [1, 1]\n");
+            for level in 1..20 {
+                use std::fmt::Write as _;
+                let prev = level - 1;
+                let _ = writeln!(bomb, "a{level}: &a{level} [*a{prev}, *a{prev}]");
+            }
+            assert!(parse_circuit_yaml(&bomb).is_err());
+            let _ = parse_layout_yaml(&bomb);
+
+            let mut layout_bomb = bomb;
+            layout_bomb.push_str("units: *a19\n");
+            assert!(parse_layout_yaml(&layout_bomb).is_err());
+        });
+    }
+
+    mod proptests {
+        use proptest::prelude::*;
+
+        use super::*;
+        use crate::proptest_support::{arb_utf8_string, proptest_config};
+
+        const MAX_MUTATED_YAML_BYTES: usize = 2048;
+
+        #[derive(Debug, Clone)]
+        enum MutationOp {
+            Insert(usize, String),
+            Delete(usize, usize),
+            DuplicateLine(usize),
+        }
+
+        fn mutation_ops() -> impl Strategy<Value = Vec<MutationOp>> {
+            let snippet = prop::sample::select(vec![
+                ": ",
+                "\n  ",
+                "[",
+                "]",
+                "{",
+                "}",
+                "&a ",
+                "*a",
+                "<<: ",
+                "!!str ",
+                "!!binary ",
+                ".nan",
+                ".inf",
+                "-.inf",
+                "null",
+                "\"",
+                "'",
+                "#",
+                "---\n",
+                "\0",
+                "\t",
+                "18446744073709551615",
+            ])
+            .prop_map(str::to_owned);
+
+            let op = prop_oneof![
+                (0usize..512, snippet).prop_map(|(pos, s)| MutationOp::Insert(pos, s)),
+                (0usize..512, 1usize..32).prop_map(|(pos, len)| MutationOp::Delete(pos, len)),
+                (0usize..64).prop_map(MutationOp::DuplicateLine),
+            ];
+            prop::collection::vec(op, 1..=8)
+        }
+
+        fn apply_mutations(seed: &str, ops: &[MutationOp]) -> String {
+            let mut current = seed.to_owned();
+            for op in ops {
+                match op {
+                    MutationOp::Insert(pos, snippet) => {
+                        let idx = clamp_char_boundary(&current, *pos);
+                        current.insert_str(idx, snippet);
+                    }
+                    MutationOp::Delete(pos, len) => {
+                        if !current.is_empty() {
+                            let start = clamp_char_boundary(&current, *pos);
+                            let end = clamp_char_boundary(&current, start.saturating_add(*len));
+                            if start < end {
+                                current.drain(start..end);
+                            }
+                        }
+                    }
+                    MutationOp::DuplicateLine(line_idx) => {
+                        let lines: Vec<&str> = current.lines().collect();
+                        if !lines.is_empty() {
+                            let chosen = lines[*line_idx % lines.len()].to_owned();
+                            current.push('\n');
+                            current.push_str(&chosen);
+                        }
+                    }
+                }
+                if current.len() > MAX_MUTATED_YAML_BYTES {
+                    let cut = floor_char_boundary(&current, MAX_MUTATED_YAML_BYTES);
+                    current.truncate(cut);
+                }
+            }
+            current
+        }
+
+        fn clamp_char_boundary(s: &str, idx: usize) -> usize {
+            if s.is_empty() {
+                return 0;
+            }
+            floor_char_boundary(s, idx % (s.len() + 1))
+        }
+
+        fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+            if idx >= s.len() {
+                return s.len();
+            }
+            while idx > 0 && !s.is_char_boundary(idx) {
+                idx -= 1;
+            }
+            idx
+        }
+
+        proptest! {
+            #![proptest_config(proptest_config())]
+
+            #[test]
+            fn parse_circuit_yaml_and_layout_yaml_arbitrary_never_panic(input in arb_utf8_string()) {
+                let _ = parse_circuit_yaml(&input);
+                let _ = parse_layout_yaml(&input);
+            }
+
+            #[test]
+            fn parse_circuit_yaml_and_layout_yaml_mutated_defaults_never_panic(
+                ops in mutation_ops(),
+            ) {
+                let circuit_seed =
+                    serde_yaml_ng::to_string(&Circuit::new("test")).expect("serialize default circuit");
+                let layout_seed =
+                    serde_yaml_ng::to_string(&SheetLayout::default()).expect("serialize default layout");
+
+                let mutated_circuit = apply_mutations(&circuit_seed, &ops);
+                let mutated_layout = apply_mutations(&layout_seed, &ops);
+
+                let _ = parse_circuit_yaml(&mutated_circuit);
+                let _ = parse_layout_yaml(&mutated_layout);
+            }
+        }
+    }
 }

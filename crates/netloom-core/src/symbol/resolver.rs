@@ -822,4 +822,59 @@ mod tests {
         .unwrap();
         assert_eq!(report.diagnostics.len(), 1);
     }
+
+    mod proptests {
+        use proptest::prelude::*;
+
+        use super::*;
+        use crate::proptest_support::{adversarial_path_string, arb_utf8_string, proptest_config};
+
+        fn assert_lookup_invariants(symbol_id: &str) {
+            let mut cache = HashMap::new();
+            let existing = SymbolLibrary::new();
+            let mut cursor = ResolutionCursor::new(symbol_id, false);
+            let res = cursor.next_match(&[], &[], &existing, &mut cache, false, false);
+            if let Some((lib, _)) = symbol_id.split_once(':') {
+                let clearly_unsafe = lib.is_empty()
+                    || lib != lib.trim()
+                    || lib == "."
+                    || lib == ".."
+                    || lib
+                        .chars()
+                        .any(|c| matches!(c, '/' | '\\' | ':') || c.is_control());
+                if clearly_unsafe {
+                    assert!(
+                        matches!(res, Err(CoreError::Validation(_))),
+                        "expected Validation error for unsafe symbol_id {symbol_id:?}, got {res:?}"
+                    );
+                }
+            }
+            if let Ok(found) = res {
+                assert!(found.is_none());
+            }
+        }
+
+        proptest! {
+            #![proptest_config(proptest_config())]
+
+            #[test]
+            fn lookup_in_kicad_dirs_arbitrary_invariants(symbol_id in arb_utf8_string()) {
+                assert_lookup_invariants(&symbol_id);
+            }
+
+            #[test]
+            fn lookup_in_kicad_dirs_adversarial_invariants(symbol_id in adversarial_path_string()) {
+                assert_lookup_invariants(&symbol_id);
+            }
+
+            #[test]
+            fn lookup_in_kicad_dirs_qualified_pairs_invariants(
+                lib in adversarial_path_string(),
+                sym in adversarial_path_string(),
+            ) {
+                let symbol_id = format!("{lib}:{sym}");
+                assert_lookup_invariants(&symbol_id);
+            }
+        }
+    }
 }

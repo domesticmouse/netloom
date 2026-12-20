@@ -385,28 +385,81 @@ mod tests {
 
     #[test]
     fn parse_enforces_max_sexpr_depth_and_resets_depth_between_siblings() {
-        let at_limit = format!(
-            "{}{}",
-            "(".repeat(MAX_SEXPR_DEPTH),
-            ")".repeat(MAX_SEXPR_DEPTH)
-        );
-        assert!(SExpr::parse(&at_limit).is_ok());
+        crate::proptest_support::run_with_2mib_stack(|| {
+            let at_limit = format!(
+                "{}{}",
+                "(".repeat(MAX_SEXPR_DEPTH),
+                ")".repeat(MAX_SEXPR_DEPTH)
+            );
+            let parsed = SExpr::parse(&at_limit).expect("depth at MAX_SEXPR_DEPTH should succeed");
+            let formatted = parsed.to_kicad_string();
+            assert_ne!(formatted, "");
 
-        let over_limit = format!(
-            "{}{}",
-            "(".repeat(MAX_SEXPR_DEPTH + 1),
-            ")".repeat(MAX_SEXPR_DEPTH + 1)
-        );
-        let err = SExpr::parse(&over_limit).expect_err("depth above MAX_SEXPR_DEPTH should fail");
-        assert!(
-            matches!(err, CoreError::Validation(_)),
-            "expected Validation error, got {err:?}"
-        );
+            let over_limit = format!(
+                "{}{}",
+                "(".repeat(MAX_SEXPR_DEPTH + 1),
+                ")".repeat(MAX_SEXPR_DEPTH + 1)
+            );
+            let err =
+                SExpr::parse(&over_limit).expect_err("depth above MAX_SEXPR_DEPTH should fail");
+            assert!(
+                matches!(err, CoreError::Validation(_)),
+                "expected Validation error, got {err:?}"
+            );
 
-        let siblings = format!("({})", "() ".repeat(MAX_SEXPR_DEPTH + 1));
-        assert!(
-            SExpr::parse(&siblings).is_ok(),
-            "shallow sibling lists must not accumulate depth"
-        );
+            let siblings = format!("({})", "() ".repeat(MAX_SEXPR_DEPTH + 1));
+            assert!(
+                SExpr::parse(&siblings).is_ok(),
+                "shallow sibling lists must not accumulate depth"
+            );
+        });
+    }
+
+    #[test]
+    fn parse_rejects_deep_balanced_and_unclosed_nesting_on_2mib_stack() {
+        crate::proptest_support::run_with_2mib_stack(|| {
+            for depth in [MAX_SEXPR_DEPTH + 1, 1_000, 10_000] {
+                let balanced = format!("{}{}", "(".repeat(depth), ")".repeat(depth));
+                let err = SExpr::parse(&balanced)
+                    .expect_err("balanced nesting above MAX_SEXPR_DEPTH should fail");
+                assert!(
+                    matches!(err, CoreError::Validation(_)),
+                    "expected Validation error at depth {depth}, got {err:?}"
+                );
+
+                let unclosed = "(".repeat(depth);
+                let err = SExpr::parse(&unclosed)
+                    .expect_err("unclosed nesting above MAX_SEXPR_DEPTH should fail");
+                assert!(
+                    matches!(err, CoreError::Validation(_)),
+                    "expected Validation error for unclosed depth {depth}, got {err:?}"
+                );
+            }
+        });
+    }
+
+    mod proptests {
+        use proptest::prelude::*;
+
+        use super::*;
+        use crate::proptest_support::{adversarial_sexpr_string, arb_utf8_string, proptest_config};
+
+        proptest! {
+            #![proptest_config(proptest_config())]
+
+            #[test]
+            fn sexpr_parse_arbitrary_utf8_never_panics(input in arb_utf8_string()) {
+                if let Ok(expr) = SExpr::parse(&input) {
+                    let _ = expr.to_kicad_string();
+                }
+            }
+
+            #[test]
+            fn sexpr_parse_adversarial_tokens_never_panics(input in adversarial_sexpr_string()) {
+                if let Ok(expr) = SExpr::parse(&input) {
+                    let _ = expr.to_kicad_string();
+                }
+            }
+        }
     }
 }
