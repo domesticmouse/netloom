@@ -495,21 +495,21 @@ fn blocks_and_nets_ops() -> Vec<BatchOp> {
             name: "+12V".into(),
             net_class: Some("Power".into()),
             power_rail: Some(PowerRail {
-                externally_driven: true,
+                drive: netloom_core::model::PowerRailDrive::External,
             }),
         },
         BatchOp::AddNet {
             name: "-12V".into(),
             net_class: Some("Power".into()),
             power_rail: Some(PowerRail {
-                externally_driven: true,
+                drive: netloom_core::model::PowerRailDrive::External,
             }),
         },
         BatchOp::AddNet {
             name: "GND".into(),
             net_class: Some("Power".into()),
             power_rail: Some(PowerRail {
-                externally_driven: true,
+                drive: netloom_core::model::PowerRailDrive::External,
             }),
         },
     ];
@@ -1265,14 +1265,23 @@ fn assert_sql_counts_and_connectivity(board_path: &Path) {
     // 4. Externally driven Power Rails
     let rails = run_query(
         board_path,
-        "SELECT name, externally_driven FROM nets WHERE is_power_rail = 1 ORDER BY name",
+        "SELECT name, power_rail_drive FROM nets WHERE power_rail_drive IS NOT NULL ORDER BY name",
     );
     assert_eq!(
         rails.rows,
         vec![
-            vec![QueryValue::Text("+12V".into()), QueryValue::Integer(1)],
-            vec![QueryValue::Text("-12V".into()), QueryValue::Integer(1)],
-            vec![QueryValue::Text("GND".into()), QueryValue::Integer(1)],
+            vec![
+                QueryValue::Text("+12V".into()),
+                QueryValue::Text("external".into()),
+            ],
+            vec![
+                QueryValue::Text("-12V".into()),
+                QueryValue::Text("external".into()),
+            ],
+            vec![
+                QueryValue::Text("GND".into()),
+                QueryValue::Text("external".into()),
+            ],
         ]
     );
 
@@ -1417,7 +1426,7 @@ fn assert_offline_lossless_roundtrip(board_path: &Path) {
         "SELECT refdes, symbol_id, value, footprint, assembly_bucket FROM components ORDER BY refdes",
         "SELECT refdes, unit_number, name, block FROM units ORDER BY refdes, unit_number",
         "SELECT refdes, unit_number, number, name, electrical_type, state, net FROM pins ORDER BY refdes, number",
-        "SELECT name, net_class, is_power_rail, externally_driven FROM nets ORDER BY name",
+        "SELECT name, net_class, power_rail_drive FROM nets ORDER BY name",
         "SELECT refdes, lcsc, mpn, manufacturer, vendor, vendor_sku FROM sourcing ORDER BY refdes",
     ] {
         assert_eq!(
@@ -1535,7 +1544,7 @@ fn phase1_gate_committed_fixture_matches_benchmark_and_roundtrips_offline() {
         "SELECT refdes, symbol_id, value, footprint, assembly_bucket FROM components ORDER BY refdes",
         "SELECT refdes, unit_number, name, block FROM units ORDER BY refdes, unit_number",
         "SELECT refdes, unit_number, number, name, electrical_type, state, net FROM pins ORDER BY refdes, number",
-        "SELECT name, net_class, is_power_rail, externally_driven FROM nets ORDER BY name",
+        "SELECT name, net_class, power_rail_drive FROM nets ORDER BY name",
         "SELECT refdes, lcsc, mpn, manufacturer, vendor, vendor_sku, product_url, notes FROM sourcing ORDER BY refdes",
     ] {
         assert_eq!(

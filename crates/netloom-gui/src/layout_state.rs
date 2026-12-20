@@ -215,9 +215,15 @@ pub fn ensure_all_units_placed(circuit: &Circuit, existing: Option<SheetLayout>)
 
         let cols = unit_ids.len().clamp(1, MAX_COLS_PER_BLOCK);
         let rows = unit_ids.len().div_ceil(cols);
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+        )]
         let block_width = (cols as f64) * AUTO_COL_PITCH_MM;
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+        )]
         let block_height = (rows as f64) * AUTO_ROW_PITCH_MM;
 
         if blocks_in_row >= MAX_BLOCKS_PER_ROW {
@@ -233,9 +239,15 @@ pub fn ensure_all_units_placed(circuit: &Circuit, existing: Option<SheetLayout>)
             }
             let col = idx % cols;
             let row = idx / cols;
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+            )]
             let raw_x = cursor_x + (col as f64) * AUTO_COL_PITCH_MM;
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+            )]
             let raw_y = cursor_y + (row as f64) * AUTO_ROW_PITCH_MM;
 
             layout.units.insert(

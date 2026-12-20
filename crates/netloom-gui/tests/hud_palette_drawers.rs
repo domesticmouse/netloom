@@ -411,7 +411,10 @@ fn erc_drawer_waiver_creation_and_click_to_focus() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn review_pins_drawer_create_reply_resolve_orphan_and_focus() {
     let (mut board, scene) = load_u1_fixture();
     let mut drawers = DrawerState::new(&board);

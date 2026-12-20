@@ -126,8 +126,8 @@ const OFFLINE_BATCH_JSON: &str = r#"{
       "assembly_bucket": "manual_tht"
     },
     { "op": "add_net", "name": "PRE" },
-    { "op": "add_net", "name": "+12V", "power_rail": { "externally_driven": true } },
-    { "op": "add_net", "name": "GND", "power_rail": { "externally_driven": true } },
+    { "op": "add_net", "name": "+12V", "power_rail": { "drive": "external" } },
+    { "op": "add_net", "name": "GND", "power_rail": { "drive": "external" } },
     { "op": "connect_pin", "pin": "U1.3", "net": "PRE" },
     { "op": "connect_pin", "pin": "U1.4", "net": "+12V" },
     { "op": "connect_pin", "pin": "J1.T", "net": "PRE" },

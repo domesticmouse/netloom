@@ -327,6 +327,12 @@ impl<'a> ResolutionCursor<'a> {
 /// 2. Project-local `options.local_sym_files`
 /// 3. KiCad 10 `options.kicad_lib_dirs` (`<dir>/<LibName>.kicad_sym`)
 /// 4. Existing `existing` lockfile entry (so offline refresh with no external sources is lossless)
+///
+/// # Errors
+///
+/// Returns [`CoreError::Validation`] if a symbol ID or custom symbol spec is invalid or a
+/// `.kicad_sym` file is malformed, [`CoreError::NotFound`] if a required symbol cannot be
+/// resolved, or [`CoreError::Io`] if reading a local or KiCad symbol library file fails.
 pub fn refresh_lockfile(
     existing: &SymbolLibrary,
     circuit: &Circuit,

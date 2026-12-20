@@ -79,7 +79,10 @@ impl MockViewportGui {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn handle(&mut self, wire: WireRequest) -> Response {
         let env = wire.into_envelope();
         let meta = ResponseMeta {

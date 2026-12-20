@@ -385,7 +385,10 @@ fn envelope_follower_u1_fixture_renders_all_units_power_rails_and_no_connect() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn layout_edit_and_atomic_save_leave_circuit_yaml_byte_identical() {
     let dir = TempDir::new().expect("temp dir");
     let src_dir = fixture_board_path()

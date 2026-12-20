@@ -206,7 +206,10 @@ fn make_box_symbol(symbol_id: &str) -> SymbolDefinition {
 }
 
 #[test]
-#[allow(clippy::similar_names)]
+#[expect(
+    clippy::similar_names,
+    reason = "distinct geometric/domain test variables with conventional short names"
+)]
 fn astar_routes_orthogonally_around_intervening_obstacle_body() {
     let mut lib = SymbolLibrary::new();
     lib.insert(make_box_symbol("Test:Box"));
@@ -414,7 +417,10 @@ fn incremental_cache_invalidation_reroutes_only_affected_nets_on_move_and_rotate
 }
 
 #[test]
-#[allow(clippy::similar_names)]
+#[expect(
+    clippy::similar_names,
+    reason = "distinct geometric/domain test variables with conventional short names"
+)]
 fn minimap_transform_synchronizes_bidirectionally_with_camera() {
     let loaded = DocumentSession::open(fixture_board_path()).expect("open U1 fixture");
     let scene = SceneCache::build(
@@ -579,7 +585,10 @@ fn hit_testing_and_selection_state_transitions_on_multi_unit_fixture() {
 }
 
 #[test]
-#[allow(clippy::similar_names)]
+#[expect(
+    clippy::similar_names,
+    reason = "distinct geometric/domain test variables with conventional short names"
+)]
 fn moving_unrelated_unit_onto_cached_wire_invalidates_and_reroutes_collided_net() {
     let mut lib = SymbolLibrary::new();
     lib.insert(make_box_symbol("Test:Box"));

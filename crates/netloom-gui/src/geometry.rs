@@ -348,10 +348,16 @@ pub fn tessellate_arc_local(start: Point, mid: Point, end: Point, segments: usiz
     };
 
     let mut out = Vec::with_capacity(steps + 1);
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+    )]
     let denom = steps as f64;
     for i in 0..=steps {
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+        )]
         let t = (i as f64) / denom;
         let angle = a_start + sweep * t;
         out.push(Point {
@@ -366,10 +372,16 @@ pub fn tessellate_arc_local(start: Point, mid: Point, end: Point, segments: usiz
 pub fn tessellate_circle_local(center: Point, radius: f64, segments: usize) -> Vec<Point> {
     let steps = segments.max(12);
     let mut out = Vec::with_capacity(steps + 1);
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+    )]
     let denom = steps as f64;
     for i in 0..=steps {
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+        )]
         let angle = TAU * (i as f64) / denom;
         out.push(Point {
             x: center.x + radius * angle.cos(),
@@ -387,11 +399,17 @@ pub fn tessellate_bezier_local(control_points: &[Point], segments: usize) -> Vec
     let steps = segments.max(8);
     let mut out = Vec::with_capacity(steps + 1);
     let mut scratch = Vec::with_capacity(control_points.len());
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+    )]
     let denom = steps as f64;
 
     for i in 0..=steps {
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+        )]
         let t = (i as f64) / denom;
         scratch.clear();
         scratch.extend_from_slice(control_points);

@@ -69,7 +69,10 @@ pub struct SchematicStats {
 
 /// Renders a deterministic, self-contained KiCad 10 `.kicad_sch` schematic from `circuit`,
 /// embedded flattened `symbols`, and optional `layout`.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 pub fn render_kicad_schematic(
     circuit: &Circuit,
     symbols: &SymbolLibrary,
@@ -101,7 +104,7 @@ pub fn render_kicad_schematic(
         .filter(|net| {
             net.power_rail
                 .as_ref()
-                .is_some_and(|rail| rail.externally_driven)
+                .is_some_and(|rail| rail.drive == crate::model::PowerRailDrive::External)
                 && connected_nets.contains(net.name.as_str())
         })
         .map(|net| net.name.as_str())
@@ -213,7 +216,10 @@ pub fn render_kicad_schematic(
     // Emit isolated `power:PWR_FLAG` symbols for externally driven Power Rails.
     let pwr_flag_y = snap_to_grid(max_y + PWR_FLAG_ROW_OFFSET_MM, SCHEMATIC_GRID_MM);
     for (idx, rail_name) in pwr_flag_rails.iter().enumerate() {
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+        )]
         let fx = snap_to_grid(
             AUTO_ORIGIN_X_MM + (idx as f64) * PWR_FLAG_PITCH_MM,
             SCHEMATIC_GRID_MM,
@@ -356,7 +362,10 @@ fn snap_to_grid(value: f64, grid_mm: f64) -> f64 {
 }
 
 /// Quantizes a millimeter coordinate to integer micrometers for exact point-collision keys.
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "grid/pixel coordinate values are bounded within target integer range"
+)]
 fn pt_key(x: f64, y: f64) -> (i64, i64) {
     ((x * 1000.0).round() as i64, (y * 1000.0).round() as i64)
 }
@@ -413,7 +422,10 @@ fn normalize_zero(v: f64) -> f64 {
 /// In KiCad `.kicad_sym`, `pin.angle` points *into* the symbol body (`0` = right, `90` = up,
 /// `180` = left, `270` = down), so the outward direction is `pin.angle + 180°`.
 fn outward_local_dir(pin_angle_deg: f64) -> (f64, f64) {
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "grid/pixel coordinate values are bounded within target integer range"
+    )]
     let rounded = normalize_angle_90(pin_angle_deg.round() as i32);
     match rounded {
         90 => (0.0, -1.0),
@@ -423,6 +435,10 @@ fn outward_local_dir(pin_angle_deg: f64) -> (f64, f64) {
     }
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "block grid row/column counts fit well within f64 mantissa precision"
+)]
 fn resolve_unit_placements(
     circuit: &Circuit,
     components: &[&Component],
@@ -498,9 +514,7 @@ fn resolve_unit_placements(
 
         let cols = unplaced.len().clamp(1, MAX_COLS_PER_BLOCK);
         let rows = unplaced.len().div_ceil(cols);
-        #[allow(clippy::cast_precision_loss)]
         let block_width = (cols as f64) * AUTO_COL_PITCH_MM;
-        #[allow(clippy::cast_precision_loss)]
         let block_height = (rows as f64) * AUTO_ROW_PITCH_MM;
 
         if blocks_in_row >= MAX_BLOCKS_PER_ROW {
@@ -513,9 +527,7 @@ fn resolve_unit_placements(
         for (idx, unit) in unplaced.iter().enumerate() {
             let col = idx % cols;
             let row = idx / cols;
-            #[allow(clippy::cast_precision_loss)]
             let raw_x = cursor_x + (col as f64) * AUTO_COL_PITCH_MM;
-            #[allow(clippy::cast_precision_loss)]
             let raw_y = cursor_y + (row as f64) * AUTO_ROW_PITCH_MM;
 
             placements.insert(
@@ -572,13 +584,19 @@ fn synthesize_fallback_symbol(lib_id: &str, comp: &Component) -> SymbolDefinitio
 
     for unit in &comp.units {
         let pin_count = unit.pins.len();
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+        )]
         let half_h = ((pin_count.max(2) as f64) * 1.27).max(2.54);
         let half_w = 5.08;
 
         let mut sym_pins = Vec::with_capacity(pin_count);
         for (idx, pin) in unit.pins.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "coordinate/index values fit well within f64/f32 mantissa precision"
+            )]
             let y = snap_to_grid(half_h - 1.27 - (idx as f64) * 2.54, SCHEMATIC_GRID_MM);
             sym_pins.push(SymbolPin {
                 number: pin.number.clone(),
@@ -989,7 +1007,6 @@ const BUILTIN_PWR_FLAG_KICAD_SYM: &str = r##"(kicad_symbol_lib
 
 /// Returns the cached built-in KiCad 10 `power:PWR_FLAG` `SymbolDefinition` parsed once via
 /// `SymbolLibrary::parse_with_lib_prefix`, guaranteeing serialization parity with lockfile symbols.
-#[allow(clippy::expect_used)]
 fn builtin_pwr_flag_symbol() -> &'static SymbolDefinition {
     static BUILTIN: OnceLock<SymbolDefinition> = OnceLock::new();
     BUILTIN.get_or_init(|| {
@@ -1290,7 +1307,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn symbol_graphics_and_lib_symbol_flags_serialize_cleanly() {
         let mut props = BTreeMap::new();
         props.insert(
@@ -1494,21 +1514,30 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn auto_layout_coordinates_partial_layout_pwr_flags_and_datasheet_exactness() {
         let mut circuit = Circuit::new("multi_block");
         for name in ["b1", "b2", "b3", "b4"] {
             circuit.blocks.push(Block::new(name, None, None));
         }
-        circuit
-            .nets
-            .push(Net::power_rail("GND", Some("Power"), true));
-        circuit
-            .nets
-            .push(Net::power_rail("VCC", Some("Power"), true));
-        circuit
-            .nets
-            .push(Net::power_rail("UNUSED_RAIL", Some("Power"), true));
+        circuit.nets.push(Net::power_rail(
+            "GND",
+            Some("Power"),
+            crate::model::PowerRailDrive::External,
+        ));
+        circuit.nets.push(Net::power_rail(
+            "VCC",
+            Some("Power"),
+            crate::model::PowerRailDrive::External,
+        ));
+        circuit.nets.push(Net::power_rail(
+            "UNUSED_RAIL",
+            Some("Power"),
+            crate::model::PowerRailDrive::External,
+        ));
 
         let make_comp = |refdes: &str, block: Option<&str>, net: &str, ds: Option<&str>| {
             let mut p1 = Pin::new("1", "A", PinElectricalType::Passive);

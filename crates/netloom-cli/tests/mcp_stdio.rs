@@ -143,7 +143,10 @@ impl McpStdioClient {
         parsed
     }
 
-    #[allow(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "owned parameter matches callback/helper signature ergonomics"
+    )]
     fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
@@ -185,7 +188,10 @@ impl McpStdioClient {
         resp["result"].clone()
     }
 
-    #[allow(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "owned parameter matches callback/helper signature ergonomics"
+    )]
     fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
         let resp = self.request(
             "tools/call",
@@ -352,7 +358,10 @@ impl MockLiveGui {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn handle(&mut self, wire: WireRequest) -> Response {
         let env = wire.into_envelope();
         let meta = ResponseMeta {
@@ -597,7 +606,10 @@ impl Drop for MockIpcServer {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn mcp_stdio_tools_list_stdout_purity_and_headless_roundtrips() {
     let sock_dir = tempfile::Builder::new()
         .prefix("nl-mcp-hl-")
@@ -946,7 +958,10 @@ fn mcp_stdio_tools_list_stdout_purity_and_headless_roundtrips() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn mcp_stdio_live_af_unix_ipc_roundtrip() {
     let sock_dir = tempfile::Builder::new()
         .prefix("nl-mcp-ipc-")

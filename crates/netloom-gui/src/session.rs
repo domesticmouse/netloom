@@ -599,7 +599,10 @@ impl DocumentSession {
     ///   SQLite projection.
     /// - `SymbolRefresh`: refreshes `<board>.symbols.kicad_sym` and rebuilds the scene.
     /// - `Save`: atomically persists dirty files to disk and clears dirty flags.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     pub fn handle_ipc_request(&mut self, request: Request) -> Response {
         match request {
             request @ Request::Batch { save, .. } => {

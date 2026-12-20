@@ -71,9 +71,11 @@ fn multi_unit_component_owns_units_and_pins_while_blocks_own_unit_assignments() 
     assert_eq!(tl074.units[0].pins[0].state, PinState::Floating);
 
     circuit.components.push(tl074);
-    circuit
-        .nets
-        .push(Net::power_rail("+12V", Some("Power"), true));
+    circuit.nets.push(Net::power_rail(
+        "+12V",
+        Some("Power"),
+        netloom_core::model::PowerRailDrive::External,
+    ));
     circuit.nets.push(Net::new("PRE", None));
 
     // Verify PinState transitions (Connected and NoConnect)
@@ -87,7 +89,7 @@ fn multi_unit_component_owns_units_and_pins_while_blocks_own_unit_assignments() 
     assert_eq!(
         decoded.nets[0].power_rail,
         Some(PowerRail {
-            externally_driven: true,
+            drive: netloom_core::model::PowerRailDrive::External,
         })
     );
 }

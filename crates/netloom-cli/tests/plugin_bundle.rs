@@ -415,7 +415,10 @@ impl McpStdioClient {
         serde_json::from_str(line.trim()).expect("stdout line must be valid JSON-RPC 2.0")
     }
 
-    #[allow(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "owned parameter matches callback/helper signature ergonomics"
+    )]
     fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
@@ -446,7 +449,10 @@ impl McpStdioClient {
         }));
     }
 
-    #[allow(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "owned parameter matches callback/helper signature ergonomics"
+    )]
     fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
         let resp = self.request(
             "tools/call",
@@ -695,7 +701,10 @@ impl Drop for LiveGuiHarness {
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn handle_request(state: &mut LiveGuiState, request: Request, store: &CircuitStore) -> Response {
     match request {
         Request::Save => {
@@ -803,7 +812,10 @@ fn handle_request(state: &mut LiveGuiState, request: Request, store: &CircuitSto
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn phase3_live_agy_verification_gate_over_mcp_stdio() {
     let tmp = TempDir::new().expect("tempdir");
     let board_path = copy_u1_fixture_to(tmp.path());

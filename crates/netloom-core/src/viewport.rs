@@ -13,6 +13,11 @@ use crate::protocol::{ResolvedViewportTarget, ViewportTargetKind};
 /// - Unit UUID (`unt_...`) or `<refdes_or_cmp_id>.<unit_number>` (e.g. `"U1.1"`)
 /// - Block UUID (`blk_...`) or Block name (e.g. `"input_preamp"`)
 /// - Net UUID (`net_...`) or Net name (e.g. `"PRE"`, `"+12V"`, `"GND"`)
+///
+/// # Errors
+///
+/// Returns [`CoreError::Validation`] if `raw` is empty or [`CoreError::NotFound`] if no matching
+/// Component, Unit, Block, or Net exists in `circuit`.
 pub fn resolve_focus_target(
     circuit: &Circuit,
     raw: &str,
@@ -22,8 +27,11 @@ pub fn resolve_focus_target(
 
 /// Resolves a single `viewport_highlight` target (Component, Unit, or Net) by UUID or name.
 ///
-/// Returns `CoreError::Validation` if `raw` addresses a Block, because `viewport_highlight`
-/// targets Components, Units, and Nets.
+/// # Errors
+///
+/// Returns [`CoreError::Validation`] if `raw` is empty or addresses a Block (since
+/// `viewport_highlight` targets Components, Units, and Nets), or [`CoreError::NotFound`] if no
+/// matching entity exists in `circuit`.
 pub fn resolve_highlight_target(
     circuit: &Circuit,
     raw: &str,
@@ -32,14 +40,19 @@ pub fn resolve_highlight_target(
 }
 
 /// Resolves and deduplicates an ordered list of `viewport_highlight` targets (preserving order).
+///
+/// # Errors
+///
+/// Returns [`CoreError::Validation`] or [`CoreError::NotFound`] if any entry in `raw_targets`
+/// fails [`resolve_highlight_target`].
 pub fn resolve_highlight_targets(
     circuit: &Circuit,
-    raw_targets: &[String],
+    raw_targets: &[impl AsRef<str>],
 ) -> Result<Vec<ResolvedViewportTarget>, CoreError> {
     let mut resolved = Vec::with_capacity(raw_targets.len());
     let mut seen = HashSet::with_capacity(raw_targets.len());
     for raw in raw_targets {
-        let target = resolve_highlight_target(circuit, raw)?;
+        let target = resolve_highlight_target(circuit, raw.as_ref())?;
         let key = (target.kind, target.id.clone());
         if seen.insert(key) {
             resolved.push(target);
@@ -275,6 +288,12 @@ mod tests {
         assert_eq!(deduped[0].label, "U1");
         assert_eq!(deduped[1].label, "PRE");
         assert_eq!(deduped[2].label, "U1.2");
+
+        // Accepts &[&str] directly via impl AsRef<str>
+        let from_strs = resolve_highlight_targets(&circuit, &["U1", "PRE"]).unwrap();
+        assert_eq!(from_strs.len(), 2);
+        assert_eq!(from_strs[0].label, "U1");
+        assert_eq!(from_strs[1].label, "PRE");
 
         // Validation and NotFound errors
         assert!(matches!(

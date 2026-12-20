@@ -350,7 +350,10 @@ mod tests {
 
     use super::*;
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive multi-step routine kept together for readability"
+    )]
     fn sample_circuit_and_scene() -> (Circuit, SceneCache) {
         let mut circuit = Circuit::new("focus_test");
         let mut b1 = Block::new("B1", None, None);

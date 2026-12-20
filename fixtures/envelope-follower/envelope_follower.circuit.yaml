@@ -2696,17 +2696,17 @@ nets:
   name: GND
   net_class: Power
   power_rail:
-    externally_driven: true
+    drive: external
 - id: net_01ma47xbyghhx01qaknk8mtcf4
   name: +12V
   net_class: Power
   power_rail:
-    externally_driven: true
+    drive: external
 - id: net_01ma47xbygrz68fy2k9y5hfejy
   name: -12V
   net_class: Power
   power_rail:
-    externally_driven: true
+    drive: external
 - id: net_01ma47xbyg6196pe087mqsvg1z
   name: NET_PWR_POS_RAW
   net_class: Power

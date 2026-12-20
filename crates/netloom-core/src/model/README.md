@@ -15,7 +15,8 @@ Defines the layout-free electrical `Circuit` domain model (`mod.rs`) and the str
 - `pub enum PinElectricalType` (`[mod.rs:PinElectricalType]`) — 12 KiCad electrical types (`Input`, `Output`, `Bidirectional`, `TriState`, `Passive`, `Free`, `Unspecified`, `PowerIn`, `PowerOut`, `OpenCollector`, `OpenEmitter`, `NoConnect`) with `PinElectricalType::as_str`.
 - `pub enum PinState` (`[mod.rs:PinState]`) — `{ Floating, Connected { net: String }, NoConnect }`.
 - `pub struct Pin` (`[mod.rs:Pin]`) — Component pin (`number`, `name`, `electrical_type`, `state`) with `Pin::new`.
-- `pub struct PowerRail` (`[mod.rs:PowerRail]`) — Power rail metadata (`externally_driven: bool`).
+- `pub enum PowerRailDrive` (`[mod.rs:PowerRailDrive]`) — `{ Internal, External }` (`snake_case`, defaults to `Internal`, with `as_str` and `Display`).
+- `pub struct PowerRail` (`[mod.rs:PowerRail]`) — Power rail metadata (`drive: PowerRailDrive`, `#[serde(deny_unknown_fields)]`).
 - `pub struct Net` (`[mod.rs:Net]`) — Electrical net (`id`, `name`, `net_class`, `power_rail`) with `Net::new` and `Net::power_rail`.
 - `pub struct ErcWaiver` (`[mod.rs:ErcWaiver]`) — Explicit ERC rule waiver (`id`, `rule`, `target`, `rationale`, `author`) with `ErcWaiver::new`.
 - `pub enum ReviewTarget` (`[mod.rs:ReviewTarget]`) — `{ Circuit, Block { id }, Component { id }, Unit { id }, Pin { component_id, pin_number }, Net { id } }`.

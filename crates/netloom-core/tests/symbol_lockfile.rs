@@ -510,7 +510,7 @@ fn add_component_from_locked_symbol_eagerly_instantiates_all_five_tl074_units_an
                     name: "+12V".into(),
                     net_class: Some("Power".into()),
                     power_rail: Some(PowerRail {
-                        externally_driven: true,
+                        drive: netloom_core::model::PowerRailDrive::External,
                     }),
                 },
                 BatchOp::ConnectPin {

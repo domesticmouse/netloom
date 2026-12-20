@@ -41,7 +41,6 @@ fn main() -> ExitCode {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 fn run() -> Result<bool> {
     let args = Cli::parse();
 

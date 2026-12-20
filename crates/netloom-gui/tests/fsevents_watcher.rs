@@ -190,7 +190,10 @@ fn blake3_self_write_suppression_across_cmd_s_save_and_batch_save() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn clean_document_auto_reloads_on_external_circuit_layout_and_symbol_edits() {
     let tmp = TempDir::new().expect("tempdir");
     let board_path = copy_u1_fixture_to(tmp.path());
@@ -259,7 +262,7 @@ fn clean_document_auto_reloads_on_external_circuit_layout_and_symbol_edits() {
                 power_rail: None,
             });
             circuit.revision += 1;
-            Ok(((), true))
+            Ok(((), netloom_core::persistence::PersistAction::Save))
         })
         .expect("external circuit write");
 
@@ -361,7 +364,10 @@ fn clean_document_auto_reloads_on_external_circuit_layout_and_symbol_edits() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn dirty_document_surfaces_conflict_and_supports_keep_local_and_reload_without_data_loss() {
     let tmp = TempDir::new().expect("tempdir");
     let board_path = copy_u1_fixture_to(tmp.path());
@@ -392,7 +398,7 @@ fn dirty_document_surfaces_conflict_and_supports_keep_local_and_reload_without_d
         .transact_circuit(|circuit| {
             circuit.name = "external_v1".to_owned();
             circuit.revision += 1;
-            Ok(((), true))
+            Ok(((), netloom_core::persistence::PersistAction::Save))
         })
         .expect("external v1 write");
 
@@ -440,7 +446,7 @@ fn dirty_document_surfaces_conflict_and_supports_keep_local_and_reload_without_d
         .transact_circuit(|circuit| {
             circuit.name = "external_v2".to_owned();
             circuit.revision += 1;
-            Ok(((), true))
+            Ok(((), netloom_core::persistence::PersistAction::Save))
         })
         .expect("external v2 write");
     assert!(

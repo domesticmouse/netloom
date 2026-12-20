@@ -31,7 +31,10 @@ fn copy_u1_board(dest_dir: &Path) -> PathBuf {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive multi-step routine kept together for readability"
+)]
 fn cli_export_headless_default_and_individual_formats() {
     let dir = tempfile::tempdir().unwrap();
     let board = copy_u1_board(dir.path());
