@@ -1156,7 +1156,7 @@ fn build_describe(circuit: &Circuit, search: Option<&str>) -> DescribeResult {
         .iter()
         .filter(|rp| {
             matches_needle(&rp.id)
-                || rp.owner.as_deref().is_some_and(&matches_needle)
+                || rp.owner.as_deref().is_some_and(matches_needle)
                 || rp
                     .messages
                     .iter()
